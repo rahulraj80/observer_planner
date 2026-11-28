@@ -3,6 +3,9 @@
 package main
 
 import (
+	"context"
+	"net/netip"
+
 	"github.com/marmutapp/superbased-observer/internal/components"
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
 )
@@ -17,4 +20,6 @@ func init() { components.MarkOmitted("terminals.sandbox.sandhold") }
 
 // sandholdDashboardRoutes is absent with the row: the Terminals >
 // Sandboxes tab reads the 404 as "not in this build".
-func sandholdDashboardRoutes(string) []dashapi.ExtraRoute { return nil }
+func sandholdDashboardRoutes(string, func(context.Context, netip.AddrPort, netip.AddrPort) (string, string)) []dashapi.ExtraRoute {
+	return nil
+}

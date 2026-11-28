@@ -88,7 +88,14 @@ type PublicOffer struct {
 	TopUpUSD      float64     `json:"topUpUsd,omitempty"`
 	TopUpBelowUSD float64     `json:"topUpBelowUsd,omitempty"`
 	Expect        string      `json:"expect,omitempty"`
+	// Charges is ChargesDummy while the node only simulates charges (no
+	// card asked for, none charged); "" when it charges for real.
+	Charges string `json:"charges,omitempty"`
 }
+
+// ChargesDummy is a node's charges field while it only simulates charges
+// (SandHold 2026-11-28: individuals start with no card).
+const ChargesDummy = "dummy"
 
 // Line is the offer in one sentence ("" when the node has no free month
 // and no free sandboxes).
@@ -112,9 +119,14 @@ func (o *PublicOffer) Line() string {
 		return ""
 	}
 	s := fmt.Sprintf("First month free: %d days at no charge, up to $%.0f of use.", o.FreeDays, o.AllowanceUSD)
-	if o.CardSkips > 0 {
+	switch {
+	case o.Charges == ChargesDummy:
+		// No card is asked for and nothing is charged: the node's own
+		// words (Expect) say what it records instead.
+		s += " No card is needed: charges are only simulated for now."
+	case o.CardSkips > 0:
 		s += fmt.Sprintf(" No card needed for your first %d sandboxes; after that a card is checked with a $%.2f charge, refunded at once.", o.CardSkips, o.CardCheckUSD)
-	} else {
+	default:
 		s += fmt.Sprintf(" A card is checked with a $%.2f charge, refunded at once.", o.CardCheckUSD)
 	}
 	return s
@@ -178,6 +190,8 @@ type Plan struct {
 	FreeLimits        *FreeLimits `json:"freeLimits,omitempty"`
 	AutoTopUp         *AutoTopUp  `json:"autoTopUp,omitempty"`
 	BalanceUSD        float64     `json:"balanceUsd"`
+	// Charges is ChargesDummy while the node only simulates charges.
+	Charges string `json:"charges,omitempty"`
 	// CheckedAt is when Observer read it (not the node's).
 	CheckedAt time.Time `json:"checkedAt,omitzero"`
 }

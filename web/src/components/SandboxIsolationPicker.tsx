@@ -18,6 +18,7 @@ import { Link } from "react-router-dom";
 import { TERMINALS_SANDBOX_BACKENDS_HASH } from "@/lib/nodePageTabs";
 import { COMPONENTS_SETTINGS_PATH, ISOLATION_AUTO, ISOLATION_NONE, type IsolationOption, type UnavailableRow } from "@/lib/sandboxIsolation";
 import { setupLine } from "@/lib/sandboxSetup";
+import { SandholdConnectFetched } from "@/components/SandholdConnect";
 
 export function SandboxIsolationPicker({
   options,
@@ -32,6 +33,7 @@ export function SandboxIsolationPicker({
   onSetup,
   setupBackends,
   setupBeta = [],
+  onReprobe,
 }: {
   options: IsolationOption[];
   /** The chosen backend id, or ISOLATION_NONE. */
@@ -56,6 +58,8 @@ export function SandboxIsolationPicker({
    * opens the panel on that row. Absent, the picker reads as before.
    */
   onSetup?: (backend?: string) => void;
+  /** Asks the probe again (after the SandHold row connected here). */
+  onReprobe?: () => void;
   /** The rows setup can move forward here (setupCandidates' ids): the
    *  setup line counts them and only they are choosable. Defaults to the
    *  rows that only need enabling or their module. */
@@ -133,6 +137,11 @@ export function SandboxIsolationPicker({
             {unavailable.map((u) => (
               <li key={u.id}>
                 <span className="text-fg-2">{u.label}</span>: {u.reason}
+                {u.connect && (
+                  <div className="mt-1" data-testid="isolation-sandhold-connect">
+                    <SandholdConnectFetched onChanged={onReprobe} />
+                  </div>
+                )}
                 {/* The daemon's own notes about the row (its prerequisite,
                     which often explains the reason, and its disclosures),
                     beside the reason, as served. */}

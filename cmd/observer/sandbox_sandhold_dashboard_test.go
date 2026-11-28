@@ -146,7 +146,7 @@ func boolWord(b bool) string {
 func sandholdDashCall(t *testing.T, method, path, body, token string) (int, string) {
 	t.Helper()
 	var h http.HandlerFunc
-	for _, rt := range sandholdDashboardRoutes("") {
+	for _, rt := range sandholdDashboardRoutes("", nil) {
 		if rt.Pattern == method+" "+path {
 			h = rt.Handler
 		}
@@ -303,7 +303,7 @@ func TestSandholdDashboardNotConnected(t *testing.T) {
 	if code != http.StatusConflict || !strings.Contains(body, "observer sandbox connect") {
 		t.Fatalf("questions without a connection %d %s", code, body)
 	}
-	for _, rt := range sandholdDashboardRoutes("") {
+	for _, rt := range sandholdDashboardRoutes("", nil) {
 		if rt.Capability != dashapi.CapabilityLocal || rt.Section != dashapi.Section("terminals") || !strings.Contains(rt.Pattern, "/api/terminal/sandbox/sandhold") {
 			t.Errorf("route %s: class %v section %q, want Local under terminals", rt.Pattern, rt.Capability, rt.Section)
 		}

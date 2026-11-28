@@ -43,11 +43,12 @@ const sandholdAdviseTimeout = 20 * time.Second
 // a new person signs up in the same browser step.
 const sandholdConnectCommand = "observer sandbox connect"
 
-// sandholdOfferText is the first-month offer shown before connecting. The
-// node's own numbers are printed by connect; these are SandHold's defaults
-// (SandHold note 44; the prepaid balance and billing-off free sandboxes,
-// 2026-11-13).
-const sandholdOfferText = "First month free on SandHold: 30 days at no charge, up to $80 of use, and no card needed for your first 5 sandboxes (after that a card is checked with a $1 charge, refunded at once). After the free month your card is charged $20 each time your balance falls below $5; you can change the amounts or turn this off. A node with billing off gives 5 free sandboxes in all instead, and takes no card."
+// sandholdOfferText is shown before connecting. The node's own offer (its
+// numbers, and whether and when it asks for a card) is read at connect
+// (sandholdNodeOffer) and shown on the card then: it changes with the node
+// (individuals start with no card while SandHold's charges are dummy,
+// 2026-11-28), so none of it is written here.
+const sandholdOfferText = "First month free on SandHold. Press Connect to see this node's own offer, including whether it asks for a card and when."
 
 // sandholdPlanView is where the connected account stands in the
 // first-month offer, as the node last said (at connect, or the panel's
@@ -145,21 +146,37 @@ type sandholdPlaceView struct {
 	Offer string `json:"offer,omitempty"`
 	// Plan is the connected account's offer state (nil without one).
 	Plan *sandholdPlanView `json:"plan,omitempty"`
+	// Via is how this machine reaches the node: "key" (a key from the
+	// node's browser sign-in, kept in the keystore), "org" (an enrolled
+	// member of the Observer org: short-lived tokens, no key kept) or "env"
+	// (SANDHOLD_API_KEY in the daemon's environment). Empty when not
+	// connected.
+	Via string `json:"via,omitempty"`
+	// Issuer is the org's token service, for an org connection.
+	Issuer string `json:"issuer,omitempty"`
+	// OrgConnect: this machine can connect as an enrolled member of the
+	// Observer org in one step (the card's "Connect through your org"), to
+	// OrgNode.
+	OrgConnect bool   `json:"org_connect,omitempty"`
+	OrgNode    string `json:"org_node,omitempty"`
+	// Connect is the dashboard sign-in in progress, so a reloaded page shows
+	// its code again (nil when none runs).
+	Connect *sandholdFlowView `json:"connect,omitempty"`
 }
 
 // sandholdDashboardRoutes are the row's routes on the dashboard. The
 // /api/terminal/sandbox prefix puts them under the terminals.sandbox
 // component's guard, and the terminals section's governance.
-func sandholdDashboardRoutes(configPath string) []dashapi.ExtraRoute {
+func sandholdDashboardRoutes(configPath string, caller sandholdCaller) []dashapi.ExtraRoute {
 	sec := dashapi.Section("terminals")
-	return []dashapi.ExtraRoute{
+	return append([]dashapi.ExtraRoute{
 		{Pattern: "GET /api/terminal/sandbox/sandhold", Capability: dashapi.CapabilityLocal, Section: sec, Handler: func(w http.ResponseWriter, r *http.Request) {
 			sandholdPlaceHandler(w, r, configPath)
 		}},
 		{Pattern: "GET /api/terminal/sandbox/sandhold/advise", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdAdviseQuestionsHandler},
 		{Pattern: "POST /api/terminal/sandbox/sandhold/advise", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdAdviseHandler},
 		{Pattern: "GET /api/terminal/sandbox/sandhold/plan", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdPlanHandler},
-	}
+	}, sandholdConnectRoutes(configPath, caller)...)
 }
 
 // sandholdComponentActive reports whether the SandHold sandboxes component
@@ -193,6 +210,10 @@ func sandholdPlace(observerDir string, now time.Time) sandholdPlaceView {
 			v.Expired = conn.Expired(now)
 		}
 		v.Plan = sandholdPlanOf(conn.Plan)
+		v.Via = "key"
+		if conn.OrgToken != nil {
+			v.Via, v.Issuer = "org", sandhold.PlainLine(conn.OrgToken.Issuer)
+		}
 		for _, o := range conn.Offers {
 			v.Offers = append(v.Offers, sandholdOfferView{
 				Tier: sandhold.PlainLine(o.Tier), Title: sandhold.TierTitle(sandhold.PlainLine(o.Tier)),
@@ -202,7 +223,7 @@ func sandholdPlace(observerDir string, now time.Time) sandholdPlaceView {
 	}
 	if v.FromEnv {
 		if node := sandholdNode(observerDir); node != "" {
-			v.Connected, v.Node = true, node
+			v.Connected, v.Node, v.Via = true, node, "env"
 		}
 	}
 	if !v.Connected && v.Problem == "" {
@@ -221,6 +242,12 @@ func sandholdPlaceHandler(w http.ResponseWriter, r *http.Request, configPath str
 	v := sandholdPlace(obs, time.Now())
 	v.ComponentActive = sandholdComponentActive(configPath)
 	v.ConfirmToken = tok
+	if sandholdDashOrgReady != nil {
+		v.OrgConnect, v.OrgNode = sandholdDashOrgReady(configPath)
+	}
+	if f := sandholdFlow.current(); sandholdFlowRunning(f.State) {
+		v.Connect = &f
+	}
 	sandholdDashJSON(w, http.StatusOK, v, "")
 }
 
@@ -238,7 +265,7 @@ func sandholdAdviseClient(w http.ResponseWriter) (*sandhold.Client, string, bool
 	if err != nil || key == "" || cred.Endpoint == "" {
 		sandholdDashJSON(w, http.StatusConflict, map[string]string{
 			"error": "this machine is not connected to a SandHold node",
-			"fix":   "run " + sandholdConnectCommand,
+			"fix":   "press Connect on Terminals > Sandboxes, or run " + sandholdConnectCommand,
 		}, key)
 		return nil, "", false
 	}

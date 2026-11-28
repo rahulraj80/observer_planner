@@ -183,7 +183,7 @@ func (c *Connection) Expired(now time.Time) bool {
 }
 
 // NotConnected is the row's state with no connection.
-const NotConnected = "not connected: run `observer sandbox connect` (SandHold's public node; first month free) or `observer sandbox connect <node-url>`"
+const NotConnected = "not connected: press Connect on the dashboard's Terminals > Sandboxes tab, or run `observer sandbox connect` (SandHold's public node) or `observer sandbox connect <node-url>`"
 
 // Settings are what a call to the node would use: the environment wins over
 // the saved sign-in, and a saved key is never sent to another node.

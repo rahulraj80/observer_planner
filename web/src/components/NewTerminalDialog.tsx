@@ -620,6 +620,12 @@ export function NewTerminalDialog({
   // server's [terminal.sandbox].default_on signal once the probe resolves;
   // the checkbox remains an explicit per-launch override.
   const [sandboxOn, setSandboxOn] = useState(initialDraft?.sandboxOn ?? false);
+  // [terminal.sandbox].default_on, still to apply: the probe usually answers
+  // before a tool is chosen, while the picker is disabled ("Choose a tool
+  // first") and the effect below turns the sandbox off; the wish waits here
+  // and is applied once the picker can take it. A choice the person makes in
+  // the picker clears it.
+  const defaultOnPending = useRef(false);
   // The Isolation picker's entry while sandboxOn is set: "Automatic" (the
   // daemon picks, never a beta row) by default, or a row chosen for this
   // launch (lane SBX-P3B), which the launch body then names.
@@ -835,7 +841,10 @@ export function NewTerminalDialog({
             return;
           }
           if (probeNonce > 0) return;
-          if (!initialDraft) setSandboxOn(d.default_on ?? false);
+          if (!initialDraft) {
+            setSandboxOn(d.default_on ?? false);
+            defaultOnPending.current = d.default_on ?? false;
+          }
           const first = defaultIsolationChoice(isolationOptions(d));
           if (first) setIsolationChoice(first);
         }
@@ -1378,6 +1387,13 @@ export function NewTerminalDialog({
   useEffect(() => {
     if (sandboxOn && (sandboxCheckboxDisabled || isolationPicker.value === ISOLATION_NONE)) setSandboxOn(false);
   }, [sandboxCheckboxDisabled, sandboxOn, isolationPicker.value]);
+  // default_on, once the picker can take it (a tool chosen, the picker
+  // enabled): applied once, then the person's choices rule.
+  useEffect(() => {
+    if (!defaultOnPending.current || sandboxOn || sandboxCheckboxDisabled || !tool) return;
+    defaultOnPending.current = false;
+    setSandboxOn(true);
+  }, [tool, sandboxCheckboxDisabled, sandboxOn]);
 
   // The launchpad's first-launch consent (door A, lib/launchpad.ts): an AI
   // terminal tool that is not allowed yet, or fresh launch off, gets ONE
@@ -2357,9 +2373,11 @@ export function NewTerminalDialog({
             unavailable={isolationPicker.unavailable}
             onNavigate={onClose}
             onChange={(v) => {
+              defaultOnPending.current = false;
               if (v !== ISOLATION_NONE) setIsolationChoice(v);
               setSandboxOn(v !== ISOLATION_NONE);
             }}
+            onReprobe={() => setProbeNonce((n) => n + 1)}
             onSetup={setupOffered ? openSetup : undefined}
             setupBackends={setupInfo.rows.map((r) => r.backend)}
             setupBeta={setupInfo.rows.filter((r) => r.beta).map((r) => r.label)}

@@ -886,6 +886,15 @@ var guardGrantRoutes = []guardGrantRoute{
 	// also the Hosted sandboxes panel's Connect form (cli-parity L3, B-G2;
 	// one route, one row).
 	{path: "/api/terminal/sandbox/hosted/connect", desc: "the hosted sandbox provider key route"},
+	// The SandHold card's Connect buttons (2026-11-28): POST .../connect
+	// starts the node's browser sign-in, whose approval gives this machine
+	// a key to the person's SandHold account, and .../connect/org connects
+	// as the org member. Signing a machine in to an account is the person's
+	// call (the daemon also refuses a connect an agent's process sent). The
+	// prefix also covers .../connect/cancel, which only stops a sign-in (an
+	// agent has no reason to send it); the GET is a read, and the disconnect
+	// only takes access away.
+	{path: "/api/terminal/sandbox/sandhold/connect", prefix: true, desc: "the SandHold connect routes, which sign this machine in to a SandHold account"},
 	// The hosted consent (sandbox terminal gaps, decision SBXD-5's inline
 	// clone consent): its POST records the person's agreement to what a
 	// hosted run sends to the provider (the upload or the clone, the key

@@ -302,7 +302,23 @@ export function offerNotes(b: SandboxBackendAvail | undefined): string[] {
  * sentence that explains the reason (for the openshell row the D4
  * prerequisite) and the D3 disclosure sit beside it.
  */
-export type UnavailableRow = { id: string; label: string; reason: string; notes: string[] };
+export type UnavailableRow = {
+  id: string;
+  label: string;
+  reason: string;
+  notes: string[];
+  /** The row is the SandHold node and this machine is not connected: the
+   *  picker shows the Connect buttons beside it. */
+  connect?: boolean;
+};
+
+/** SANDHOLD_BACKEND is the SandHold node row's backend id. */
+export const SANDHOLD_BACKEND = "sandhold";
+
+/** needsSandholdConnect: the row is a SandHold node this machine has not connected to. */
+export function needsSandholdConnect(b: SandboxBackendAvail): boolean {
+  return b.id === SANDHOLD_BACKEND && b.verdict === "credential_missing";
+}
 
 /**
  * unavailableRows lists each offered row that cannot run here with its
@@ -318,7 +334,7 @@ export function unavailableRows(probe: SandboxAvailability | null): UnavailableR
     .filter((b) => offeredHere(b) && !b.available)
     .map((b) => ({ b, st: backendState(b) }))
     .filter(({ st }) => st.state === "unavailable")
-    .map(({ b, st }) => ({ id: b.id, label: b.label, reason: st.reason, notes: offerNotes(b) }));
+    .map(({ b, st }) => ({ id: b.id, label: b.label, reason: st.reason, notes: offerNotes(b), ...(needsSandholdConnect(b) ? { connect: true } : {}) }));
 }
 
 /** nodeTierLabel is a node's isolation tier word ("shielded" -> "Shielded"). */

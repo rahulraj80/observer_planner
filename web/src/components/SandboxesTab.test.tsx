@@ -119,7 +119,9 @@ test("places: this machine's rows in SandHold's words, the node, and how to conn
   assert.match(html, /network None, Limited, Open/);
   assert.match(html, /observer sandbox connect</);
   assert.match(html, /observer sandbox connect &lt;node-url&gt;/);
-  assert.match(html, /observer sandbox disconnect/);
+  assert.match(html, />Disconnect</, "the card disconnects from here");
+  assert.match(html, /Key kept in this machine&#x27;s keychain/);
+  assert.doesNotMatch(html, /as a member of your Observer org/);
   assert.doesNotMatch(html, /Runs cannot go there yet/);
 });
 
@@ -246,7 +248,7 @@ const advisor = (over: Partial<Parameters<typeof AdvisorView>[0]>) =>
 
 test("advisor: says how to connect when no node is connected", () => {
   const html = advisor({ place: { ...connected, connected: false } });
-  assert.match(html, /observer sandbox connect</);
+  assert.match(html, />Connect</, "the advisor connects from here");
   assert.doesNotMatch(html, /Ask the node its questions/);
 });
 

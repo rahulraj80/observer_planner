@@ -31,6 +31,8 @@ import { ApiError, fetchJSON } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
 import { fmtRelative, fmtShortId } from "@/lib/format";
 import { backendState } from "@/lib/sandboxIsolation";
+import type { SandholdFlow } from "@/lib/sandholdConnect";
+import { SandholdConnect } from "@/components/SandholdConnect";
 import type { SandboxAvailability, SandboxBackendAvail } from "@/lib/types";
 import {
   adviseBody,
@@ -82,6 +84,15 @@ export type SandholdPlace = {
   /** The first-month offer, while nothing is connected. */
   offer?: string;
   plan?: SandholdPlan;
+  /** How this machine reaches the node: "key", "org" or "env". */
+  via?: string;
+  /** The org's token service, for an org connection. */
+  issuer?: string;
+  /** This machine can connect as an enrolled member of the Observer org. */
+  org_connect?: boolean;
+  org_node?: string;
+  /** The sign-in in progress, when one runs. */
+  connect?: SandholdFlow;
 };
 
 /** The connected account's first-month offer, as the node last said. */
@@ -119,7 +130,7 @@ export type SandholdAdvice = {
 
 export const CONNECT_COMMAND = "observer sandbox connect";
 const CONNECT_OTHER_COMMAND = "observer sandbox connect <node-url>";
-const DISCONNECT_COMMAND = "observer sandbox disconnect";
+const ORG_COMMAND = "observer sandbox connect --org";
 
 function Chip({
   children,
@@ -344,21 +355,31 @@ export function NodePlace({
   missing,
   onRefreshPlan,
   planBusy,
+  onChanged,
 }: {
   place: SandholdPlace | null;
   missing?: boolean;
   onRefreshPlan?: () => void;
   planBusy?: boolean;
+  /** Called once Connect or Disconnect changed the connection. */
+  onChanged?: () => void;
 }) {
   if (missing)
     return <p className="text-fg-3">SandHold is not part of this build.</p>;
   if (!place) return <p className="text-fg-3">Reading the connection.</p>;
-  if (place.problem) return <p className="text-warn">{place.problem}</p>;
+  if (place.problem)
+    return (
+      <div className="space-y-2">
+        <p className="text-warn">{place.problem}</p>
+        <SandholdConnect place={{ ...place, connected: false }} onChanged={onChanged} />
+      </div>
+    );
   if (!place.connected) {
     return (
       <div className="space-y-2">
         <p className="text-fg-3">No node is connected.</p>
-        {place.offer && <p className="text-fg-2">{place.offer}</p>}
+        {place.offer && !place.connect && <p className="text-fg-2">{place.offer}</p>}
+        <SandholdConnect place={place} onChanged={onChanged} />
       </div>
     );
   }
@@ -375,13 +396,21 @@ export function NodePlace({
   ) : (
     "the node did not say who the key belongs to"
   );
+  const org = place.via === "org";
   return (
     <div className="space-y-2">
       <p className="text-fg-2">
         <span className="break-all font-mono text-fg-1">{place.node}</span>,{" "}
-        {who}.
+        {who}
+        {org && ", as a member of your Observer org"}.
       </p>
-      {place.from_env ? (
+      {org ? (
+        <p className="text-[11px] text-fg-3">
+          No key is kept: each call carries a short-lived token
+          {place.issuer ? ` from ${place.issuer}` : " from your org"}, bound to
+          this machine.
+        </p>
+      ) : place.from_env ? (
         <p className="text-[11px] text-fg-3">
           The key comes from SANDHOLD_API_KEY in the daemon&apos;s environment.
         </p>
@@ -448,37 +477,35 @@ export function NodePlace({
             Open in SandHold
           </a>
         )}
-        <span>Disconnect (revokes the key):</span>
       </div>
-      <Command text={DISCONNECT_COMMAND} />
+      <SandholdConnect place={place} onChanged={onChanged} />
+      {!org && !place.from_env && (
+        <p className="text-[11px] text-fg-3">Disconnect revokes the key at the node.</p>
+      )}
     </div>
   );
 }
 
-/** ConnectPlace is "connect another place". */
-export function ConnectPlace({
-  connected,
-  defaultNode,
-}: {
-  connected: boolean;
-  defaultNode?: string;
-}) {
+/**
+ * ConnectPlace is the command-line form of the card's buttons, for a person
+ * who works in a terminal (the buttons do the same).
+ */
+export function ConnectPlace({ orgConnect }: { orgConnect?: boolean }) {
   return (
     <div className="space-y-2">
       <p className="text-fg-2">
-        Run this on this machine. It opens SandHold
-        {defaultNode ? ` (${defaultNode})` : ""} in your browser: create your
-        account with a passkey, or sign in, and this machine is connected in the
-        same step. There is no key to copy.
+        The buttons on the SandHold node card do this from here. The same, on
+        this machine&apos;s command line:
       </p>
       <Command text={CONNECT_COMMAND} />
       <p className="text-[11px] text-fg-3">Another node:</p>
       <Command text={CONNECT_OTHER_COMMAND} />
-      <p className="text-[11px] text-fg-3">
-        {connected
-          ? "Connecting to another node replaces the one above and revokes its key."
-          : "Observer keeps the key the node gives and sends it only to that node."}
-      </p>
+      {orgConnect && (
+        <>
+          <p className="text-[11px] text-fg-3">As a member of your Observer org (no key kept):</p>
+          <Command text={ORG_COMMAND} />
+        </>
+      )}
     </div>
   );
 }
@@ -489,12 +516,15 @@ export function PlacesView({
   placeMissing,
   onRefreshPlan,
   planBusy,
+  onPlaceChanged,
 }: {
   probe: SandboxAvailability | null;
   place: SandholdPlace | null;
   placeMissing?: boolean;
   onRefreshPlan?: () => void;
   planBusy?: boolean;
+  /** Called once Connect or Disconnect changed the connection. */
+  onPlaceChanged?: () => void;
 }) {
   return (
     <section
@@ -510,13 +540,11 @@ export function PlacesView({
           missing={placeMissing}
           onRefreshPlan={onRefreshPlan}
           planBusy={planBusy}
+          onChanged={onPlaceChanged}
         />
       </ChartShell>
-      <ChartShell title="Connect another place" sub="A SandHold node">
-        <ConnectPlace
-          connected={!!place?.connected}
-          defaultNode={place?.default_node}
-        />
+      <ChartShell title="From the command line" sub="The same, in a terminal">
+        <ConnectPlace orgConnect={!!place?.org_connect} />
       </ChartShell>
     </section>
   );
@@ -565,6 +593,8 @@ export type AdvisorViewProps = {
   onAnswer: (a: AdviseAnswers) => void;
   onExtraHosts: (v: string) => void;
   onAdvise: () => void;
+  /** Called once Connect changed the connection. */
+  onPlaceChanged?: () => void;
 };
 
 /** AdviceView is the node's advice, in its words. */
@@ -630,7 +660,9 @@ export function AdvisorView(p: AdvisorViewProps) {
           Connect a SandHold node to ask it which isolation and network fit a
           run.
         </p>
-        <Command text={place?.connect_command || CONNECT_COMMAND} />
+        {place && !place.problem && (
+          <SandholdConnect place={place} onChanged={p.onPlaceChanged} compact />
+        )}
       </div>
     );
   }
@@ -989,6 +1021,7 @@ export function SandboxesTab() {
           placeMissing={placeMissing}
           onRefreshPlan={place.data?.plan ? () => void refreshPlan() : undefined}
           planBusy={busy === "plan"}
+          onPlaceChanged={place.reload}
         />
       )}
       {!placeMissing && (
@@ -1014,6 +1047,7 @@ export function SandboxesTab() {
               setAdvice(null);
             }}
             onAdvise={() => void adviseNow()}
+            onPlaceChanged={place.reload}
           />
         </ChartShell>
       )}
