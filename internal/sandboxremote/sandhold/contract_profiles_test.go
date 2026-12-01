@@ -35,6 +35,9 @@ func TestContractProfiles(t *testing.T) {
 	if tools == nil || tools.Scope != "personal" || tools.ETag == "" || tools.Version < 1 || !tools.Mine {
 		t.Fatalf("tools as listed: %+v", tools)
 	}
+	if w := (ProfileSetup{Env: map[string]string{"A": "1"}}).Words(); !strings.Contains(w, "1 variable") || strings.Contains(w, "1 variables") {
+		t.Fatalf("one variable: %q", w)
+	}
 	if w := tools.Setup.Words(); !strings.Contains(w, "packages jq") || !strings.Contains(w, "Shielded") {
 		t.Errorf("words: %q", w)
 	}

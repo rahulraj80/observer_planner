@@ -200,7 +200,9 @@ func (s ProfileSetup) Words() string {
 	if s.Workdir != "" {
 		parts = append(parts, "starts in "+s.Workdir)
 	}
-	if n := len(s.Env); n > 0 {
+	if n := len(s.Env); n == 1 {
+		parts = append(parts, "1 variable")
+	} else if n > 1 {
 		parts = append(parts, fmt.Sprintf("%d variables", n))
 	}
 	if s.Init != "" {
