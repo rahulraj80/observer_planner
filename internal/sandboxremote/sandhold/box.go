@@ -194,6 +194,25 @@ func (b *Box) Create(ctx context.Context, spec sandboxremote.BoxSpec) (sandboxre
 	if err != nil {
 		return sandboxremote.BoxInfo{}, err
 	}
+	// A profile is read first: the box is held to what it asks (its
+	// isolation, network, size and packages), and a create's own isolation
+	// is sent only when it is stronger than the profile's, since what the
+	// create says wins on the node and a weaker floor would lower it.
+	var prof *ProfileSetup
+	if spec.Template != "" {
+		p, perr := b.profileOf(ctx, spec.Template)
+		if perr != nil {
+			return sandboxremote.BoxInfo{}, perr
+		}
+		prof = p
+		if prof != nil && req.Isolation != "" && prof.Isolation != "" {
+			want, ok1 := ClassForTier(prof.Isolation)
+			floor, ok2 := ClassForTier(req.Isolation)
+			if ok1 && ok2 && want.Rank() >= floor.Rank() {
+				req.Isolation = ""
+			}
+		}
+	}
 	sb, err := b.createOnce(ctx, req)
 	// A full node (503 with Retry-After) is not a refusal: wait what it
 	// asks, once, and try again.
@@ -223,7 +242,11 @@ func (b *Box) Create(ctx context.Context, spec sandboxremote.BoxSpec) (sandboxre
 		// made the sandbox.
 		return sandboxremote.BoxInfo{}, fmt.Errorf("%w: %w", sandboxremote.ErrCreateUnknown, err)
 	}
-	if cerr := checkGot(spec, sb); cerr != nil {
+	cerr := checkGot(spec, sb)
+	if cerr == nil && prof != nil {
+		cerr = CheckProfileGot(*prof, sb)
+	}
+	if cerr != nil {
 		var derr error
 		for i := 0; i < deleteTries; i++ {
 			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callWait)
@@ -456,4 +479,33 @@ func nonce() string {
 	b := make([]byte, 12)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// profileOf reads the profile a box starts from. A name the node does not
+// know is ErrTemplateUnavailable (no box is made); a node from before
+// profiles that keeps only templates is read through /v1/templates; a node
+// that answers neither leaves the box to the isolation and network checks.
+func (b *Box) profileOf(ctx context.Context, name string) (*ProfileSetup, error) {
+	cctx, cancel := context.WithTimeout(ctx, callWait)
+	defer cancel()
+	p, err := b.api.GetProfile(cctx, name)
+	if err == nil {
+		return &p.Setup, nil
+	}
+	var ae *APIError
+	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
+		if ae.Code == "" && !strings.Contains(strings.ToLower(ae.Msg), "profile") {
+			// No /v1/profiles route: a node from before profiles.
+			var t Profile
+			if terr := b.api.Do(cctx, http.MethodGet, "/v1/templates/"+name, nil, &t); terr == nil {
+				t.clean()
+				return &t.Setup, nil
+			}
+		}
+		return nil, fmt.Errorf("%w: %w", sandboxremote.ErrTemplateUnavailable, err)
+	}
+	if !ValidProfileName(name) {
+		return nil, err
+	}
+	return nil, fmt.Errorf("the profile %s could not be read before the create: %w", name, err)
 }

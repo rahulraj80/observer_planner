@@ -24,10 +24,15 @@
       "code": "network_open_not_granted",
       "fix": "list what the sandbox must reach in network.allow (within your org's ceiling; POST /v1/sandboxes/{id}/network/allow adds more later), or choose isolation sealed or vault, whose targets give an open network through the host egress gateway; send network.strict true to have such a create refused instead",
       "got": "limited",
-      "why": "network.open was asked for and not given: runc enforces its allow list inside the sandbox, which this node does not open to the whole internet; this sandbox on runc reaches only its allow list: pypi.org, files.pythonhosted.org, registry.npmjs.org, github.com, *.github.com"
+      "why": "network.open was asked for and not given: runc enforces its allow list inside the sandbox, which this node does not open to the whole internet; this sandbox on runc reaches only its allow list: pypi.org, files.pythonhosted.org, registry.npmjs.org, github.com, *.github.com, deb.debian.org"
     },
     "owner": "alice",
     "runsOn": "runc",
+    "size": {
+      "cpu": "1",
+      "memory": "1Gi"
+    },
+    "start": "cold",
     "startedBy": {
       "api": "native",
       "keyId": "<key-id>",

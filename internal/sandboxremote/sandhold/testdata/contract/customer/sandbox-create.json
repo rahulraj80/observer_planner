@@ -24,7 +24,13 @@
     },
     "network": "limited",
     "owner": "alice",
+    "profile": "py-tests",
     "runsOn": "runc",
+    "size": {
+      "cpu": "1",
+      "memory": "1Gi"
+    },
+    "start": "cold",
     "startedBy": {
       "api": "native",
       "keyId": "<key-id>",

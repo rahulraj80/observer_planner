@@ -180,7 +180,7 @@ func sandholdDashboardRoutes(configPath string, caller sandholdCaller) []dashapi
 		{Pattern: "GET /api/terminal/sandbox/sandhold/advise", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdAdviseQuestionsHandler},
 		{Pattern: "POST /api/terminal/sandbox/sandhold/advise", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdAdviseHandler},
 		{Pattern: "GET /api/terminal/sandbox/sandhold/plan", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdPlanHandler},
-	}, append(sandholdConnectRoutes(configPath, caller), sandholdUseRoutes(configPath, caller)...)...)
+	}, append(append(sandholdConnectRoutes(configPath, caller), sandholdUseRoutes(configPath, caller)...), sandholdProfilesRoutes(configPath, caller)...)...)
 }
 
 // sandholdComponentActive reports whether the SandHold sandboxes component

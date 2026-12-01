@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -275,6 +276,11 @@ func hostedToolDelivery(tool, template string, tier vocab.Tier, v sandboxremote.
 	return nil, &dashapi.SandboxStepRefusal{Code: verdictHostedTool, Message: p.Message, Technical: p.Code + ": " + p.Technical}
 }
 
+// hostedProfileName is a SandHold profile's name (the node's rule; this
+// file builds without the SandHold row too, so the row's package is not
+// imported here).
+var hostedProfileName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
+
 // hostedToolPlan is PlanToolInstall for tool on vendor v (an empty tier is
 // the hosted default, internet).
 func hostedToolPlan(tool, template string, tier vocab.Tier, v sandboxremote.Vendor) sandboxremote.ToolInstallPlan {
@@ -464,6 +470,25 @@ func (d *hostedDriver) Create(ctx context.Context, req termsvc.PrepareRequest) (
 	}
 	if p := d.probe(ctx); p.Verdict != sandboxselect.VerdictAvailable {
 		return termsvc.CreateResult{}, fmt.Errorf("terminal_sandbox: %s is not available: %s: %s", d.vendor.ID, p.Verdict, p.Reason)
+	}
+	// The launch's own SandHold profile (the New Terminal picker) takes
+	// the place of the configured default for this launch only.
+	if prof := strings.TrimSpace(req.SandboxProfile); prof != "" {
+		if !d.vendor.TemplateIsSetup {
+			return termsvc.CreateResult{}, &dashapi.SandboxStepRefusal{
+				Code:      "profile_not_offered",
+				Message:   d.vendor.Name + " has no sandbox profiles; choose SandHold to start from a profile, or start without one.",
+				Technical: "sandbox_profile is read on the SandHold row only",
+			}
+		}
+		if !hostedProfileName.MatchString(prof) {
+			return termsvc.CreateResult{}, &dashapi.SandboxStepRefusal{
+				Code:      "profile_name_invalid",
+				Message:   "A profile's name is lowercase letters, digits and dashes, at most 40 characters.",
+				Technical: "sandbox_profile " + strconv.QuoteToASCII(prof),
+			}
+		}
+		pc.Template = prof
 	}
 	install, err := hostedToolDelivery(req.Tool, pc.Template, tier, d.vendor)
 	if err != nil {

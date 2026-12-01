@@ -187,6 +187,11 @@ type Vendor struct {
 	// refusal of a launch that needs one and of a create the vendor refused
 	// for its template.
 	TemplateRule string
+	// TemplateIsSetup: the vendor's template is a setup (SandHold's
+	// profiles: isolation, network, packages, secrets, size), not an image
+	// that holds the agent tool, so a launch from one still installs the
+	// tool as a launch with none does.
+	TemplateIsSetup bool
 	// NetworkNotes are what a live run saw the vendor's own network do that
 	// Observer does not carry and cannot stop (shown on the consent screen).
 	NetworkNotes []string
@@ -611,6 +616,10 @@ var vendors = map[string]Vendor{
 		},
 		ReadyWaitSeconds: 60,
 		NodeEndpoint:     true, SeveralIsolations: true,
+		// A SandHold profile sets the box up; the agent installs at first
+		// start as with no profile (its network must reach the tool's
+		// registry).
+		TemplateIsSetup: true,
 	},
 	// Docker's cloud sandboxes (lane SBX-DOCKER): the Docker Agentic
 	// Platform's pay-as-you-go hosted microVMs, driven through the Sandboxes

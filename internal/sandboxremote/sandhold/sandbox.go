@@ -39,6 +39,14 @@ type Sandbox struct {
 	// NetworkNote, on a create's answer only, says the sandbox did not get
 	// the network asked for (contract sandbox-create-open-not-granted).
 	NetworkNote *NetworkNote `json:"networkNote,omitempty"`
+	// On a create's answer from a node with profiles (2026-12-01): the
+	// profile it started from, the packages installed before hand-over,
+	// the size it was given and whether it came warm from the node's pool.
+	Profile  string       `json:"profile,omitempty"`
+	Packages []string     `json:"packages,omitempty"`
+	Size     *ProfileSize `json:"size,omitempty"`
+	Start    string       `json:"start,omitempty"`
+	Workdir  string       `json:"workdir,omitempty"`
 }
 
 // NetworkNote is the node's coded word that a create got a different
@@ -58,8 +66,14 @@ const NetworkOpenNotGranted = "network_open_not_granted"
 
 // clean removes control characters from every word the node sent.
 func (s *Sandbox) clean() {
-	for _, p := range []*string{&s.ID, &s.State, &s.Image, &s.Owner, &s.Isolation, &s.IsolationMeans, &s.Network, &s.RunsOn, &s.Engine, &s.Target} {
+	for _, p := range []*string{&s.ID, &s.State, &s.Image, &s.Owner, &s.Isolation, &s.IsolationMeans, &s.Network, &s.RunsOn, &s.Engine, &s.Target, &s.Profile, &s.Start, &s.Workdir} {
 		*p = PlainLine(*p)
+	}
+	for i := range s.Packages {
+		s.Packages[i] = PlainLine(s.Packages[i])
+	}
+	if z := s.Size; z != nil {
+		z.CPU, z.Memory, z.Disk = PlainLine(z.CPU), PlainLine(z.Memory), PlainLine(z.Disk)
 	}
 	if len(s.Metadata) > 0 {
 		md := make(map[string]string, len(s.Metadata))
@@ -134,8 +148,9 @@ func (n NetworkNote) Words() string {
 	return PlainLine(w)
 }
 
-// CreateRequest is what POST /v1/sandboxes is sent. A template names a
-// saved setup; what the request itself says wins field by field (note 43).
+// CreateRequest is what POST /v1/sandboxes is sent. Template names a
+// saved setup, a profile (sent as "template", the name every node knows);
+// what the request itself says wins field by field (note 43).
 type CreateRequest struct {
 	Template       string            `json:"template,omitempty"`
 	Image          string            `json:"image,omitempty"`

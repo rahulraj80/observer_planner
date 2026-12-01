@@ -328,6 +328,7 @@ func (a *launchManagerAdapter) createFresh(spec dashapi.FreshLaunchSpec) (res te
 		MaskWorkspaceSecrets: spec.MaskWorkspaceSecrets,
 		// SBXD-5: where a hosted row clones a clone-remote URL.
 		WorkspaceCloneWhere: spec.WorkspaceCloneWhere,
+		SandboxProfile:      spec.SandboxProfile,
 	})
 	if err != nil {
 		return termsvc.LaunchResult{}, false, mapFreshErr(err)

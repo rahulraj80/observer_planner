@@ -164,6 +164,8 @@ export type SandboxLaunchFields = {
   /** Where a hosted row clones a clone-remote URL, when the launch chooses (SBXD-5). */
   workspace_clone_where?: string;
   workspace_branch?: string;
+  /** The SandHold profile this launch starts from (decision 2026-12-01). */
+  sandbox_profile?: string;
   /** The dialog shows the inline sign-in step (lane BOXSIGNIN). */
   sign_in_ask?: true;
   /** The step's answer: copy the tool's sign-in into the box, or not. */
@@ -191,6 +193,8 @@ export function sandboxLaunchFields(input: {
   workspaceCloneWhere?: string;
   /** The inline sign-in step's answer for this launch (lane BOXSIGNIN). */
   signInSeed?: boolean;
+  /** The SandHold profile picked for this launch ("" or absent: none). */
+  sandboxProfile?: string;
 }): SandboxLaunchFields {
   if (!input.sandboxOn) return {};
   const backend = launchBackend(input.isolationChoice);
@@ -206,6 +210,7 @@ export function sandboxLaunchFields(input: {
     ...(input.workspaceRemote.trim() ? { workspace_remote: input.workspaceRemote.trim() } : {}),
     ...(input.workspaceRemote.trim() && input.workspaceCloneWhere ? { workspace_clone_where: input.workspaceCloneWhere } : {}),
     ...(input.branchApplies && input.workspaceBranch.trim() ? { workspace_branch: input.workspaceBranch.trim() } : {}),
+    ...(input.sandboxProfile ? { sandbox_profile: input.sandboxProfile } : {}),
   };
 }
 

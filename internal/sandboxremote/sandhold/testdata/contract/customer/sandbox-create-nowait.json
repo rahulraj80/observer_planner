@@ -19,6 +19,11 @@
     "network": "none",
     "owner": "alice",
     "runsOn": "runc",
+    "size": {
+      "cpu": "1",
+      "memory": "1Gi"
+    },
+    "start": "cold",
     "startedBy": {
       "api": "native",
       "keyId": "<key-id>",

@@ -1,6 +1,6 @@
 {
   "name": "template-save",
-  "about": "Save a setup under a name.",
+  "about": "Save a setup under a name (a template is a profile under its first name: the same store and the same answer).",
   "method": "PUT",
   "path": "/v1/templates/py-tests",
   "request": {
@@ -16,17 +16,18 @@
       },
       "timeoutSeconds": 1800,
       "trust": "generated"
-    },
-    "shared": true
+    }
   },
   "status": 201,
   "response": {
     "about": "Python test runs",
-    "command": "sandhold create --template py-tests",
+    "command": "sandhold create --profile py-tests",
     "createdAt": "<time>",
+    "etag": "\"1\"",
     "mine": true,
     "name": "py-tests",
     "owner": "alice",
+    "scope": "personal",
     "setup": {
       "isolation": "shielded",
       "network": {
@@ -39,7 +40,9 @@
       "timeoutSeconds": 1800,
       "trust": "generated"
     },
-    "shared": true,
-    "updatedAt": "<time>"
-  }
+    "shared": false,
+    "updatedAt": "<time>",
+    "version": 1
+  },
+  "etag": "\"1\""
 }

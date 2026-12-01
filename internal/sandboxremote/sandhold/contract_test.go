@@ -39,6 +39,10 @@ type vector struct {
 	Request  json.RawMessage `json:"request"`
 	Status   int             `json:"status"`
 	Response json.RawMessage `json:"response"`
+	// Headers are request headers the call sends (a profile's If-Match
+	// and If-None-Match); ETag is the answer's.
+	Headers map[string]string `json:"headers"`
+	ETag    string            `json:"etag"`
 	// Accept and Stream are an event-stream call's (exec-stream).
 	Accept string `json:"accept"`
 	Stream []struct {
@@ -114,6 +118,14 @@ func contractNode(t *testing.T, vs ...vector) *Client {
 			if got := r.URL.Query(); !reflect.DeepEqual(got, want) {
 				t.Errorf("%s: the client sent the query %v, the contract's call sends %v", v.Name, got, want)
 			}
+		}
+		for h, want := range v.Headers {
+			if got := r.Header.Get(h); got != want {
+				t.Errorf("%s: the client sent %s %q, the contract's call sends %q", v.Name, h, got, want)
+			}
+		}
+		if v.ETag != "" {
+			w.Header().Set("ETag", v.ETag)
 		}
 		if len(v.Request) > 0 {
 			// The client must send every field the contract's request has.

@@ -129,6 +129,13 @@ func (c *Client) httpClient() *http.Client {
 // nil). Every refusal comes back as an *APIError or *OAuthError whose text
 // is the node's, control characters removed.
 func (c *Client) Do(ctx context.Context, method, path string, in, out any) error {
+	return c.DoWith(ctx, method, path, nil, in, out)
+}
+
+// DoWith is Do with request headers of the caller's (a profile's If-Match
+// and If-None-Match); they never override the client's own (User-Agent,
+// Accept, Content-Type, authorization).
+func (c *Client) DoWith(ctx context.Context, method, path string, header http.Header, in, out any) error {
 	var body io.Reader
 	ctype := ""
 	if in != nil {
@@ -138,7 +145,7 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) error
 		}
 		body, ctype = bytes.NewReader(b), "application/json"
 	}
-	res, err := c.send(ctx, request{method: method, path: path, body: body, size: -1, contentType: ctype, accept: "application/json"})
+	res, err := c.send(ctx, request{method: method, path: path, body: body, size: -1, contentType: ctype, accept: "application/json", header: header})
 	if err != nil {
 		return err
 	}
@@ -165,6 +172,9 @@ type request struct {
 	size        int64
 	contentType string
 	accept      string
+	// header is the caller's own request headers (set first, so the
+	// client's own always win).
+	header http.Header
 }
 
 // ErrNotSent marks a call whose connection was never made (a dial
@@ -186,6 +196,11 @@ func (c *Client) send(ctx context.Context, rq request) (*http.Response, error) {
 	}
 	if rq.body != nil && rq.size >= 0 {
 		req.ContentLength = rq.size
+	}
+	for k, vs := range rq.header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
 	}
 	req.Header.Set("User-Agent", UserAgent)
 	if rq.accept != "" {

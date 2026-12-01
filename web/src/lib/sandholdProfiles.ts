@@ -1,0 +1,219 @@
+// sandholdProfiles.ts is the pure half of the Profiles section of Terminals >
+// Sandboxes and of the New Terminal dialog's profile picker
+// (components/SandholdProfiles.tsx, components/SandholdProfilePicker.tsx).
+// SandHold keeps the profiles (decision 2026-12-01); the daemon's routes
+// (cmd/observer/sandbox_sandhold_profiles_routes.go) reach them over this
+// machine's connection. Here: the shapes, the one-line words, the editor's
+// form <-> setup mapping, and reading a refusal. No fetching here.
+
+export const PROFILES_BASE = "/api/terminal/sandbox/sandhold/profiles";
+
+export type ProfileSize = { cpu?: string; memory?: string; disk?: string };
+
+export type ProfileSetup = {
+  image?: string;
+  isolation?: string;
+  trust?: string;
+  network?: { allow?: string[]; open?: boolean };
+  timeoutSeconds?: number;
+  workspace?: boolean;
+  secrets?: string[];
+  init?: string;
+  packages?: string[];
+  size?: ProfileSize;
+  workdir?: string;
+  env?: Record<string, string>;
+};
+
+export type Profile = {
+  name: string;
+  about?: string;
+  owner?: string;
+  shared?: boolean;
+  scope?: string;
+  mine?: boolean;
+  version?: number;
+  etag?: string;
+  setup: ProfileSetup;
+  command?: string;
+  updatedAt?: string;
+};
+
+export type ProfilesReply = { node?: string; profiles: Profile[]; default?: string };
+
+/** A profile's name, as the node allows it. */
+export const PROFILE_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+const TIER_TITLE: Record<string, string> = { shared: "Shared", shielded: "Shielded", sealed: "Sealed", vault: "Vault" };
+
+/** tierTitle is the node's tier word as a title ("" stays "the account's isolation"). */
+export function tierTitle(t: string | undefined): string {
+  if (!t) return "the account's isolation";
+  return TIER_TITLE[t] ?? t.charAt(0).toUpperCase() + t.slice(1);
+}
+
+/** setupWords says what a profile sets up in one line. */
+export function setupWords(s: ProfileSetup): string {
+  const parts = [tierTitle(s.isolation)];
+  if (s.network?.open) parts.push("network open");
+  else if (s.network?.allow?.length) parts.push(`reaches ${s.network.allow.join(", ")}`);
+  else parts.push("network none");
+  if (s.timeoutSeconds) parts.push(`lives ${Math.round(s.timeoutSeconds / 60)} min`);
+  if (s.image) parts.push(`image ${s.image}`);
+  if (s.packages?.length) parts.push(`packages ${s.packages.join(", ")}`);
+  if (s.secrets?.length) parts.push(`secrets ${s.secrets.join(", ")}`);
+  const z = s.size;
+  if (z && (z.cpu || z.memory || z.disk)) {
+    parts.push(
+      "size " +
+        [z.cpu ? `${z.cpu} CPU` : "", z.memory ? `${z.memory} memory` : "", z.disk ? `${z.disk} disk` : ""].filter(Boolean).join(", "),
+    );
+  }
+  if (s.workdir) parts.push(`starts in ${s.workdir}`);
+  const n = Object.keys(s.env ?? {}).length;
+  if (n) parts.push(n === 1 ? "1 variable" : `${n} variables`);
+  if (s.init) parts.push("runs a setup command");
+  return parts.join(" · ");
+}
+
+/** The editor's fields, as text. */
+export type ProfileForm = {
+  name: string;
+  about: string;
+  isolation: string;
+  network: "none" | "limited" | "open";
+  hosts: string;
+  packages: string;
+  secrets: string;
+  cpu: string;
+  memory: string;
+  disk: string;
+  workdir: string;
+  env: string;
+  init: string;
+  minutes: string;
+  image: string;
+  shared: boolean;
+};
+
+const words = (s: string) =>
+  s
+    .split(/[\s,]+/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+/** formOf is the editor's starting state: a profile's, or empty. */
+export function formOf(p?: Profile | null, name?: string): ProfileForm {
+  const s = p?.setup ?? {};
+  return {
+    name: name ?? p?.name ?? "",
+    about: p?.about ?? "",
+    isolation: s.isolation ?? "",
+    network: s.network?.open ? "open" : s.network?.allow?.length ? "limited" : "none",
+    hosts: (s.network?.allow ?? []).join(" "),
+    packages: (s.packages ?? []).join(" "),
+    secrets: (s.secrets ?? []).join(" "),
+    cpu: s.size?.cpu ?? "",
+    memory: s.size?.memory ?? "",
+    disk: s.size?.disk ?? "",
+    workdir: s.workdir ?? "",
+    env: Object.entries(s.env ?? {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join("\n"),
+    init: s.init ?? "",
+    minutes: s.timeoutSeconds ? String(Math.round(s.timeoutSeconds / 60)) : "",
+    image: s.image ?? "",
+    shared: !!p?.shared,
+  };
+}
+
+/**
+ * setupOf reads the editor into a setup, or the first problem in plain
+ * words. base keeps what the editor does not show (trust, workspace). The
+ * node checks everything again against the org's rules.
+ */
+export function setupOf(f: ProfileForm, base?: ProfileSetup): { setup?: ProfileSetup; problem?: string } {
+  if (!PROFILE_NAME.test(f.name.trim())) return { problem: "Name the profile with lowercase letters, digits and dashes, for example python-tests." };
+  const s: ProfileSetup = {};
+  if (base?.trust) s.trust = base.trust;
+  if (base?.workspace) s.workspace = true;
+  if (f.isolation) s.isolation = f.isolation;
+  if (f.image.trim()) s.image = f.image.trim();
+  if (f.network === "open") s.network = { open: true };
+  if (f.network === "limited") {
+    const hs = words(f.hosts);
+    if (!hs.length) return { problem: "Name at least one host the sandbox may reach, or choose no network." };
+    s.network = { allow: hs };
+  }
+  if (f.minutes.trim()) {
+    const m = Number(f.minutes.trim());
+    if (!Number.isInteger(m) || m < 1) return { problem: "The lifetime is a whole number of minutes." };
+    s.timeoutSeconds = m * 60;
+  }
+  const pk = words(f.packages);
+  if (pk.length) s.packages = pk;
+  const sec = words(f.secrets);
+  if (sec.length) s.secrets = sec;
+  const size: ProfileSize = {};
+  if (f.cpu.trim()) size.cpu = f.cpu.trim();
+  if (f.memory.trim()) size.memory = f.memory.trim();
+  if (f.disk.trim()) size.disk = f.disk.trim();
+  if (Object.keys(size).length) s.size = size;
+  if (f.workdir.trim()) s.workdir = f.workdir.trim();
+  const env: Record<string, string> = {};
+  for (const line of f.env.split("\n").map((x) => x.trim()).filter(Boolean)) {
+    const i = line.indexOf("=");
+    if (i < 1) return { problem: `Write each variable as NAME=value: ${line}` };
+    env[line.slice(0, i).trim()] = line.slice(i + 1);
+  }
+  if (Object.keys(env).length) s.env = env;
+  if (f.init.trim()) s.init = f.init.trim();
+  return { setup: s };
+}
+
+/** saveBody is the daemon's PUT body: etag "" creates. */
+export function saveBody(f: ProfileForm, setup: ProfileSetup, etag: string): string {
+  return JSON.stringify({ setup, about: f.about.trim(), shared: f.shared, etag });
+}
+
+/** A refusal as the daemon writes it. */
+export type Refusal = { error: string; fix?: string; code?: string };
+
+/** refusalOf reads an ApiError's body (or any error) into its words. */
+export function refusalOf(e: unknown): Refusal {
+  const body = (e as { body?: string } | null)?.body;
+  if (typeof body === "string" && body.trim().startsWith("{")) {
+    try {
+      const v = JSON.parse(body) as Refusal;
+      if (v && typeof v.error === "string") return { error: v.error, fix: v.fix || undefined, code: v.code || undefined };
+    } catch {
+      // not JSON: the plain words below
+    }
+  }
+  if (typeof body === "string" && body.trim()) return { error: body.trim() };
+  return { error: e instanceof Error ? e.message : String(e) };
+}
+
+/** A refusal that means the profile changed since it was read: offer Reload. */
+export function needsReload(r: Refusal | null): boolean {
+  return r?.code === "profile_changed";
+}
+
+/** copyName is a free name for a duplicate of name. */
+export function copyName(name: string, taken: string[]): string {
+  const stem = name.slice(0, 34).replace(/-+$/, "");
+  for (let i = 1; i < 100; i++) {
+    const n = i === 1 ? `${stem}-copy` : `${stem}-copy${i}`;
+    if (!taken.includes(n)) return n;
+  }
+  return `${stem}-new`;
+}
+
+/**
+ * pickerChoice is the profile the New Terminal picker starts on: the
+ * configured default when the node still has it, else none ("").
+ */
+export function pickerChoice(r: ProfilesReply | null): string {
+  const d = r?.default ?? "";
+  return d && r?.profiles.some((p) => p.name === d) ? d : "";
+}

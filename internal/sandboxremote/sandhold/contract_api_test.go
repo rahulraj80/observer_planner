@@ -80,7 +80,7 @@ func TestContractBoxCreateOpenNotGranted(t *testing.T) {
 		t.Errorf("described as %q, want it to start %q", got.Described, want)
 	}
 	// A box with no note says nothing more.
-	plain, err := contractBox(t, loadVector(t, "sandbox-create")).Create(context.Background(), sandboxremote.BoxSpec{Template: "py-tests", TimeoutSeconds: 600, Labels: map[string]string{sandboxremote.LabelKey: "run1"}, Tier: vocab.TierInternet})
+	plain, err := contractBox(t, loadVector(t, "template-get"), loadVector(t, "sandbox-create")).Create(context.Background(), sandboxremote.BoxSpec{Template: "py-tests", TimeoutSeconds: 600, Labels: map[string]string{sandboxremote.LabelKey: "run1"}, Tier: vocab.TierInternet})
 	if err != nil || strings.Contains(plain.Described, "asked for") || plain.Extra["network_note"] != "" {
 		t.Errorf("no note: %+v %v", plain, err)
 	}

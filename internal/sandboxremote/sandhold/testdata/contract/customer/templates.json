@@ -7,11 +7,13 @@
   "response": [
     {
       "about": "Python test runs",
-      "command": "sandhold create --template py-tests",
+      "command": "sandhold create --profile py-tests",
       "createdAt": "<time>",
+      "etag": "\"1\"",
       "mine": true,
       "name": "py-tests",
       "owner": "alice",
+      "scope": "personal",
       "setup": {
         "isolation": "shielded",
         "network": {
@@ -24,8 +26,9 @@
         "timeoutSeconds": 1800,
         "trust": "generated"
       },
-      "shared": true,
-      "updatedAt": "<time>"
+      "shared": false,
+      "updatedAt": "<time>",
+      "version": 1
     }
   ]
 }

@@ -359,6 +359,14 @@ var selfApprovalVerbs = []selfApprovalVerb{
 	// twin of the card's Open in SandHold button, pinned below: the link it
 	// opens or prints signs the person in to their SandHold portal.
 	{path: []string{"sandbox", "open"}, grant: true, desc: "signs the person in to their SandHold portal (a one-minute sign-in link)"},
+	// SandHold profiles (decision 2026-12-01): creating, changing,
+	// duplicating or deleting a profile decides what every later sandbox of
+	// the person's SandHold account gets, the person's call. ls and show
+	// only read; starting a sandbox from a profile stays open to agents.
+	{path: []string{"sandbox", "profiles", "create"}, grant: true, desc: "creates a sandbox profile on the person's SandHold account"},
+	{path: []string{"sandbox", "profiles", "edit"}, grant: true, desc: "changes a sandbox profile on the person's SandHold account"},
+	{path: []string{"sandbox", "profiles", "dup"}, grant: true, desc: "copies a sandbox profile into a new one on the person's SandHold account"},
+	{path: []string{"sandbox", "profiles", "rm"}, grant: true, desc: "deletes a sandbox profile on the person's SandHold account"},
 	// Dashboard CLI parity (docs/plans/dashboard-cli-parity-plan-2026-11-06.md,
 	// B-G2): the Hosted sandboxes panel's Connect route is pinned below, so its
 	// CLI twin is too: storing a hosted provider credential is the person's call.
@@ -728,7 +736,11 @@ type guardGrantRoute struct {
 	// guard or the security module (the route carries every config key, or
 	// every component change).
 	body func(cmd *Command) bool
-	desc string
+	// deletes also counts a DELETE as a write on this row (a route whose
+	// delete takes away something the person chose, a SandHold profile,
+	// not access).
+	deletes bool
+	desc    string
 }
 
 // matchesPath reports whether a decoded, cleaned request path is this
@@ -918,6 +930,14 @@ var guardGrantRoutes = []guardGrantRoute{
 	// in sandbox by default (the daemon also refuses one an agent's process
 	// sent). Exact path: .../use/undo only takes that away.
 	{path: "/api/terminal/sandbox/sandhold/use", desc: "the Use SandHold route, which makes this machine's sandboxed terminals run on SandHold"},
+	// The Profiles section of Terminals > Sandboxes (SandHold decision
+	// 2026-12-01): PUT, DELETE and POST .../duplicate under this prefix
+	// create, change or delete a sandbox profile on the person's SandHold
+	// account, which decides what every later sandbox gets (isolation,
+	// network, packages, secrets). That is the person's call (the daemon
+	// also refuses a write an agent's process sent). The GETs are reads, and
+	// choosing an existing profile for a launch is the launch route's.
+	{path: "/api/terminal/sandbox/sandhold/profiles", prefix: true, deletes: true, desc: "the SandHold profile routes, which create, change or delete the sandbox profiles of the person's SandHold account"},
 	// The hosted consent (sandbox terminal gaps, decision SBXD-5's inline
 	// clone consent): its POST records the person's agreement to what a
 	// hosted run sends to the provider (the upload or the clone, the key
@@ -1740,13 +1760,20 @@ func loopbackURLArgs(cmd *Command) []loopbackPath {
 // to a loopback guard grant route.
 func matchSelfApprovalHTTP(_ *MatchContext, cmd *Command) (bool, string) {
 	method, urls := loopbackWriteURLs(cmd)
+	deleteOnly := false
+	if method == "" {
+		// A DELETE counts only on a row that says so (deletes).
+		if m, ok := httpClientMethod(cmd); ok && m == "DELETE" {
+			method, urls, deleteOnly = m, loopbackURLArgs(cmd), true
+		}
+	}
 	for _, u := range urls {
 		p := u.path
-		if !u.decoded {
+		if !u.decoded && !deleteOnly {
 			return true, method + " " + p + " (a path that does not percent-decode, read as a guard grant route)"
 		}
 		for _, r := range guardGrantRoutes {
-			if !r.matchesPath(p) {
+			if !r.matchesPath(p) || (deleteOnly && !r.deletes) {
 				continue
 			}
 			if r.body != nil && !r.body(cmd) {

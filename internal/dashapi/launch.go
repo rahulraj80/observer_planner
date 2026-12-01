@@ -235,6 +235,9 @@ type FreshLaunchSpec struct {
 	// clones a "clone-remote" URL (auto, box or home; decision SBXD-5),
 	// re-validated by the hosted driver; "" takes the config.
 	WorkspaceCloneWhere string
+	// SandboxProfile is the SandHold profile chosen for this launch
+	// (SandHold decision 2026-12-01); "" takes the configured default.
+	SandboxProfile string
 	// WorkspaceBranch is an optional branch to check out after clone/
 	// worktree. Ignored for "live".
 	WorkspaceBranch string

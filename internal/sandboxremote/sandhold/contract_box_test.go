@@ -31,7 +31,7 @@ func contractBox(t *testing.T, vs ...vector) *Box {
 // state, isolation, network and target, and says them in the node's words.
 func TestContractBoxCreate(t *testing.T) {
 	v := loadVector(t, "sandbox-create")
-	b := contractBox(t, v)
+	b := contractBox(t, loadVector(t, "template-get"), v)
 	got, err := b.Create(context.Background(), sandboxremote.BoxSpec{
 		RunID: "run1", Labels: map[string]string{sandboxremote.LabelKey: "run1"},
 		Template: "py-tests", TimeoutSeconds: 600, Tier: vocab.TierInternet, Isolation: vocab.ClassContainer,
@@ -61,7 +61,7 @@ func TestContractBoxCreateGotLess(t *testing.T) {
 		{"proxy_only", sandboxremote.BoxSpec{Template: "py-tests", TimeoutSeconds: 600, Labels: map[string]string{sandboxremote.LabelKey: "run1"}, Tier: vocab.TierProxyOnly}, "more open than the proxy_only tier allows"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := contractBox(t, loadVector(t, "sandbox-create"), loadVector(t, "sandbox-delete"))
+			b := contractBox(t, loadVector(t, "template-get"), loadVector(t, "sandbox-create"), loadVector(t, "sandbox-delete"))
 			_, err := b.Create(context.Background(), tc.spec)
 			if !errors.Is(err, sandboxremote.ErrRefused) || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "the sandbox was deleted") {
 				t.Fatalf("got %v, want a refusal naming %q and the delete", err, tc.want)

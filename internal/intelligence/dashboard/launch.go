@@ -853,6 +853,14 @@ type terminalLaunchRequest struct {
 	// for this launch (auto, box or home; decision SBXD-5), re-validated
 	// by the hosted driver. Ignored when Sandbox is false.
 	WorkspaceCloneWhere string `json:"workspace_clone_where,omitempty"`
+	// SandboxProfile is the SandHold profile the New Terminal dialog's
+	// picker chose for this launch (SandHold decision 2026-12-01): a name
+	// the node keeps; "" takes [terminal.sandbox.hosted.sandhold].template.
+	// Only a name's shape is checked here; the hosted driver uses it on the
+	// SandHold row only and the node decides the rest. Choosing an existing
+	// profile is open to agents (changing one is not: R-165). Ignored when
+	// Sandbox is false.
+	SandboxProfile string `json:"sandbox_profile,omitempty"`
 	// Backend is the isolation row the New Terminal picker chose for this
 	// launch (sandbox plan v2 section 9, rulings P-062 and P-067): absent,
 	// "" or "auto" lets selection pick exactly as before (it never takes a
@@ -1035,6 +1043,7 @@ func (s *Server) startFreshTerminal(w http.ResponseWriter, r *http.Request, body
 	spec.MaskWorkspaceSecrets = body.Sandbox && body.maskWorkspaceSecrets
 	// SBXD-5: where a hosted row clones a clone-remote URL.
 	spec.WorkspaceCloneWhere = body.WorkspaceCloneWhere
+	spec.SandboxProfile = strings.TrimSpace(body.SandboxProfile)
 	res, err := s.createFreshLaunch(spec)
 	if err != nil {
 		var consent *termcore.SignInConsentError

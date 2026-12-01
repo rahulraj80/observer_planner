@@ -236,6 +236,7 @@ func guiUnsupportedField(body terminalLaunchRequest) (string, bool) {
 		{"workspace_remote", strings.TrimSpace(body.WorkspaceRemote) != ""},
 		{"workspace_clone_where", strings.TrimSpace(body.WorkspaceCloneWhere) != ""},
 		{"workspace_branch", strings.TrimSpace(body.WorkspaceBranch) != ""},
+		{"sandbox_profile", strings.TrimSpace(body.SandboxProfile) != ""},
 	}
 	for _, c := range checks {
 		if c.set {

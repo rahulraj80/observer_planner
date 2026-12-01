@@ -321,6 +321,11 @@ type PrepareRequest struct {
 	// row clones a "clone-remote" URL (auto, box or home; decision SBXD-5);
 	// "" takes [terminal.sandbox.hosted].clone_where. Ignored otherwise.
 	WorkspaceCloneWhere string
+	// SandboxProfile is the SandHold profile chosen for this launch
+	// (SandHold decision 2026-12-01); "" takes
+	// [terminal.sandbox.hosted.sandhold].template. Only the SandHold row
+	// reads it. Additive.
+	SandboxProfile string
 	// WorkspaceBranch is an optional branch to check out after clone/worktree.
 	// Ignored for "live".
 	WorkspaceBranch string
@@ -743,6 +748,11 @@ type FreshRequest struct {
 	// WorkspaceCloneWhere is the launch's choice of where a hosted row
 	// clones a "clone-remote" URL (decision SBXD-5); "" takes the config.
 	WorkspaceCloneWhere string
+	// SandboxProfile is the SandHold profile chosen for this launch
+	// (SandHold decision 2026-12-01); "" takes
+	// [terminal.sandbox.hosted.sandhold].template. Only the SandHold row
+	// reads it. Additive.
+	SandboxProfile string
 	// WorkspaceBranch is an optional branch to check out after clone/worktree.
 	// Ignored for "live".
 	WorkspaceBranch string
@@ -991,6 +1001,7 @@ func (s *Service) prepareSandbox(ctx context.Context, req FreshRequest, tool, va
 		MaskWorkspaceSecrets: req.MaskWorkspaceSecrets,
 		// SBXD-5: where a hosted row clones a clone-remote URL.
 		WorkspaceCloneWhere: req.WorkspaceCloneWhere,
+		SandboxProfile:      req.SandboxProfile,
 	})
 	if err != nil {
 		return PrepareResult{}, fmt.Errorf("%w: %w", ErrWorkspacePrepFailed, err)

@@ -34,6 +34,7 @@ import { useApi } from "@/lib/useApi";
 import { fmtRelative, fmtShortId } from "@/lib/format";
 import { backendState } from "@/lib/sandboxIsolation";
 import type { SandholdFlow } from "@/lib/sandholdConnect";
+import { SandholdProfiles } from "@/components/SandholdProfiles";
 import { SandholdConnect } from "@/components/SandholdConnect";
 import { SandholdUse } from "@/components/SandholdUse";
 import type { SandholdUseView } from "@/lib/sandholdUse";
@@ -1048,6 +1049,11 @@ export function SandboxesTab() {
             onAdvise={() => void adviseNow()}
             onPlaceChanged={place.reload}
           />
+        </ChartShell>
+      )}
+      {!placeMissing && place.data?.connected && place.data.confirm_token && (
+        <ChartShell title="Profiles" sub="Sandbox setups the connected SandHold node keeps under a name">
+          <SandholdProfiles confirmToken={place.data.confirm_token} />
         </ChartShell>
       )}
       <ChartShell

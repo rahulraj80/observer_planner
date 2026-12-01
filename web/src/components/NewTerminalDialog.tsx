@@ -48,6 +48,8 @@ import {
 import { placeLink } from "@/lib/settingsPlaces";
 import { cloneWhereLaunchValue, hostedConsentRefusalOf, isHostedConsentRefusal } from "@/lib/hostedClone";
 import { HostedCloneRemoteExtras } from "@/components/sandboxHosted/HostedCloneRemoteExtras";
+import { SandholdProfilePicker } from "@/components/SandholdProfilePicker";
+import { SANDHOLD_BACKEND } from "@/lib/sandboxIsolation";
 import { HostedUploadConsent } from "@/components/sandboxHosted/HostedUploadConsent";
 import { DashboardInstallRecord } from "@/components/DashboardInstallRecord";
 import type {
@@ -664,6 +666,9 @@ export function NewTerminalDialog({
   // consent a Start refused for its hosted consent waits on (a clone's, or
   // an upload's whose scope changed: HostedUploadConsent).
   const [cloneWherePick, setCloneWherePick] = useState("");
+  // The SandHold profile for this launch (null until the picker read the
+  // node's list and its default; decision 2026-12-01).
+  const [sandholdProfile, setSandholdProfile] = useState<string | null>(null);
   const [cloneConsentRefresh, setCloneConsentRefresh] = useState(0);
   const [cloneConsentHeld, setCloneConsentHeld] = useState(false);
   // Remote-device launch gate: a paired device can only fresh-launch when the
@@ -1602,6 +1607,7 @@ export function NewTerminalDialog({
             branchApplies: sandboxBranch !== null,
             workspaceCloneWhere: workspaceSource === "clone-remote" ? cloneWhereLaunchValue(chosenRow?.clone_where, cloneWherePick) : undefined,
             signInSeed,
+            sandboxProfile: chosenRow?.id === SANDHOLD_BACKEND ? (sandholdProfile ?? "") : undefined,
           });
       // Task mode posts the task's fields plus the agent choice to the
       // task's own route (lib/terminalTask.ts); the route derives the
@@ -2451,6 +2457,11 @@ export function NewTerminalDialog({
         <div data-testid="new-terminal-hosted-hooks">
           <NeedsSettingNotice text={hookLine.message} technical={hookLine.technical} tone={hookLine.gated ? "info" : "warn"} className="mb-3" />
         </div>
+      )}
+
+      {/* The SandHold profile this launch starts from (decision 2026-12-01). */}
+      {!sandboxManaged && sandboxOn && chosenRow?.id === SANDHOLD_BACKEND && (
+        <SandholdProfilePicker value={sandholdProfile} onChange={setSandholdProfile} />
       )}
 
       {/* The hosted box's own network at the configured tier, as served. */}
