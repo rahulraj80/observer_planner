@@ -641,15 +641,53 @@ func TestSandholdClientAndStoredVerbs(t *testing.T) {
 	}
 }
 
-// TestSandholdFloor: a min_isolation floor above what the row counts is
-// refused in plain words, because the node's isolation is its own claim.
+// TestSandholdFloor: the person's min_isolation is asked of the node as a
+// tier when the node offers one at or above it (the wire client then
+// refuses a box reported with less); with no such tier, or no connection,
+// it is refused in plain words; an org floor still counts only the row's
+// own class.
 func TestSandholdFloor(t *testing.T) {
-	d, _ := sandholdTestRow(t, nil)
+	d, r := sandholdTestRow(t, nil)
 	cfg := config.Default().Terminal.Sandbox
 	cfg.Enabled, cfg.Backends, cfg.MinIsolation = true, []string{sandboxbackend.BackendSandHold}, string(vocab.ClassContainer)
+	recordHostedListed(cfg)
 	err := d.floor(cfg, vocab.TierNone, vocab.CustodyInBoxAPIKey, sandboxremote.RegionSandHoldNode)
-	if err == nil || !strings.Contains(err.Error(), "the node's own claim") {
-		t.Errorf("floor: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "offers this machine no isolation at or above") {
+		t.Errorf("not connected: %v", err)
+	}
+	save := func(offers ...sandhold.Offer) {
+		t.Helper()
+		if err := sandholdSaveConnection(r.observerDir, sandhold.Connection{URL: "https://node.example.com", User: "alice", Offers: offers}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(sandhold.Offer{Tier: "shared", Class: vocab.ClassProcess})
+	if err := d.floor(cfg, vocab.TierNone, vocab.CustodyInBoxAPIKey, sandboxremote.RegionSandHoldNode); err == nil || !strings.Contains(err.Error(), "no isolation at or above") {
+		t.Errorf("only shared offered: %v", err)
+	}
+	save(sandhold.Offer{Tier: "shielded", Class: vocab.ClassContainer}, sandhold.Offer{Tier: "vault", Class: vocab.ClassHWVM})
+	if err := d.floor(cfg, vocab.TierNone, vocab.CustodyInBoxAPIKey, sandboxremote.RegionSandHoldNode); err != nil {
+		t.Errorf("container asked, shielded and vault offered: %v", err)
+	}
+	cfg.MinIsolation = string(vocab.ClassHWVM)
+	if err := d.floor(cfg, vocab.TierNone, vocab.CustodyInBoxAPIKey, sandboxremote.RegionSandHoldNode); err != nil {
+		t.Errorf("hw_vm asked, vault offered: %v", err)
+	}
+	// The selection table agrees: the person's request passes on the node's
+	// tiers, an org floor does not.
+	row, _ := sandboxbackend.Get(sandboxbackend.BackendSandHold)
+	tiers := sandholdNodeTiers(&sandhold.Connection{Offers: []sandhold.Offer{{Tier: "vault", Class: vocab.ClassHWVM}}})
+	in := sandboxselect.Input{
+		Request: sandboxselect.Request{Backend: row.ID, Tier: vocab.TierNone, Interactive: true, MinClass: vocab.ClassHWVM},
+		Probes:  map[string]sandboxselect.Probe{row.ID: {Tiers: tiers}},
+	}
+	if drop, dropped := sandboxselect.FloorDrop(row, in, true); dropped && drop.Verdict == sandboxselect.VerdictBelowRequestedClass {
+		t.Errorf("the person's request was refused on the node's tiers: %+v", drop)
+	}
+	in.Request.MinClass = ""
+	in.Floors.OrgMinClass = vocab.ClassContainer
+	if drop, dropped := sandboxselect.FloorDrop(row, in, false); !dropped || drop.Verdict != sandboxselect.VerdictBelowOrgFloor {
+		t.Errorf("an org floor met by the node's claim: %+v %v", drop, dropped)
 	}
 }
 

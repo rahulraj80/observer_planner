@@ -162,6 +162,10 @@ type sandholdPlaceView struct {
 	// Connect is the dashboard sign-in in progress, so a reloaded page shows
 	// its code again (nil when none runs).
 	Connect *sandholdFlowView `json:"connect,omitempty"`
+	// Use is where Use SandHold stands (sandbox_sandhold_use.go): what it
+	// would change, or what Stop using SandHold would put back. Nil when the
+	// config could not be read.
+	Use *sandholdUseView `json:"use,omitempty"`
 }
 
 // sandholdDashboardRoutes are the row's routes on the dashboard. The
@@ -176,7 +180,7 @@ func sandholdDashboardRoutes(configPath string, caller sandholdCaller) []dashapi
 		{Pattern: "GET /api/terminal/sandbox/sandhold/advise", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdAdviseQuestionsHandler},
 		{Pattern: "POST /api/terminal/sandbox/sandhold/advise", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdAdviseHandler},
 		{Pattern: "GET /api/terminal/sandbox/sandhold/plan", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdPlanHandler},
-	}, sandholdConnectRoutes(configPath, caller)...)
+	}, append(sandholdConnectRoutes(configPath, caller), sandholdUseRoutes(configPath, caller)...)...)
 }
 
 // sandholdComponentActive reports whether the SandHold sandboxes component
@@ -247,6 +251,9 @@ func sandholdPlaceHandler(w http.ResponseWriter, r *http.Request, configPath str
 	}
 	if f := sandholdFlow.current(); sandholdFlowRunning(f.State) {
 		v.Connect = &f
+	}
+	if u, err := sandholdUsePlanView(configPath, obs); err == nil {
+		v.Use = &u
 	}
 	sandholdDashJSON(w, http.StatusOK, v, "")
 }

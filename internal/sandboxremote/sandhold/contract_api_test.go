@@ -62,8 +62,9 @@ func TestContractCodedRefusals(t *testing.T) {
 }
 
 // TestContractBoxCreateOpenNotGranted: an open network asked for and not
-// given is accepted on the internet tier (the box is deny-by-default, less
-// than asked, never more) and the run says why, with the note's code.
+// given is accepted on the internet tier (the node gives its org's ceiling
+// as a limited allow list: less than asked, never more) and the run says
+// why, with the note's code.
 func TestContractBoxCreateOpenNotGranted(t *testing.T) {
 	v := loadVector(t, "sandbox-create-open-not-granted")
 	b := contractBox(t, v)
@@ -71,10 +72,10 @@ func TestContractBoxCreateOpenNotGranted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Extra["network"] != "none" || got.Extra["network_note"] != NetworkOpenNotGranted {
+	if got.Extra["network"] != "limited" || got.Extra["network_note"] != NetworkOpenNotGranted {
 		t.Errorf("extra %v", got.Extra)
 	}
-	want := "Shielded (a hardened container on the host's kernel), network none, runs on runc; network open was asked for, got none (network_open_not_granted): network.open was asked for and not given: runc enforces"
+	want := "Shielded (a hardened container on the host's kernel), network limited, runs on runc; network open was asked for, got limited (network_open_not_granted): network.open was asked for and not given: runc enforces"
 	if !strings.HasPrefix(got.Described, want) {
 		t.Errorf("described as %q, want it to start %q", got.Described, want)
 	}

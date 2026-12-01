@@ -20,6 +20,7 @@ import {
   ISOLATION_AUTO,
   ISOLATION_NONE,
   defaultIsolationChoice,
+  firstBetaChoice,
   isolationOptions,
 } from "@/lib/sandboxIsolation";
 import { setupCandidates } from "@/lib/sandboxSetup";
@@ -626,6 +627,10 @@ export function NewTerminalDialog({
   // and is applied once the picker can take it. A choice the person makes in
   // the picker clears it.
   const defaultOnPending = useRef(false);
+  // Set when the Isolation picker's SandHold row asked for a re-probe (Use
+  // SandHold or Connect there): the re-probe then starts on SandHold once it
+  // can run (firstBetaChoice).
+  const sandholdReprobe = useRef(false);
   // The Isolation picker's entry while sandboxOn is set: "Automatic" (the
   // daemon picks, never a beta row) by default, or a row chosen for this
   // launch (lane SBX-P3B), which the launch body then names.
@@ -840,7 +845,17 @@ export function NewTerminalDialog({
             setSandboxOn(true);
             return;
           }
-          if (probeNonce > 0) return;
+          if (probeNonce > 0) {
+            // Use SandHold or Connect from this dialog's SandHold row: once
+            // the row can run and heads the backends, start on it.
+            const sh = sandholdReprobe.current ? firstBetaChoice(isolationOptions(d)) : undefined;
+            if (sh) {
+              sandholdReprobe.current = false;
+              setIsolationChoice(sh);
+              setSandboxOn(true);
+            }
+            return;
+          }
           if (!initialDraft) {
             setSandboxOn(d.default_on ?? false);
             defaultOnPending.current = d.default_on ?? false;
@@ -2377,7 +2392,10 @@ export function NewTerminalDialog({
               if (v !== ISOLATION_NONE) setIsolationChoice(v);
               setSandboxOn(v !== ISOLATION_NONE);
             }}
-            onReprobe={() => setProbeNonce((n) => n + 1)}
+            onReprobe={() => {
+              sandholdReprobe.current = true;
+              setProbeNonce((n) => n + 1);
+            }}
             onSetup={setupOffered ? openSetup : undefined}
             setupBackends={setupInfo.rows.map((r) => r.backend)}
             setupBeta={setupInfo.rows.filter((r) => r.beta).map((r) => r.label)}

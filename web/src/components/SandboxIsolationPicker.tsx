@@ -19,6 +19,8 @@ import { TERMINALS_SANDBOX_BACKENDS_HASH } from "@/lib/nodePageTabs";
 import { COMPONENTS_SETTINGS_PATH, ISOLATION_AUTO, ISOLATION_NONE, type IsolationOption, type UnavailableRow } from "@/lib/sandboxIsolation";
 import { setupLine } from "@/lib/sandboxSetup";
 import { SandholdConnectFetched } from "@/components/SandholdConnect";
+import { SandholdUseFetched } from "@/components/SandholdUse";
+import { SANDHOLD_BACKEND } from "@/lib/sandboxIsolation";
 
 export function SandboxIsolationPicker({
   options,
@@ -58,7 +60,8 @@ export function SandboxIsolationPicker({
    * opens the panel on that row. Absent, the picker reads as before.
    */
   onSetup?: (backend?: string) => void;
-  /** Asks the probe again (after the SandHold row connected here). */
+  /** Asks the probe again (after the SandHold row was turned on or
+   *  connected here); the dialog then starts on SandHold once it can run. */
   onReprobe?: () => void;
   /** The rows setup can move forward here (setupCandidates' ids): the
    *  setup line counts them and only they are choosable. Defaults to the
@@ -69,6 +72,10 @@ export function SandboxIsolationPicker({
   setupBeta?: string[];
 }) {
   const on = value !== ISOLATION_NONE;
+  // The SandHold row while it is off here (its component, sandboxing, or
+  // its place in the backends): Use SandHold turns it on from the dialog.
+  const sandhold = options.find((o) => o.id === SANDHOLD_BACKEND);
+  const sandholdOff = !!sandhold && (!!sandhold.notEnabled || !!sandhold.needsModule || disabled);
   const notEnabled = options.filter((o) => o.notEnabled);
   const needsModule = options.filter((o) => o.needsModule);
   const setupIds = new Set(setupBackends ?? [...notEnabled, ...needsModule].map((o) => o.id));
@@ -156,6 +163,11 @@ export function SandboxIsolationPicker({
             ))}
           </ul>
         </details>
+      )}
+      {sandholdOff && (
+        <div className="mt-1 text-[11px] text-fg-3" data-testid="isolation-sandhold-use">
+          <SandholdUseFetched onChanged={onReprobe} />
+        </div>
       )}
       {onSetup && count > 0 && (
         <span className="mt-0.5 block text-[11px] text-fg-3" data-testid="isolation-setup">

@@ -66,7 +66,7 @@ const (
 const sandHoldDocSource = "SandHold control/README.md and control/internal/api handlers (native API /v1: device sign-in, whoami, targets, sandboxes, exec and its event stream, files, pty, keys), its customer contract vectors, and notes 41 (D2 to D5) and 42 (browser sign-in, client-side security findings); internal/sandboxremote/sandhold contract and httptest fake tests (no live node)"
 
 // sandHoldRegister names what the sandhold row still owes.
-const sandHoldRegister = "SANDHOLD-1: the first live run of the launch path on a SandHold node (create, upload, capture relay, terminal, resize, teardown, leftover delete), which is built and tested against fakes only"
+const sandHoldRegister = "SANDHOLD-1: the full live register of the launch path on a SandHold node (create, upload, capture relay, terminal, resize, teardown, leftover delete); a first live run passed on 2026-11-28 (sign-in, connect, an agent run in a node box launched from the dashboard, the box deleted), the rest is tested against fakes only"
 
 // ConnectorSSH is the SSH connector id.
 const ConnectorSSH = "ssh"
@@ -931,7 +931,7 @@ var registry = map[string]Capability{
 	// only (owed: SANDHOLD-1, the first live run).
 	BackendSandHold: {
 		ID: BackendSandHold, Label: "SandHold (your node)", Maturity: MaturityPreview, Phase: "P7",
-		SetupUnavailable: "connecting is one command you run in a terminal, `observer sandbox connect <node-url>` (you approve this machine in the node's portal); the first run then asks you to agree to what is sent to the node",
+		SetupUnavailable: "press Use SandHold, then Connect, on Terminals > Sandboxes (or run `observer sandbox use sandhold`, then `observer sandbox connect`; you approve this machine on the node's page); the first run then asks you to agree to what is sent to the node",
 		Verification: []Verified{
 			{Host: HostLinux, Kind: vocab.VerifiedDoc, Source: sandHoldDocSource, Date: "2026-11-11", RegisterRef: sandHoldRegister},
 			{Host: HostWSL2, Kind: vocab.VerifiedDoc, Source: sandHoldDocSource, Date: "2026-11-11", RegisterRef: sandHoldRegister},
@@ -958,7 +958,7 @@ var registry = map[string]Capability{
 		// vendor rows, so the same no-hook disclosure applies (H9).
 		Discloses: []Disclosure{DiscloseDataLeaves, DiscloseAccountLogin, DiscloseNoHookGating},
 		// The node's own maximum timeout caps a box; the row names none.
-		Note: "Beta, used only when chosen by name, and not yet tried against a live node: a SandHold node you connect with `observer sandbox connect <node-url>` (you approve this machine in the node's portal; Observer keeps the key in this machine's keychain and sends it only to that node). The note on this row says who you are signed in as and which isolation the node offers (Shared, Shielded, Sealed, Vault). A run creates a sandbox on the node, uploads the workspace after the same one-time consent as the other hosted sandboxes, runs the agent in the node's terminal with resize, relays capture, and deletes the sandbox at the end; the terminal reports the isolation and network the node says the box got. Observer counts the box as process isolation, since the rest is the node's own claim, so a min_isolation floor above that refuses this row. Not offered: a root command in the box, and reattaching to a box. A box whose create answer was lost is found by its run label and removed; a node from before sandbox labels cannot do that, so remove such a box with `sandhold rm` or in the node's portal.",
+		Note: "Beta, used only when chosen by name (Use SandHold puts it first, so New Terminal starts on it); a first live run passed on 2026-11-28, the full live register is still owed: a SandHold node you connect with Connect on Terminals > Sandboxes or `observer sandbox connect <node-url>` (you approve this machine on the node's page; Observer keeps the key in this machine's keychain and sends it only to that node). The note on this row says who you are signed in as and which isolation the node offers (Shared, Shielded, Sealed, Vault). A run creates a sandbox on the node, uploads the workspace after the same one-time consent as the other hosted sandboxes, runs the agent in the node's terminal with resize, relays capture, and deletes the sandbox at the end; the terminal reports the isolation and network the node says the box got. Observer counts the box as process isolation for an org or machine floor, since the rest is the node's own claim; your own [terminal.sandbox] min_isolation is asked of the node as an isolation it offers (Sealed or Vault, say), and a box the node reports with less is deleted and the run refused. Not offered: a root command in the box, and reattaching to a box. A box whose create answer was lost is found by its run label and removed; a node from before sandbox labels cannot do that, so remove such a box with `sandhold rm` or in the node's portal.",
 	},
 	// docker-sandboxes (lane SBX-DOCKER): Docker's cloud sandboxes through
 	// the Sandboxes API from Go (no SDK, no CLI). Built with hostedRow, then

@@ -139,6 +139,31 @@ observer scan     # backfill history from the session logs already on disk
   <img src="docs/assets/screenshots/terminals-workspace.png" alt="Terminals page: Claude Code, Codex, Antigravity CLI and Copilot CLI running side by side as live terminals in one dashboard" width="900">
 </p>
 
+## Try SandHold (this fork)
+
+This fork runs sandboxed terminals on a [SandHold](https://sandhold-sb.dynv6.net:48000) node: the
+agent works in a box on the node, not on your machine. The released packages above do not carry it
+yet, so build this fork from source (Go 1.27 or newer; the dashboard is prebuilt in the repository):
+
+```bash
+git clone https://github.com/rahulraj80/observer_planner.git && cd observer_planner
+make build && ./bin/observer start
+```
+
+1. **Use SandHold.** In the dashboard, open Terminals > Sandboxes. The SandHold node card's **Use
+   SandHold** lists the four settings it changes (the SandHold component, sandboxed launches,
+   SandHold first in the backends, Run in sandbox checked by default) and changes them when you
+   agree. No restart; **Stop using SandHold** puts them back. CLI: `observer sandbox use sandhold`.
+2. **Connect.** **Connect** on the same card opens SandHold in a new tab: create an account with a
+   passkey (or sign in) and this machine is connected. No card is needed while SandHold's charges are
+   simulated. CLI: `observer sandbox connect`.
+3. **New Terminal.** Pick your agent and a project folder; the dialog starts on "SandHold (your
+   node)" and asks once to allow the agent and the folder, then once to agree to what is sent to the
+   node. The box is deleted when the terminal ends.
+
+SandHold support is beta: `observer sandbox status` and the SandHold row's note on Terminals >
+Sandboxes say what it offers and what it does not yet.
+
 ## What you get
 
 - **Dashboard** (`localhost:8081`): Overview, Live, Sessions, Cost, Plans & limits, Cache, Security, Settings and

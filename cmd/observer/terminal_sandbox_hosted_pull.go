@@ -107,9 +107,11 @@ func hostedPullTranscripts(ctx context.Context, c sandboxremote.Client, boxID st
 		return res, nil
 	}
 	// find never follows a link (no -L), and -type f lists regular files
-	// only; a missing root is not an error.
+	// only; a missing root is not an error. A tool's scratch directories
+	// (Codex's .tmp plugin catalogue, node_modules) are not walked: the
+	// plan skips them anyway (sandboxremote.SkipScratch).
 	argv := append([]string{"find"}, roots...)
-	argv = append(argv, "-type", "f", "-printf", `%p\t%s\n`)
+	argv = append(argv, "(", "-name", ".tmp", "-o", "-name", "node_modules", ")", "-prune", "-o", "-type", "f", "-printf", `%p\t%s\n`)
 	out, _, err := hostedExecOutput(ctx, c, boxID, argv, map[string]string{"HOME": layout.Home}, hostedListCap)
 	if err != nil {
 		return res, fmt.Errorf("list the box's transcripts: %w", err)

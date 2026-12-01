@@ -123,7 +123,8 @@ type Probe struct {
 	// first (the SandHold row: a remote node offering several tiers, whose
 	// registry class is only the floor Observer counts it as); nil for a
 	// row with one isolation, or a node this machine is not connected to.
-	// From local facts only. Selection never reads it.
+	// From local facts only. Selection reads it only for the person's own
+	// min_isolation request (S5), never for an org or machine floor.
 	Tiers []NodeTier
 }
 
@@ -236,6 +237,17 @@ func (c candidate) floorClass() vocab.IsoClass {
 		return vocab.ClassNone
 	}
 	return c.row.Iso.Class
+}
+
+// NodeOffersClass reports whether a node offers a tier whose class is at or
+// above want (the node's own words, mapped to Observer's classes).
+func NodeOffersClass(tiers []NodeTier, want vocab.IsoClass) bool {
+	for _, t := range tiers {
+		if t.Class != "" && vocab.IsoClass(t.Class).Rank() >= want.Rank() {
+			return true
+		}
+	}
+	return false
 }
 
 func below(have, want vocab.IsoClass) bool {
@@ -357,6 +369,15 @@ var selectRules = []selectRule{
 		return "", ""
 	}},
 	{"S5", func(c candidate) (string, string) {
+		// A row whose node offers several isolations (the SandHold row's
+		// probe Tiers) meets the person's own request when the node offers
+		// a tier at or above it: the launch asks the node for that class
+		// and the wire client refuses, and deletes, a box the node reports
+		// with less. The org and machine floors (S6) still count only the
+		// row's own floor class, never the node's claim.
+		if c.in.Request.MinClass != "" && NodeOffersClass(c.probe.Tiers, c.in.Request.MinClass) {
+			return "", ""
+		}
 		if below(c.floorClass(), c.in.Request.MinClass) {
 			return VerdictBelowRequestedClass, "class " + string(c.floorClass()) + " is below the requested " + string(c.in.Request.MinClass)
 		}

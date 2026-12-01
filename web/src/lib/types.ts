@@ -4839,6 +4839,9 @@ export type SandboxBackendAvail = {
   // .backends, after any organization pin; the master switch aside).
   // Optional because an older daemon does not send it.
   enabled?: boolean;
+  // first: the row heads the enabled backends list (the person's first
+  // choice; Use SandHold puts sandhold there). Absent otherwise.
+  first?: boolean;
   // For a row dropped only because it is not enabled (verdict
   // disabled_by_config): whether it would run here once enabled, else the
   // next rule's drop. Empty for every other row.

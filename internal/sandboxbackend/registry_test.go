@@ -590,11 +590,11 @@ func TestSandHoldRow(t *testing.T) {
 		t.Errorf("net %+v", c.Net)
 	}
 	for _, v := range c.Verification {
-		if v.Kind != vocab.VerifiedDoc || !strings.HasPrefix(v.RegisterRef, "SANDHOLD-1: the first live run") {
-			t.Errorf("verification %+v: the row is documented and fake-tested only, its first live run owed", v)
+		if v.Kind != vocab.VerifiedDoc || !strings.HasPrefix(v.RegisterRef, "SANDHOLD-1: the full live register") {
+			t.Errorf("verification %+v: the row is documented, fake-tested and run live once, its full live register owed", v)
 		}
 	}
-	if strings.Contains(c.Note, "refused by name") || !strings.Contains(c.Note, "not yet tried against a live node") {
+	if strings.Contains(c.Note, "refused by name") || !strings.Contains(c.Note, "the full live register is still owed") {
 		t.Errorf("note %q", c.Note)
 	}
 }

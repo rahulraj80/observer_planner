@@ -192,6 +192,11 @@ type SandboxBackendAvail struct {
 	// ([terminal.sandbox].backends after any organization pin, the master
 	// switch aside), so a settings editor can show it checked.
 	Enabled bool `json:"enabled"`
+	// First: the row heads the enabled backends list, the person's first
+	// choice (Use SandHold puts sandhold there). New Terminal's Isolation
+	// picker starts on such a row when it is available and beta, since
+	// Automatic never picks a beta row by itself (ruling P-062).
+	First bool `json:"first,omitempty"`
 	// WhenEnabledAvailable, WhenEnabledVerdict and WhenEnabledReason say,
 	// for a row dropped only because it is not enabled (verdict
 	// disabled_by_config), what selection answers once it is: available,

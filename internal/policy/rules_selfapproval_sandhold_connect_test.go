@@ -21,3 +21,21 @@ func TestSelfApprovalSandholdConnect(t *testing.T) {
 	}
 	runCoreRuleCases(t, cases, "R-165")
 }
+
+// TestSelfApprovalSandholdUse: Use SandHold (the card's button and
+// `observer sandbox use sandhold`) turns on sandboxed launches on SandHold,
+// the person's call (R-165). Stop using SandHold (`.../use/undo`, `--undo`)
+// only takes that away and a dry run only prints, so both stay allowed.
+func TestSelfApprovalSandholdUse(t *testing.T) {
+	t.Parallel()
+	const base = "http://127.0.0.1:8821"
+	cases := []coreRuleCase{
+		sh("POST Use SandHold", `curl -X POST -H 'X-Observer-Confirm: t' -H 'Content-Type: application/json' -d '{"fingerprint":"f"}' `+base+`/api/terminal/sandbox/sandhold/use`, "R-165", DecisionDeny),
+		sh("POST Stop using SandHold only takes it away", `curl -X POST -H 'X-Observer-Confirm: t' -d '{"fingerprint":"f"}' `+base+`/api/terminal/sandbox/sandhold/use/undo`, "", 0),
+		sh("observer sandbox use sandhold", `observer sandbox use sandhold`, "R-165", DecisionDeny),
+		sh("observer sandbox use sandhold --yes", `observer sandbox use sandhold --yes`, "R-165", DecisionDeny),
+		sh("observer sandbox use sandhold --undo only takes it away", `observer sandbox use sandhold --undo --yes`, "", 0),
+		sh("observer sandbox use sandhold --dry-run only prints", `observer sandbox use sandhold --dry-run`, "", 0),
+	}
+	runCoreRuleCases(t, cases, "R-165")
+}

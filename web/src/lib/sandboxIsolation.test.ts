@@ -9,6 +9,7 @@ import {
   gatewayModeLabel,
   unavailableRows,
   defaultIsolationChoice,
+  firstBetaChoice,
   degradedLabel,
   isolationChoiceSummary,
   isolationOptions,
@@ -286,4 +287,28 @@ test("a backend whose module is not installed needs the module, enabled or not",
   const o = isolationOptions({ available: true, default_on: false, backend: "bwrap", backends: [bwrap, off] }).find((x) => x.id === "oci-runc");
   assert.equal(o?.needsModule, true);
   assert.equal(o?.notEnabled, false);
+});
+
+// Use SandHold (2026-11-29): a beta row the person put first in their
+// enabled backends is their choice, so the picker starts on it once it can
+// run; until then (not connected) it starts on Automatic as before, and a
+// beta row that is not first never becomes the default.
+test("a beta row first in the backends is the default once it can run", () => {
+  const sandhold: SandboxBackendAvail = { ...bwrap, id: "sandhold", label: "SandHold (your node)", location: "remote", maturity: "preview", available: true, beta: true, first: true };
+  const on: SandboxAvailability = { available: true, default_on: true, backend: "bwrap", backends: [bwrap, sandhold] };
+  const opts = isolationOptions(on);
+  assert.equal(opts.find((o) => o.id === "sandhold")?.first, true);
+  assert.equal(opts.find((o) => o.id === "bwrap")?.first, undefined);
+  assert.equal(firstBetaChoice(opts), "sandhold");
+  assert.equal(defaultIsolationChoice(opts), "sandhold");
+  // Not connected yet: the row cannot run, Automatic stays the default.
+  const notConnected = isolationOptions({ ...on, backends: [bwrap, { ...sandhold, available: false, verdict: "credential_missing", reason: "not connected" }] });
+  assert.equal(firstBetaChoice(notConnected), undefined);
+  assert.equal(defaultIsolationChoice(notConnected), ISOLATION_AUTO);
+  // A beta row that is not first is never the default (P-062).
+  const notFirst = isolationOptions({ ...on, backends: [{ ...bwrap, first: true }, { ...sandhold, first: false }] });
+  assert.equal(firstBetaChoice(notFirst), undefined);
+  assert.equal(defaultIsolationChoice(notFirst), ISOLATION_AUTO);
+  // A non-beta row first keeps Automatic (the daemon picks it anyway).
+  assert.equal(firstBetaChoice(isolationOptions({ ...on, backends: [{ ...bwrap, first: true }] })), undefined);
 });

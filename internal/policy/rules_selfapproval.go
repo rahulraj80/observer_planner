@@ -381,6 +381,14 @@ var selfApprovalVerbs = []selfApprovalVerb{
 	{path: []string{"sandbox", "setup", "undo"}, grant: true, desc: "undoes a sandbox setup step (removes what it installed, or takes a backend out of the backends list)"},
 	{path: []string{"sandbox", "setup", "update"}, grant: true, desc: "updates a sandbox prerequisite that setup installed"},
 	{path: []string{"sandbox", "setup", "repair"}, grant: true, desc: "re-runs a sandbox setup step whose check now fails (re-downloads or reinstalls it)"},
+	// Use SandHold's CLI form (2026-11-29): turning on the SandHold
+	// component, sandboxed launches with sandhold first and Run in sandbox by
+	// default is the person's call, like `sandbox setup run`. `--undo` only
+	// takes that away and `--dry-run` only prints, so both stay allowed.
+	{
+		path: []string{"sandbox", "use"}, grant: true, desc: "makes sandboxed terminals run on SandHold (turns on its component, sandboxed launches and Run in sandbox by default)",
+		when: func(args, _ []string) bool { return !hasFlag(args, "--undo") && !hasFlag(args, "--dry-run") },
+	},
 	// Ruling R5 (PT-89): storing a hosted sandbox provider's key in the OS
 	// keychain is the person's call, like `sandbox credentials add`.
 	// `hosted disconnect` only removes the key.
@@ -905,6 +913,11 @@ var guardGrantRoutes = []guardGrantRoute{
 	// approve tools. Only the person opens it (the daemon also refuses an
 	// open an agent's process sent).
 	{path: "/api/terminal/sandbox/sandhold/open", desc: "the Open in SandHold route, which signs the person in to their SandHold portal"},
+	// The SandHold card's Use SandHold button (2026-11-29): its POST turns on
+	// the SandHold component, sandboxed launches with sandhold first and Run
+	// in sandbox by default (the daemon also refuses one an agent's process
+	// sent). Exact path: .../use/undo only takes that away.
+	{path: "/api/terminal/sandbox/sandhold/use", desc: "the Use SandHold route, which makes this machine's sandboxed terminals run on SandHold"},
 	// The hosted consent (sandbox terminal gaps, decision SBXD-5's inline
 	// clone consent): its POST records the person's agreement to what a
 	// hosted run sends to the provider (the upload or the clone, the key

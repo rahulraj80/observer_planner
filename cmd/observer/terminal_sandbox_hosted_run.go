@@ -203,12 +203,18 @@ func (d *hostedDriver) floor(cfg config.TerminalSandboxConfig, tier vocab.Tier, 
 	}
 	if floor := vocab.IsoClass(cfg.MinIsolation); floor != "" && row.Iso.Class.Rank() < floor.Rank() {
 		if d.vendor.SeveralIsolations {
-			// The node offers several isolations, but which one a box gets
-			// is the node's own word, which Observer cannot check before
-			// or after: it never meets a floor above what the row counts.
-			return fmt.Errorf("terminal_sandbox: %s: the isolation of a box on %s is the node's own claim, which Observer cannot check, so it does not meet [terminal.sandbox].min_isolation = %s; remove min_isolation to use this row", sandboxselect.VerdictBelowRequestedClass, d.vendor.Name, floor)
+			// The node offers several isolations: the person's floor is
+			// asked of the node as a tier (plan.Isolation), and the wire
+			// client refuses, and deletes, a box the node reports with
+			// less. The node must offer one at or above the floor; an org
+			// or machine floor (FloorDrop below) still counts only the
+			// row's own class, never the node's claim.
+			if !sandboxselect.NodeOffersClass(d.nodeTiers(), floor) {
+				return fmt.Errorf("terminal_sandbox: %s: %s offers this machine no isolation at or above [terminal.sandbox].min_isolation = %s (what it offers: Terminals > Sandboxes, the node card); lower min_isolation or connect to a node that offers it", sandboxselect.VerdictBelowRequestedClass, d.vendor.Name, floor)
+			}
+		} else {
+			return fmt.Errorf("terminal_sandbox: %s builds %s isolation, below [terminal.sandbox].min_isolation = %s", d.vendor.ID, row.Iso.Class, floor)
 		}
-		return fmt.Errorf("terminal_sandbox: %s builds %s isolation, below [terminal.sandbox].min_isolation = %s", d.vendor.ID, row.Iso.Class, floor)
 	}
 	if !row.OffersTier(tier) {
 		return fmt.Errorf("terminal_sandbox: %s: %s has no %s network tier (a hosted box cannot use the host network); set [terminal.sandbox].egress to internet, proxy_only or none", sandboxselect.VerdictEgressUnsupported, d.vendor.Name, tier)
@@ -792,4 +798,13 @@ func (d *hostedDriver) maxRunMinutes() int {
 		}
 	}
 	return m
+}
+
+// nodeTiers are the isolations this row's node offers this machine (the
+// SandHold row's connection record), nil for a row with one isolation.
+func (d *hostedDriver) nodeTiers() []sandboxselect.NodeTier {
+	if d.reg.tiers == nil {
+		return nil
+	}
+	return d.reg.tiers(d.r)
 }

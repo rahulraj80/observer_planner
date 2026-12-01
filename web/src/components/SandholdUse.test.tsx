@@ -1,0 +1,143 @@
+// Render tests of the SandHold card's Use SandHold and Stop using SandHold
+// buttons (components/SandholdUse.tsx) and where the card shows them, one
+// test per state.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { SandholdUse } from "@/components/SandholdUse";
+import { NodePlace, type SandholdPlace } from "@/components/SandboxesTab";
+import { SandboxIsolationPicker } from "@/components/SandboxIsolationPicker";
+import type { SandholdUseView } from "@/lib/sandholdUse";
+
+const consoleError = console.error;
+console.error = (...args: unknown[]) => {
+  if (typeof args[0] === "string" && args[0].includes("useLayoutEffect does nothing on the server")) return;
+  consoleError(...args);
+};
+
+const fresh: SandholdUseView = {
+  in_use: false,
+  changes: [
+    { setting: "components: terminals.sandbox.sandhold", label: "Turn on SandHold sandboxes (the component)", from: "off", to: "on" },
+    { setting: "terminal.sandbox.enabled", label: "Turn on sandboxed launches", from: "false", to: "true" },
+    { setting: "terminal.sandbox.backends", label: "Put SandHold first in the sandbox backends, so New Terminal starts on it", from: "[bwrap]", to: "[sandhold, bwrap]" },
+    { setting: "terminal.sandbox.default_on", label: "Start New Terminal with Run in sandbox checked", from: "false", to: "true" },
+  ],
+  fingerprint: "fp",
+  can_undo: false,
+  undo: [],
+};
+const inUse: SandholdUseView = {
+  in_use: true,
+  changes: [],
+  can_undo: true,
+  undo: [{ setting: "terminal.sandbox.enabled", label: "Turn sandboxed launches back off", from: "true", to: "false" }],
+  undo_fingerprint: "fpu",
+  kept: ["terminal.sandbox.default_on"],
+};
+
+const place = (use?: SandholdUseView) => ({ confirm_token: "t", use });
+
+test("not in use: the Use SandHold button and what it is for, no list yet", () => {
+  const html = renderToStaticMarkup(<SandholdUse place={place(fresh)} />);
+  assert.match(html, />Use SandHold</);
+  assert.match(html, /You see every setting it changes first, and can undo it/);
+  assert.doesNotMatch(html, /Make these changes/);
+  assert.doesNotMatch(html, /Stop using SandHold/);
+});
+
+test("review: every setting with its old and new value before anything changes", () => {
+  const html = renderToStaticMarkup(<SandholdUse place={place(fresh)} initial={{ phase: "review", mode: "use" }} />);
+  assert.match(html, /Use SandHold changes these settings on this machine:/);
+  assert.match(html, /Turn on SandHold sandboxes \(the component\): off to on/);
+  assert.match(html, /\[bwrap\] to \[sandhold, bwrap\]/);
+  assert.match(html, /terminal\.sandbox\.default_on/);
+  assert.match(html, /Nothing leaves this machine/);
+  assert.match(html, />Make these changes</);
+  assert.match(html, />Cancel</);
+});
+
+test("done: the next step is Connect", () => {
+  const html = renderToStaticMarkup(
+    <SandholdUse place={place({ ...inUse, can_undo: true })} initial={{ phase: "done", mode: "use" }} next={<span>NEXT-CONNECT</span>} />,
+  );
+  assert.match(html, /SandHold is in use: New Terminal starts on it once this machine is connected to a node/);
+  assert.match(html, /NEXT-CONNECT/);
+});
+
+test("refused: the daemon's reason and fix (an agent's click)", () => {
+  const html = renderToStaticMarkup(
+    <SandholdUse
+      place={place(fresh)}
+      initial={{ phase: "refused", mode: "use", message: "An AI agent asked to turn on SandHold for this machine's sandboxed terminals. Only a person does that.", fix: "Press Use SandHold on Terminals > Sandboxes yourself." }}
+    />,
+  );
+  assert.match(html, /role="alert"/);
+  assert.match(html, /Only a person does that\. Press Use SandHold/);
+  assert.match(html, />Use SandHold</);
+});
+
+test("in use: Stop using SandHold, and its list names what it leaves alone", () => {
+  assert.match(renderToStaticMarkup(<SandholdUse place={place(inUse)} />), />Stop using SandHold</);
+  const html = renderToStaticMarkup(<SandholdUse place={place(inUse)} initial={{ phase: "review", mode: "undo" }} />);
+  assert.match(html, /Stop using SandHold puts these back:/);
+  assert.match(html, /Turn sandboxed launches back off: true to false/);
+  assert.match(html, /Left as you set them since: terminal\.sandbox\.default_on/);
+  assert.match(html, />Put these back</);
+  // Set up by hand: nothing to undo, no button.
+  assert.equal(renderToStaticMarkup(<SandholdUse place={place({ ...inUse, can_undo: false, undo: [] })} />).includes("Stop using"), false);
+});
+
+test("an organization that sets the backends: its reason, no button", () => {
+  const html = renderToStaticMarkup(<SandholdUse place={place({ ...fresh, refused: "Your organization sets this machine's sandbox backends, so SandHold cannot be put first here." })} />);
+  assert.match(html, /Your organization sets/);
+  assert.doesNotMatch(html, />Use SandHold</);
+});
+
+test("an older daemon with no use view renders nothing", () => {
+  assert.equal(renderToStaticMarkup(<SandholdUse place={place(undefined)} />), "");
+});
+
+const node: SandholdPlace = {
+  connected: false,
+  offers: [],
+  component_active: false,
+  connect_command: "observer sandbox connect",
+  confirm_token: "t",
+  default_node: "https://sandhold-sb.dynv6.net:48000",
+};
+
+test("the card: Use SandHold above Connect on a fresh install, the old warning gone once connected", () => {
+  const html = renderToStaticMarkup(<NodePlace place={{ ...node, use: fresh }} />);
+  assert.ok(html.indexOf(">Use SandHold<") >= 0 && html.indexOf(">Use SandHold<") < html.indexOf(">Connect<"));
+  const connected = renderToStaticMarkup(
+    <NodePlace place={{ ...node, connected: true, node: "https://n.example", user: "me", use: fresh }} />,
+  );
+  assert.match(connected, />Use SandHold</);
+  assert.doesNotMatch(connected, /Runs cannot go there yet/);
+  // An older daemon: the old warning stays.
+  assert.match(renderToStaticMarkup(<NodePlace place={{ ...node, connected: true, node: "https://n.example" }} />), /Runs cannot go there yet/);
+  // In use: Stop using SandHold on the card.
+  assert.match(renderToStaticMarkup(<NodePlace place={{ ...node, connected: true, component_active: true, node: "https://n.example", use: inUse }} />), />Stop using SandHold</);
+});
+
+test("New Terminal: the SandHold row while it is off gets the Use SandHold line", () => {
+  const opts = [
+    { id: "none", label: "None", disabled: false, beta: false },
+    { id: "sandhold", label: "SandHold (your node) - process", disabled: true, beta: true, needsModule: true },
+  ];
+  const html = renderToStaticMarkup(
+    <MemoryRouter>
+      <SandboxIsolationPicker options={opts} value="none" disabled={false} reason={null} chip={null} onChange={() => {}} />
+    </MemoryRouter>,
+  );
+  assert.match(html, /data-testid="isolation-sandhold-use"/);
+  const on = renderToStaticMarkup(
+    <MemoryRouter>
+      <SandboxIsolationPicker options={[opts[0], { ...opts[1], needsModule: false, disabled: false }]} value="none" disabled={false} reason={null} chip={null} onChange={() => {}} />
+    </MemoryRouter>,
+  );
+  assert.doesNotMatch(on, /isolation-sandhold-use/);
+});

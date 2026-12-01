@@ -399,6 +399,7 @@ func sandboxBackendListWith(cfg config.TerminalSandboxConfig, av sandbox.Availab
 		e.Disclosures = sandboxDisclosuresFor(row, vocab.GatewayMode(e.GatewayMode))
 		hostedFillProbeRow(&e, row, cfg, tier)
 		e.Enabled = slices.Contains(listed, id)
+		e.First = len(listed) > 0 && listed[0] == id
 		in := sandboxSelectInputWith(cfg, av, sources, id, tier, drivers)
 		res := sandboxselect.Select(in)
 		if res.Chosen == nil && len(res.Drops) > 0 && res.Drops[0].Verdict == sandboxselect.VerdictDisabledByConfig {

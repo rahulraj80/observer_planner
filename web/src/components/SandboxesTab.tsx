@@ -35,6 +35,8 @@ import { fmtRelative, fmtShortId } from "@/lib/format";
 import { backendState } from "@/lib/sandboxIsolation";
 import type { SandholdFlow } from "@/lib/sandholdConnect";
 import { SandholdConnect } from "@/components/SandholdConnect";
+import { SandholdUse } from "@/components/SandholdUse";
+import type { SandholdUseView } from "@/lib/sandholdUse";
 import type { SandboxAvailability, SandboxBackendAvail } from "@/lib/types";
 import {
   adviseBody,
@@ -95,6 +97,8 @@ export type SandholdPlace = {
   org_node?: string;
   /** The sign-in in progress, when one runs. */
   connect?: SandholdFlow;
+  /** Where Use SandHold stands (absent from an older daemon). */
+  use?: SandholdUseView;
 };
 
 /** The connected account's first-month offer, as the node last said. */
@@ -379,6 +383,7 @@ export function NodePlace({
   if (!place.connected) {
     return (
       <div className="space-y-2">
+        <SandholdUse place={place} onChanged={onChanged} />
         <p className="text-fg-3">No node is connected.</p>
         {place.offer && !place.connect && <p className="text-fg-2">{place.offer}</p>}
         <SandholdConnect place={place} onChanged={onChanged} />
@@ -462,11 +467,15 @@ export function NodePlace({
             : "It offered no isolation at connect."}
         </p>
       )}
-      {!place.component_active && (
-        <p className="text-[11px] text-warn">
-          Runs cannot go there yet: turn on SandHold sandboxes in Settings &gt;
-          Components, then add sandhold to the enabled backends.
-        </p>
+      {place.use ? (
+        <SandholdUse place={place} onChanged={onChanged} />
+      ) : (
+        !place.component_active && (
+          <p className="text-[11px] text-warn">
+            Runs cannot go there yet: turn on SandHold sandboxes in Settings &gt;
+            Components, then add sandhold to the enabled backends.
+          </p>
+        )
       )}
       <SandholdOpen node={place.node} via={place.via} token={place.confirm_token} />
       <SandholdConnect place={place} onChanged={onChanged} />

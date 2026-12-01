@@ -31,6 +31,11 @@ export type IsolationOption = {
    */
   notEnabled?: boolean;
   /**
+   * The row heads the person's enabled backends list (the probe's
+   * `first`; Use SandHold puts sandhold there).
+   */
+  first?: boolean;
+  /**
    * The entry needs its Sandboxes and VMs module installed first
    * (module_inactive, before or after enabling): the picker links to
    * Settings > Components.
@@ -172,19 +177,32 @@ export function isolationOptions(probe: SandboxAvailability | null): IsolationOp
         beta: b.beta,
         notEnabled: s.state === "not_enabled",
         needsModule: s.state === "needs_module",
+        ...(b.first ? { first: true } : {}),
       };
     }),
   ];
 }
 
 /**
+ * firstBetaChoice is a beta row the person put first in their enabled
+ * backends (Use SandHold does, after showing that change) when it can run
+ * now: Automatic never picks a beta row by itself, so the picker starts on
+ * it instead.
+ */
+export function firstBetaChoice(opts: IsolationOption[]): string | undefined {
+  return opts.find((o) => o.first && o.beta && !o.disabled && o.id !== ISOLATION_NONE && o.id !== ISOLATION_AUTO)?.id;
+}
+
+/**
  * defaultIsolationChoice is the entry the picker starts on once the probe
- * answers: Automatic when it is offered and enabled, else (an older daemon)
- * the first enabled entry that is not beta. It never starts on a beta row,
- * so a beta row runs only when the user picks it (ruling P-062).
+ * answers: a beta row the person put first in their enabled backends
+ * (firstBetaChoice), else Automatic when it is offered and enabled, else (an
+ * older daemon) the first enabled entry that is not beta. It never starts on
+ * a beta row the person did not choose, so a beta row runs only when the
+ * user picks it (ruling P-062).
  */
 export function defaultIsolationChoice(opts: IsolationOption[]): string | undefined {
-  return opts.find((o) => o.id !== ISOLATION_NONE && !o.disabled && !o.beta)?.id;
+  return firstBetaChoice(opts) ?? opts.find((o) => o.id !== ISOLATION_NONE && !o.disabled && !o.beta)?.id;
 }
 
 /**
