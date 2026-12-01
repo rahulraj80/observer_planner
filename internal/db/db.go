@@ -719,6 +719,18 @@ func runMigrationsWait(ctx context.Context, db *sql.DB, lockWait time.Duration) 
 // table, so tests can drive it with synthetic lineages. Every entry point
 // (Open, runMigrations, runMigrationsWait) reaches it.
 func runMigrationsFrom(ctx context.Context, db *sql.DB, lockWait time.Duration, source fs.FS, late []migplan.LateStep) error {
+	// Live-DB test isolation gate (task #17), pinned at this seam by
+	// tests/invariant; runMigrationsTracks checks again for its own callers.
+	if err := GuardLiveDBHandle(ctx, db); err != nil {
+		return err
+	}
+	return runMigrationsTracks(ctx, db, lockWait, source, late, forkTrackFor(source))
+}
+
+// runMigrationsTracks is runMigrationsFrom with an explicit fork-owned track
+// (observer_planner fork, forklineage.go; nil runs none), so tests can stage
+// a later upstream lineage under this build's fork track.
+func runMigrationsTracks(ctx context.Context, db *sql.DB, lockWait time.Duration, source fs.FS, late []migplan.LateStep, forkTrack fs.FS) error {
 	// Live-DB test isolation gate, handle form (incident "task #17"). Open is
 	// not the only route here: a caller can build a raw database/sql handle
 	// and call this runner directly (migrations_test.go does exactly that), so
@@ -749,7 +761,7 @@ func runMigrationsFrom(ctx context.Context, db *sql.DB, lockWait time.Duration, 
 	// authoritative locked path and the concurrent-first-migration race the
 	// lock guards against is unaffected. A pre-ledger database takes the
 	// locked path exactly once, to record its ledger.
-	if plan, err := sqliteledger.Plan(ctx, db, embedded, late); err == nil && plan.Noop() {
+	if plan, err := sqliteledger.Plan(ctx, db, embedded, late); err == nil && plan.Noop() && !forkTrackPending(ctx, db, forkTrack) {
 		return nil
 	}
 
@@ -810,19 +822,17 @@ func runMigrationsFrom(ctx context.Context, db *sql.DB, lockWait time.Duration, 
 		if readErr != nil {
 			return fmt.Errorf("read %s: %w", e.filename, readErr)
 		}
-		sqlText := string(body)
-		if isForkMigration(e.version) {
-			var dropErr error
-			if sqlText, dropErr = dropExistingAddColumns(ctx, conn, sqlText); dropErr != nil {
-				return fmt.Errorf("%s: %w", e.filename, dropErr)
-			}
-		}
-		if _, err := conn.ExecContext(ctx, sqlText); err != nil {
+		if _, err := conn.ExecContext(ctx, string(body)); err != nil {
 			return fmt.Errorf("exec %s: %w", e.filename, err)
 		}
 		return nil
 	}); err != nil {
 		return fmt.Errorf("db.runMigrations: %w", err)
+	}
+	// observer_planner fork: the fork-owned track runs after upstream's
+	// steps, in the same transaction (forklineage.go).
+	if err := applyForkTrack(ctx, conn, forkTrack); err != nil {
+		return err
 	}
 
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {

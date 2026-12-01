@@ -62,12 +62,6 @@ func oldLineage(t *testing.T, old map[string]string, from int) fstest.MapFS {
 			if err != nil || v < from || v > releaseLineHead || !strings.HasSuffix(de.Name(), ".sql") {
 				continue
 			}
-			// observer_planner fork: an old upstream build never carried
-			// the fork's own steps (forklineage.go); the merged run adds
-			// them.
-			if isForkStep(v) {
-				continue
-			}
 			b, err := fs.ReadFile(migrations.Files, de.Name())
 			if err != nil {
 				t.Fatal(err)

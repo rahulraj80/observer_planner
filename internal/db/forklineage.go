@@ -3,13 +3,19 @@ package db
 import (
 	"context"
 	"database/sql"
+	"embed"
 	"errors"
 	"fmt"
+	"io/fs"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/marmutapp/superbased-observer/internal/db/forkmigrations"
+	"github.com/marmutapp/superbased-observer/internal/db/migrations"
 	"github.com/marmutapp/superbased-observer/internal/migplan"
+	"github.com/marmutapp/superbased-observer/internal/migplan/forktrack"
+	"github.com/marmutapp/superbased-observer/internal/migplan/forktrack/sqlitetrack"
 )
 
 // observer_planner fork lineage.
@@ -38,6 +44,14 @@ import (
 // last step both lineages share, so upstream's steps from there on run, and
 // dropExistingAddColumns lets the renumbered fork migrations run again over
 // columns the old build already added.
+//
+// Fork-owned track (2026-11-29). 262-270 were the last upstream numbers the
+// fork used: its steps now live in internal/db/forkmigrations as F001-F009
+// (internal/migplan/forktrack), recorded as schema_meta "fork_migration:<n>"
+// and applied after upstream's steps. forkTrackTransition moves a store's
+// 262-270 records there once. A store that holds any fork-track record has
+// been through every repair in this file and is never reconciled again:
+// upstream's own 262 onward then apply normally.
 
 // forkGeneration is one old numbering of the fork's migrations: a store
 // whose records are in (base, max] and that holds the fork-only
@@ -74,33 +88,100 @@ var forkGenerations = []forkGeneration{
 	// marker 249 is the fork's briefing_snapshots step, recorded on every
 	// store of the generation (256 and 257 only since the telemetry merge).
 	// Upstream reserves 249 for a line not merged yet; should it ship one,
-	// a store this build migrated still has 262 and is left alone.
+	// a store this build migrated is on the fork track and is left alone.
 	{base: 248, max: 257, marker: 249, next: 262},
 }
 
-// The fork's migrations, renumbered on 2026-11-25 above upstream v1.43.1's
-// 261: Briefing through the summaries index (262-268) and the telemetry
-// rail's staging tables (269, 270). No upstream build carries them.
-const (
-	forkFirst = 262 // first renumbered fork migration
-	forkLast  = 270 // last renumbered fork migration
-)
+// forkTrackTransition moves the fork's steps from the last numbers the
+// pre-track builds used (262-270, builds of 2026-11-25 to 2026-11-29: Briefing
+// through the summaries index, then the telemetry rail's staging tables) into
+// the fork-owned track as F001-F009. It never changes: a store still on those
+// records can turn up at any later upgrade.
+var forkTrackTransition = forktrack.Transition{
+	Base: 261,
+	Moves: []forktrack.Move{
+		{From: 262, To: 1},
+		{From: 263, To: 2},
+		{From: 264, To: 3},
+		{From: 265, To: 4},
+		{From: 266, To: 5},
+		{From: 267, To: 6},
+		{From: 268, To: 7},
+		{From: 269, To: 8},
+		{From: 270, To: 9},
+	},
+}
 
-// isForkMigration reports whether v is one of the fork's own steps; each
-// replays over columns an older fork build already added
-// (dropExistingAddColumns).
-func isForkMigration(v int) bool { return v >= forkFirst && v <= forkLast }
+// forkStepRan, when set by a test, sees every fork-track step this build
+// executes (nil in production).
+var forkStepRan func(file string)
 
-// isForkStep reports whether v is a step only this fork carries.
-func isForkStep(v int) bool { return isForkMigration(v) }
-
-// reconcileForkLineage rewinds a store written by an old fork generation to
-// that generation's base, inside the caller's migration transaction, so a
-// failure later in the batch rolls the rewind back too. An upstream store, a
-// store this build already reconciled, or a fresh database is untouched.
+// reconcileForkLineage repairs a store an older fork build migrated under
+// upstream numbers, inside the caller's migration transaction: an old
+// renumbered generation is rewound to its base, and the last one (262-270)
+// is moved to the fork track. A store already on the fork track (it holds
+// fork-track records), an upstream store or a fresh database is untouched.
 func reconcileForkLineage(ctx context.Context, conn *sql.Conn) error {
+	started, err := sqlitetrack.Started(ctx, conn)
+	if err != nil {
+		return fmt.Errorf("db.reconcileForkLineage: %w", err)
+	}
+	if started {
+		return nil
+	}
+	if err := reconcileOldGenerations(ctx, conn); err != nil {
+		return err
+	}
+	return sqlitetrack.Transition(ctx, conn, forkTrackTransition, forkTableExists)
+}
+
+// forkTrackFor returns the fork track that goes with an upstream lineage:
+// the embedded one for this binary's own lineage, nil for a synthetic
+// lineage a test stages (an old fork build or a plain upstream binary,
+// neither of which had the track).
+func forkTrackFor(source fs.FS) fs.FS {
+	if f, ok := source.(embed.FS); ok && f == migrations.Files {
+		return forkmigrations.Files
+	}
+	return nil
+}
+
+// forkTrackPending reports whether the fork track has a step without a
+// record on db; any read error reports pending.
+func forkTrackPending(ctx context.Context, db *sql.DB, track fs.FS) bool {
+	return sqlitetrack.Pending(ctx, db, track)
+}
+
+// applyForkTrack runs every fork-track step without a record, ascending,
+// inside the caller's migration transaction, after upstream's steps, and
+// records each as fork_migration:<n> = applied. Each replays over columns an
+// older fork build already added (dropExistingAddColumns).
+func applyForkTrack(ctx context.Context, conn *sql.Conn, track fs.FS) error {
+	if err := sqlitetrack.Apply(ctx, conn, track, func(file, body string) error {
+		sqlText, err := dropExistingAddColumns(ctx, conn, body)
+		if err != nil {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		if forkStepRan != nil {
+			forkStepRan(file)
+		}
+		if _, err := conn.ExecContext(ctx, sqlText); err != nil {
+			return fmt.Errorf("exec %s: %w", file, err)
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("db.runMigrations: %w", err)
+	}
+	return nil
+}
+
+// reconcileOldGenerations rewinds a store written by an old fork generation
+// to that generation's base, inside the caller's migration transaction, so a
+// failure later in the batch rolls the rewind back too.
+func reconcileOldGenerations(ctx context.Context, conn *sql.Conn) error {
 	var ledgered int
-	if err := conn.QueryRowContext(ctx,
+	if err := conn.QueryRowContext(
+		ctx,
 		`SELECT COUNT(*) FROM schema_meta WHERE key = ?`, migplan.HorizonKey,
 	).Scan(&ledgered); err != nil {
 		return fmt.Errorf("db.reconcileForkLineage: probe ledger: %w", err)
@@ -151,7 +232,8 @@ func (g forkGeneration) wrote(ctx context.Context, conn *sql.Conn, applied int, 
 		return applied > g.base && applied <= g.max, nil
 	}
 	var marker int
-	if err := conn.QueryRowContext(ctx,
+	if err := conn.QueryRowContext(
+		ctx,
 		`SELECT COUNT(*) FROM schema_meta WHERE key = ?`, migplan.StepKey(g.marker),
 	).Scan(&marker); err != nil {
 		return false, fmt.Errorf("db.reconcileForkLineage: probe marker: %w", err)
@@ -161,7 +243,8 @@ func (g forkGeneration) wrote(ctx context.Context, conn *sql.Conn, applied int, 
 	}
 	for _, key := range moved {
 		var n int
-		if err := conn.QueryRowContext(ctx,
+		if err := conn.QueryRowContext(
+			ctx,
 			`SELECT COUNT(*) FROM schema_meta WHERE key = ?`, key,
 		).Scan(&n); err != nil {
 			return false, fmt.Errorf("db.reconcileForkLineage: probe moved: %w", err)
@@ -197,7 +280,8 @@ func movedKeys(i int) []string {
 func (g forkGeneration) rewind(ctx context.Context, conn *sql.Conn, applied int) error {
 	if g.marker != 0 {
 		for v := g.base + 1; v <= g.max; v++ {
-			if _, err := conn.ExecContext(ctx,
+			if _, err := conn.ExecContext(
+				ctx,
 				`DELETE FROM schema_meta WHERE key = ?`, migplan.StepKey(v),
 			); err != nil {
 				return fmt.Errorf("db.reconcileForkLineage: forget step %d: %w", v, err)
@@ -207,7 +291,8 @@ func (g forkGeneration) rewind(ctx context.Context, conn *sql.Conn, applied int)
 			return nil
 		}
 	}
-	if _, err := conn.ExecContext(ctx,
+	if _, err := conn.ExecContext(
+		ctx,
 		`UPDATE schema_meta SET value = ? WHERE key = 'version'`, strconv.Itoa(g.base),
 	); err != nil {
 		return fmt.Errorf("db.reconcileForkLineage: rewind: %w", err)
@@ -216,10 +301,11 @@ func (g forkGeneration) rewind(ctx context.Context, conn *sql.Conn, applied int)
 }
 
 // forkTableExists probes for briefing_snapshots, the table only the fork's
-// first migration creates.
+// first migration (now fork-track F001) creates.
 func forkTableExists(ctx context.Context, conn *sql.Conn) (bool, error) {
 	var n int
-	if err := conn.QueryRowContext(ctx,
+	if err := conn.QueryRowContext(
+		ctx,
 		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'briefing_snapshots'`,
 	).Scan(&n); err != nil {
 		return false, fmt.Errorf("db.reconcileForkLineage: probe: %w", err)
@@ -233,7 +319,7 @@ var addColumnRE = regexp.MustCompile(`(?im)^\s*ALTER\s+TABLE\s+(\w+)\s+ADD\s+COL
 // ...;` statement whose column already exists, so a fork migration replayed on
 // a store the old fork build already migrated does not fail with "duplicate
 // column name". SQLite has no ADD COLUMN IF NOT EXISTS. Applied only to the
-// fork's own migrations; upstream migrations run unchanged.
+// fork track's steps; upstream migrations run unchanged.
 func dropExistingAddColumns(ctx context.Context, conn *sql.Conn, sqlText string) (string, error) {
 	var firstErr error
 	out := addColumnRE.ReplaceAllStringFunc(sqlText, func(stmt string) string {

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/marmutapp/superbased-observer/internal/db/forkmigrations"
 	"github.com/marmutapp/superbased-observer/internal/db/migrations"
 	"github.com/marmutapp/superbased-observer/internal/migplan"
 )
@@ -35,9 +36,7 @@ func TestForkLineageStoreReconciles(t *testing.T) {
 	}
 	upstreamHead := 0 // upstream's highest step (v1.43.1: 261)
 	for _, e := range all {
-		if !isForkStep(e.version) && e.version > upstreamHead {
-			upstreamHead = e.version
-		}
+		upstreamHead = max(upstreamHead, e.version)
 	}
 	var shapes []shape
 	for _, g := range forkGenerations {
@@ -92,10 +91,12 @@ func TestForkLineageStoreReconciles(t *testing.T) {
 				}
 			}
 			// The old build ran the fork's own migrations under (base, max].
-			for _, e := range entries {
-				if isForkMigration(e.version) {
-					run(e)
+			for _, name := range forkTrackFileNames(t) {
+				body, err := fs.ReadFile(forkmigrations.Files, name)
+				if err != nil {
+					t.Fatal(err)
 				}
+				exec(string(body))
 			}
 			recorded := g.max
 			record := func(version int) {
@@ -120,7 +121,7 @@ func TestForkLineageStoreReconciles(t *testing.T) {
 				// recorded everything above them (never a fork step: no
 				// upstream build carries one).
 				for _, e := range entries {
-					if e.version > g.max && e.version <= g.upstreamRanTo && !isForkStep(e.version) {
+					if e.version > g.max && e.version <= g.upstreamRanTo {
 						run(e)
 						record(e.version)
 						recorded = e.version
@@ -184,6 +185,7 @@ func TestForkLineageStoreReconciles(t *testing.T) {
 			if err := database.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_meta WHERE key LIKE 'migration:%'`).Scan(&records); err != nil || records != len(entries) {
 				t.Errorf("step records = %d, want %d (err=%v)", records, len(entries), err)
 			}
+			assertPlannerForkTrackApplied(t, database)
 			// A second open is a no-op: nothing left to plan, and the
 			// reconcile does not fire again.
 			plan, err := PlanMigrations(ctx, database)
@@ -199,8 +201,8 @@ func TestForkLineageStoreReconciles(t *testing.T) {
 
 // TestReconciledForkStoreIsNotRewoundAgain pins the ledgered generations'
 // markers: a store this build migrated has briefing_snapshots (the fork's
-// 262) and a version record above every generation, and its upstream 212-218
-// and 250-256 records must stay.
+// F001) and fork-track records, and its upstream 212-218 and 250-256 records
+// must stay.
 func TestReconciledForkStoreIsNotRewoundAgain(t *testing.T) {
 	ctx := context.Background()
 	database, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "fresh.db")+"?_pragma=busy_timeout(30000)&_txlock=immediate")
@@ -321,8 +323,8 @@ func TestForkGenerationsPinned(t *testing.T) {
 			t.Errorf("forkGenerations[%d] = %+v, want %+v", i, forkGenerations[i], g)
 		}
 	}
-	// The current numbering starts at the last generation's next.
-	if last := want[len(want)-1]; forkFirst != last.next {
-		t.Errorf("forkFirst = %d, want %d (the last generation's next)", forkFirst, last.next)
+	// The transition starts at the last generation's next.
+	if last := want[len(want)-1]; forkTrackTransition.Moves[0].From != last.next {
+		t.Errorf("forkTrackTransition starts at %d, want %d (the last generation's next)", forkTrackTransition.Moves[0].From, last.next)
 	}
 }
