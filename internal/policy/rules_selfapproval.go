@@ -355,6 +355,10 @@ var selfApprovalVerbs = []selfApprovalVerb{
 	// agent's. list and remove stay allowed (remove only takes injection
 	// away).
 	{path: []string{"sandbox", "credentials", "add"}, grant: true, desc: "stores a provider key that credential injection adds to sandboxed runs' model requests"},
+	// `observer sandbox open` (SandHold decision 2026-12-01) is the CLI
+	// twin of the card's Open in SandHold button, pinned below: the link it
+	// opens or prints signs the person in to their SandHold portal.
+	{path: []string{"sandbox", "open"}, grant: true, desc: "signs the person in to their SandHold portal (a one-minute sign-in link)"},
 	// Dashboard CLI parity (docs/plans/dashboard-cli-parity-plan-2026-11-06.md,
 	// B-G2): the Hosted sandboxes panel's Connect route is pinned below, so its
 	// CLI twin is too: storing a hosted provider credential is the person's call.
@@ -895,6 +899,12 @@ var guardGrantRoutes = []guardGrantRoute{
 	// agent has no reason to send it); the GET is a read, and the disconnect
 	// only takes access away.
 	{path: "/api/terminal/sandbox/sandhold/connect", prefix: true, desc: "the SandHold connect routes, which sign this machine in to a SandHold account"},
+	// The SandHold card's Open in SandHold button (SandHold decision
+	// 2026-12-01): its POST asks the node for a link that signs the person
+	// in to their SandHold portal, a session as them that can make keys and
+	// approve tools. Only the person opens it (the daemon also refuses an
+	// open an agent's process sent).
+	{path: "/api/terminal/sandbox/sandhold/open", desc: "the Open in SandHold route, which signs the person in to their SandHold portal"},
 	// The hosted consent (sandbox terminal gaps, decision SBXD-5's inline
 	// clone consent): its POST records the person's agreement to what a
 	// hosted run sends to the provider (the upload or the clone, the key

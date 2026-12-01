@@ -18,6 +18,8 @@
 // A component of terminals.sandbox (web/compgen): a build without the
 // sandbox module has no tab.
 
+import { SandholdOpen } from "@/components/SandholdOpen";
+import { nodeCallNote } from "@/lib/sandholdOpen";
 import { useEffect, useRef, useState } from "react";
 import {
   Button,
@@ -466,18 +468,7 @@ export function NodePlace({
           Components, then add sandhold to the enabled backends.
         </p>
       )}
-      <div className="flex flex-wrap items-center gap-2 text-[11px] text-fg-3">
-        {place.node && /^https?:\/\//.test(place.node) && (
-          <a
-            className="text-accent hover:underline"
-            href={`${place.node}/app/`}
-            target="_blank"
-            rel="noreferrer noopener"
-          >
-            Open in SandHold
-          </a>
-        )}
-      </div>
+      <SandholdOpen node={place.node} via={place.via} token={place.confirm_token} />
       <SandholdConnect place={place} onChanged={onChanged} />
       {!org && !place.from_env && (
         <p className="text-[11px] text-fg-3">Disconnect revokes the key at the node.</p>
@@ -683,8 +674,7 @@ export function AdvisorView(p: AdvisorViewProps) {
             {busy === "ask" ? "Asking the node" : "Ask the node its questions"}
           </Button>
           <span className="text-[11px] text-fg-3">
-            This calls {place.node} with the key Observer keeps. The key never
-            reaches this page.
+            {nodeCallNote(place.via, place.node)}
           </span>
         </div>
       )}

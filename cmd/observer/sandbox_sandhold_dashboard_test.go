@@ -88,6 +88,16 @@ func sandholdDashEnv(t *testing.T, adviseRefusal bool) (*[]string, string) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(plan)
 	})
+	// Open in SandHold: the node's portal sign-in link, when a test gives
+	// one (else an older node's 404).
+	front.HandleFunc("POST /v1/portal/handoff", func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path+" key="+boolWord(r.Header.Get("X-API-Key") == sandholdTestKey))
+		if sandholdDashHandoff == nil {
+			http.NotFound(w, r)
+			return
+		}
+		sandholdDashHandoff(w, r)
+	})
 	front.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Everything else (the sign-in) goes to the fake node.
 		req, _ := http.NewRequestWithContext(r.Context(), r.Method, f.srv.URL+r.URL.RequestURI(), r.Body)

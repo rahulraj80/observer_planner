@@ -286,6 +286,7 @@ func sandholdConnectRoutes(configPath string, caller sandholdCaller) []dashapi.E
 		{Pattern: "GET /api/terminal/sandbox/sandhold/connect", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdConnectStateHandler},
 		{Pattern: "POST /api/terminal/sandbox/sandhold/connect/cancel", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdConnectCancelHandler},
 		{Pattern: "POST /api/terminal/sandbox/sandhold/disconnect", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdDisconnectHandler(configPath)},
+		sandholdOpenRoute(caller),
 	}
 	if sandholdDashOrgConnect != nil {
 		routes = append(routes, dashapi.ExtraRoute{Pattern: "POST /api/terminal/sandbox/sandhold/connect/org", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdConnectOrgHandler(configPath, caller)})

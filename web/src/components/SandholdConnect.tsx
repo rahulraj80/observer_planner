@@ -12,6 +12,7 @@
 // nothing is connected, and in the New Terminal dialog beside a SandHold row
 // that is not connected (SandholdConnectFetched reads the place itself).
 
+import { replaceNote } from "@/lib/sandholdOpen";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/primitives";
 import { ApiError, fetchJSON } from "@/lib/api";
@@ -298,7 +299,7 @@ export function SandholdConnect({
         </p>
       )}
       {place.connected && other && (
-        <p className={`${textSize} text-fg-3`}>Connecting to another node replaces this one and revokes its key.</p>
+        <p className={`${textSize} text-fg-3`}>{replaceNote(place.via)}</p>
       )}
     </div>
   );

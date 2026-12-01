@@ -182,7 +182,7 @@ func sandholdHostedCredential(observerDir string) (sandboxremote.Credential, err
 		return sandboxremote.Credential{}, fmt.Errorf("%w: %w", sandboxremote.ErrCredentialMissing, err)
 	}
 	if s.Key == "" || s.URL == "" {
-		return sandboxremote.Credential{}, fmt.Errorf("%w: this machine holds no key for a SandHold node; %s", sandboxremote.ErrCredentialMissing, sandholdConnectHow)
+		return sandboxremote.Credential{}, fmt.Errorf("%w: this machine is not connected to a SandHold node; %s", sandboxremote.ErrCredentialMissing, sandholdConnectHow)
 	}
 	src := sandboxremote.SourceKeystore
 	if s.FromEnv {
@@ -416,7 +416,7 @@ func newSandboxDisconnectCmd() *cobra.Command {
 	var cfgPath string
 	cmd := &cobra.Command{
 		Use:   "disconnect",
-		Short: "Revoke the key this machine holds for its SandHold node and forget the connection",
+		Short: "Disconnect this machine from its SandHold node: revoke the key it holds (an org member's connection keeps none) and forget the connection",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			deps, err := sandholdDefaultDeps(cfgPath)

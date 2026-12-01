@@ -260,16 +260,31 @@ func sandholdAdviseClient(w http.ResponseWriter) (*sandhold.Client, string, bool
 		sandholdDashJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()}, "")
 		return nil, "", false
 	}
-	cred, err := sandholdHostedCredential(obs)
-	key := cred.Get(sandhold.EnvKey)
-	if err != nil || key == "" || cred.Endpoint == "" {
+	c, key, err := sandholdConnectedClient(obs)
+	if err != nil {
 		sandholdDashJSON(w, http.StatusConflict, map[string]string{
-			"error": "this machine is not connected to a SandHold node",
+			"error": err.Error(),
 			"fix":   "press Connect on Terminals > Sandboxes, or run " + sandholdConnectCommand,
 		}, key)
 		return nil, "", false
 	}
-	return sandholdNewClient(cred.Endpoint, key), key, true
+	return c, key, true
+}
+
+// errSandholdNotConnected is a machine with no usable connection to a node.
+var errSandholdNotConnected = errors.New("this machine is not connected to a SandHold node")
+
+// sandholdConnectedClient is a client of the connected node with the
+// connection this machine has: the account's key (saved, or
+// SANDHOLD_API_KEY). The key is returned so an answer can be scrubbed of
+// it. The dashboard's node calls and `observer sandbox open` share it.
+func sandholdConnectedClient(obs string) (*sandhold.Client, string, error) {
+	cred, err := sandholdHostedCredential(obs)
+	key := cred.Get(sandhold.EnvKey)
+	if err != nil || key == "" || cred.Endpoint == "" {
+		return nil, key, errSandholdNotConnected
+	}
+	return sandholdNewClient(cred.Endpoint, key), key, nil
 }
 
 // sandholdNewClient builds the advisor's client (a variable so tests point

@@ -369,3 +369,25 @@ test("recent runs: backend, isolation, network, status, duration, findings", () 
     /No sandboxed runs yet/,
   );
 });
+
+test("Open in SandHold is a button, and the card's words fit each connection kind", () => {
+  const key = renderToStaticMarkup(<PlacesView probe={probe} place={{ ...connected, via: "key" }} />);
+  assert.match(key, /<button[^>]*>Open in SandHold<\/button>/);
+  assert.doesNotMatch(key, /href="https:\/\/sandhold\.example\.com\/app\/"/);
+  assert.match(key, /sign-in link with the key it keeps/);
+  const org = renderToStaticMarkup(
+    <PlacesView probe={probe} place={{ ...connected, via: "org", issuer: "https://sts.acme.example", key_store: undefined, expires_at: undefined }} />,
+  );
+  assert.match(org, /<button[^>]*>Open in SandHold<\/button>/);
+  assert.match(org, /short-lived token from your org/);
+  assert.doesNotMatch(org, /the key (it|Observer) keeps|Disconnect revokes the key/);
+  const env = renderToStaticMarkup(<PlacesView probe={probe} place={{ ...connected, via: "env", key_store: undefined }} />);
+  assert.match(env, /SANDHOLD_API_KEY from the daemon/);
+  for (const html of [key, org, env]) assert.doesNotMatch(html, /\bSSH\b|invite/i);
+});
+
+test("advisor: the note on asking the node names the org's token, not a key, for an org member", () => {
+  const html = advisor({ place: { ...connected, via: "org" } });
+  assert.match(html, /a short-lived token from your org/);
+  assert.doesNotMatch(html, /the key Observer keeps/);
+});
