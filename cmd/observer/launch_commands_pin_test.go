@@ -72,6 +72,7 @@ var notALaunch = map[string]string{
 	"sandbox hosted adopt":  "re-attaches a hosted box already running; starts none",
 	"sandbox restore":       "restarts a checkpointed run: R-165's (the readopt rows), which denies it under enforce",
 	"sandbox setup run":     "runs one sandbox setup step the person approves; starts no agent (R-165's setup verb rows, lane guard)",
+	"sandbox open":          "opens the SandHold portal in the browser, signed in; starts no agent (R-165's sandbox open verb row denies it to agents)",
 	"terminals confirm":     "confirms a held launch: R-165's (an agent may not confirm its own launch)",
 	"serve":                 "the MCP server an AI tool spawns",
 	"relay serve":           "the route relay",
