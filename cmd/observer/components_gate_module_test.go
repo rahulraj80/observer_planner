@@ -6,6 +6,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -203,7 +204,9 @@ func TestModuleLoopFailsInvisible(t *testing.T) {
 	}
 	remove := []string{"terminals.sandbox"}
 	for _, c := range components.ForBinary(components.BinaryNode) {
-		if strings.HasPrefix(c.ID, "terminals.sandbox.") {
+		// A sandbox row, or one that requires one (apps.sandbox requires
+		// the SandHold row), goes with it, as the CLI's removal cascades.
+		if strings.HasPrefix(c.ID, "terminals.sandbox.") || slices.ContainsFunc(c.Requires, func(r string) bool { return strings.HasPrefix(r, "terminals.sandbox") }) {
 			remove = append(remove, c.ID)
 		}
 	}
