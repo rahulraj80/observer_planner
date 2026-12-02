@@ -12,6 +12,20 @@
       "etag": "\"1\"",
       "mine": true,
       "name": "py-tests",
+      "network": {
+        "allow": [
+          "pypi.org",
+          "files.pythonhosted.org",
+          "github.com"
+        ],
+        "fromProfile": [
+          "pypi.org",
+          "files.pythonhosted.org",
+          "github.com"
+        ],
+        "fromSecrets": {},
+        "mode": "limited"
+      },
       "owner": "alice",
       "scope": "personal",
       "setup": {

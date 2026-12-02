@@ -199,12 +199,15 @@ func (b *Box) Create(ctx context.Context, spec sandboxremote.BoxSpec) (sandboxre
 	// is sent only when it is stronger than the profile's, since what the
 	// create says wins on the node and a weaker floor would lower it.
 	var prof *ProfileSetup
+	var derived *ProfileNetwork
 	if spec.Template != "" {
 		p, perr := b.profileOf(ctx, spec.Template)
 		if perr != nil {
 			return sandboxremote.BoxInfo{}, perr
 		}
-		prof = p
+		if p != nil {
+			prof, derived = &p.Setup, p.Network
+		}
 		if prof != nil && req.Isolation != "" && prof.Isolation != "" {
 			want, ok1 := ClassForTier(prof.Isolation)
 			floor, ok2 := ClassForTier(req.Isolation)
@@ -245,6 +248,9 @@ func (b *Box) Create(ctx context.Context, spec sandboxremote.BoxSpec) (sandboxre
 	cerr := checkGot(spec, sb)
 	if cerr == nil && prof != nil {
 		cerr = CheckProfileGot(*prof, sb)
+	}
+	if cerr == nil {
+		cerr = CheckDerivedGot(derived, sb)
 	}
 	if cerr != nil {
 		var derr error
@@ -485,12 +491,12 @@ func nonce() string {
 // know is ErrTemplateUnavailable (no box is made); a node from before
 // profiles that keeps only templates is read through /v1/templates; a node
 // that answers neither leaves the box to the isolation and network checks.
-func (b *Box) profileOf(ctx context.Context, name string) (*ProfileSetup, error) {
+func (b *Box) profileOf(ctx context.Context, name string) (*Profile, error) {
 	cctx, cancel := context.WithTimeout(ctx, callWait)
 	defer cancel()
 	p, err := b.api.GetProfile(cctx, name)
 	if err == nil {
-		return &p.Setup, nil
+		return &p, nil
 	}
 	var ae *APIError
 	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
@@ -499,7 +505,7 @@ func (b *Box) profileOf(ctx context.Context, name string) (*ProfileSetup, error)
 			var t Profile
 			if terr := b.api.Do(cctx, http.MethodGet, "/v1/templates/"+name, nil, &t); terr == nil {
 				t.clean()
-				return &t.Setup, nil
+				return &t, nil
 			}
 		}
 		return nil, fmt.Errorf("%w: %w", sandboxremote.ErrTemplateUnavailable, err)

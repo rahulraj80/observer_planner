@@ -47,6 +47,12 @@ type Sandbox struct {
 	Size     *ProfileSize `json:"size,omitempty"`
 	Start    string       `json:"start,omitempty"`
 	Workdir  string       `json:"workdir,omitempty"`
+	// On a create's answer with secrets (2026-12-02): the allow list the
+	// sandbox got, the hosts its bound secrets added to it, and warnings
+	// for plain secrets whose values it sees.
+	Allow            []string            `json:"allow,omitempty"`
+	AllowFromSecrets map[string][]string `json:"allowFromSecrets,omitempty"`
+	Warnings         []string            `json:"warnings,omitempty"`
 }
 
 // NetworkNote is the node's coded word that a create got a different

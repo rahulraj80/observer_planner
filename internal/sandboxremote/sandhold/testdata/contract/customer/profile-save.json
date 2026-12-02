@@ -40,6 +40,20 @@
     "etag": "\"1\"",
     "mine": true,
     "name": "tools",
+    "network": {
+      "allow": [
+        "github.com",
+        "pypi.org",
+        "deb.debian.org"
+      ],
+      "fromProfile": [
+        "github.com",
+        "pypi.org",
+        "deb.debian.org"
+      ],
+      "fromSecrets": {},
+      "mode": "limited"
+    },
     "owner": "alice",
     "scope": "personal",
     "setup": {

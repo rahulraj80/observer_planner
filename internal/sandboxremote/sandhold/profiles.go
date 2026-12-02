@@ -65,13 +65,22 @@ type Profile struct {
 	Shared bool   `json:"shared"`
 	Scope  string `json:"scope"`
 	// Mine: this member may change and delete it.
-	Mine      bool         `json:"mine"`
-	Version   int64        `json:"version"`
-	ETag      string       `json:"etag"`
-	Setup     ProfileSetup `json:"setup"`
-	Command   string       `json:"command"`
-	CreatedAt time.Time    `json:"createdAt"`
-	UpdatedAt time.Time    `json:"updatedAt"`
+	Mine    bool         `json:"mine"`
+	Version int64        `json:"version"`
+	ETag    string       `json:"etag"`
+	Setup   ProfileSetup `json:"setup"`
+	// From a node with secret hosts (2026-12-02): the secrets it links
+	// with their hosts and bound state, the network a sandbox from it gets
+	// (its own hosts plus its bound secrets'), what to fix (a plain or
+	// missing secret) and why its sandboxes start cold. Nil or empty from
+	// an older node.
+	SecretLinks []SecretLink    `json:"secretLinks,omitempty"`
+	Network     *ProfileNetwork `json:"network,omitempty"`
+	Warnings    []string        `json:"warnings,omitempty"`
+	StartNote   string          `json:"startNote,omitempty"`
+	Command     string          `json:"command"`
+	CreatedAt   time.Time       `json:"createdAt"`
+	UpdatedAt   time.Time       `json:"updatedAt"`
 }
 
 // ProfileSave is the body of a save.
@@ -121,8 +130,34 @@ func profilePath(name string) (string, error) {
 
 // clean removes control characters from every word the node sent.
 func (p *Profile) clean() {
-	for _, s := range []*string{&p.Name, &p.About, &p.Owner, &p.Scope, &p.ETag, &p.Command} {
+	for _, s := range []*string{&p.Name, &p.About, &p.Owner, &p.Scope, &p.ETag, &p.Command, &p.StartNote} {
 		*s = PlainLine(*s)
+	}
+	for i := range p.Warnings {
+		p.Warnings[i] = PlainLine(p.Warnings[i])
+	}
+	for i := range p.SecretLinks {
+		l := &p.SecretLinks[i]
+		l.Name = PlainLine(l.Name)
+		for j := range l.Hosts {
+			l.Hosts[j] = PlainLine(l.Hosts[j])
+		}
+	}
+	if n := p.Network; n != nil {
+		n.Mode = PlainLine(n.Mode)
+		for _, l := range [][]string{n.Allow, n.FromProfile} {
+			for i := range l {
+				l[i] = PlainLine(l[i])
+			}
+		}
+		fs := make(map[string][]string, len(n.FromSecrets))
+		for k, hs := range n.FromSecrets {
+			for i := range hs {
+				hs[i] = PlainLine(hs[i])
+			}
+			fs[PlainLine(k)] = hs
+		}
+		n.FromSecrets = fs
 	}
 	if p.Scope == "" {
 		p.Scope = "personal"
@@ -391,7 +426,10 @@ func CheckProfileGot(p ProfileSetup, sb Sandbox) error {
 	switch {
 	case p.Network != nil && p.Network.Open:
 		allowed = append(allowed, NetworkLimited, NetworkOpen)
-	case p.Network != nil && len(p.Network.Allow) > 0:
+	case p.Network != nil && len(p.Network.Allow) > 0, len(p.Secrets) > 0:
+		// A bound secret's hosts join the allow list (2026-12-02), so a
+		// profile with secrets and no hosts of its own is limited too;
+		// CheckDerivedGot holds the list to the profile's derived one.
 		allowed = append(allowed, NetworkLimited)
 	}
 	if !slices.ContainsFunc(allowed, func(w string) bool { return strings.EqualFold(w, sb.Network) }) {
@@ -409,6 +447,22 @@ func CheckProfileGot(p ProfileSetup, sb Sandbox) error {
 			if !slices.Contains(sb.Packages, pk) {
 				return fmt.Errorf("the node did not install the profile's package %s in sandbox %s", pk, sb.ID)
 			}
+		}
+	}
+	return nil
+}
+
+// CheckDerivedGot refuses a sandbox whose allow list (on a create's answer
+// from a node with secret hosts) holds a host the profile's derived
+// network does not: its own hosts plus its bound secrets'. A node that
+// sends neither list is not held to it.
+func CheckDerivedGot(n *ProfileNetwork, sb Sandbox) error {
+	if n == nil || sb.Allow == nil || n.Mode == NetworkOpen || n.Open {
+		return nil
+	}
+	for _, h := range sb.Allow {
+		if !slices.Contains(n.Allow, h) {
+			return fmt.Errorf("the node let sandbox %s reach %s, which the profile's network (%s) does not hold", sb.ID, PlainLine(h), strings.Join(n.Allow, ", "))
 		}
 	}
 	return nil
