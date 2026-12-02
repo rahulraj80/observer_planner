@@ -212,6 +212,15 @@ if errors.As(err, &refusal) {
 `ParsePlanRefusal(status, body, header)` reads a refusal from any HTTP
 answer, and returns nil for anything else.
 
+## Sandboxes for your app
+
+Run code your app or its model wrote in a sandbox on the machine's sandbox
+node: `NewSandboxClient(SandboxOptions{})`, then `Create`, `WriteFiles`, `Run`
+or `RunStream`, `ReadFile`, `Stop`, or one-shot `RunCode`. The app token
+(`SUPERBASED_APP_TOKEN`) comes from `RequestAppToken` and a person's approval
+on the dashboard (Terminals > Sandboxes > Apps). See
+[Sandboxes for your app](https://github.com/superbasedapp/observer/blob/main/docs/sdk/sandbox.md).
+
 ## Settings
 
 Every option resolves as: the `Options` field, then the `SUPERBASED_*`

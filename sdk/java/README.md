@@ -242,6 +242,15 @@ try {
 `PlanRefusalException.parse(status, body, headers)` reads a refusal from any
 HTTP answer, and returns null for anything else.
 
+## Sandboxes for your app
+
+Run code your app or its model wrote in a sandbox on the machine's sandbox
+node: `Sandbox.local()`, then `create`, `writeFiles`, `run` or `runStream`,
+`readFile`, `stop`, or one-shot `runCode`. The app token
+(`SUPERBASED_APP_TOKEN`) comes from `requestAppToken` and a person's approval
+on the dashboard (Terminals > Sandboxes > Apps). See
+[Sandboxes for your app](https://github.com/superbasedapp/observer/blob/main/docs/sdk/sandbox.md).
+
 ## Build and test
 
 ```bash
