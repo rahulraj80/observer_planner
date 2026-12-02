@@ -20,6 +20,7 @@
 
 import { SandholdOpen } from "@/components/SandholdOpen";
 import { nodeCallNote } from "@/lib/sandholdOpen";
+import { SandholdCardConsent } from "@/components/sandboxHosted/SandholdCardConsent";
 import { useEffect, useRef, useState } from "react";
 import {
   Button,
@@ -478,6 +479,7 @@ export function NodePlace({
           </p>
         )
       )}
+      {place.connected && place.component_active && <SandholdCardConsent onAgreed={onChanged} />}
       <SandholdOpen node={place.node} via={place.via} token={place.confirm_token} />
       <SandholdConnect place={place} onChanged={onChanged} />
       {!org && !place.from_env && (
