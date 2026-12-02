@@ -1083,7 +1083,7 @@ func newStartCmd() *cobra.Command {
 				// instance the proxy enforces. The obs routes ride the
 				// hot-enable gate (obs_wire_apps.go): every pattern is
 				// registered now, served once AI Apps is on.
-				opts.ExtraRoutes = append(apps.gatedRoutes(obsDashboardRoutes(ctx, cfg, configPath, database, admissionHandle, slog.Default())), append(append(hostedDashboardRoutes(configPath), gatesSandboxDashboardRoutes(configPath)...), sandholdDashboardRoutes(configPath, surfaces.launchCaller)...)...)
+				opts.ExtraRoutes = append(apps.gatedRoutes(obsDashboardRoutes(ctx, cfg, configPath, database, admissionHandle, slog.Default())), append(append(hostedDashboardRoutes(configPath, surfaces.launchCaller), gatesSandboxDashboardRoutes(configPath)...), sandholdDashboardRoutes(configPath, surfaces.launchCaller)...)...)
 				// The first-start install's version picker (lane LEFT-SBX): nil in
 				// a build without the container driver.
 				opts.SandboxInstallVersions = sandboxInstallVersionsSeam(resolvedConfigPath)

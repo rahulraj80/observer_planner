@@ -396,7 +396,8 @@ func sandboxBackendListWith(cfg config.TerminalSandboxConfig, av sandbox.Availab
 				})
 			}
 		}
-		e.Disclosures = sandboxDisclosuresFor(row, vocab.GatewayMode(e.GatewayMode))
+		dp, probed := drivers[id]
+		e.Disclosures = sandboxDisclosuresSignedIn(row, vocab.GatewayMode(e.GatewayMode), sandboxProbeSignedIn(dp, probed))
 		hostedFillProbeRow(&e, row, cfg, tier)
 		e.Enabled = slices.Contains(listed, id)
 		e.First = len(listed) > 0 && listed[0] == id

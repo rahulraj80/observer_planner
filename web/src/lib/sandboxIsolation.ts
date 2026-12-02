@@ -31,6 +31,13 @@ export type IsolationOption = {
    */
   notEnabled?: boolean;
   /**
+   * The row runs here once the person agrees to what a run sends to it (a
+   * hosted row's consent_required): it stays choosable, and the dialog shows
+   * the agreement with an Agree button before Start (fresh-machine run
+   * 2026-12-02: the row was disabled, so no click could agree).
+   */
+  needsConsent?: boolean;
+  /**
    * The row heads the person's enabled backends list (the probe's
    * `first`; Use SandHold puts sandhold there).
    */
@@ -105,6 +112,31 @@ export function classLabel(cls: string | undefined): string {
   return (cls && CLASS_LABELS[cls]) || cls || "unknown isolation";
 }
 
+/** The hosted consent verdict (sandboxselect.VerdictConsentRequired). */
+export const VERDICT_CONSENT_REQUIRED = "consent_required";
+
+/**
+ * consentChoosable reports a row whose only blocker is the person's
+ * agreement to what a run sends (a hosted row): choosing it shows the
+ * agreement inline, so it is not disabled.
+ */
+export function consentChoosable(b: Pick<SandboxBackendAvail, "available" | "verdict" | "location">): boolean {
+  return !b.available && b.verdict === VERDICT_CONSENT_REQUIRED && b.location === "remote";
+}
+
+/**
+ * rowIsolationLabel names what a row isolates with: the tiers its node
+ * offers (the SandHold row, whose class is only the floor Observer counts it
+ * as, so "process sandbox" would undersell a Shielded or Sealed box), else
+ * its class (fresh-machine run 2026-12-02).
+ */
+export function rowIsolationLabel(b: Pick<SandboxBackendAvail, "class" | "tiers">): string {
+  const titles = (b.tiers ?? []).map((t) => t.title || t.tier).filter((t) => t);
+  if (titles.length === 0) return classLabel(b.class);
+  if (titles.length === 1) return titles[0];
+  return `${titles.slice(0, -1).join(", ")} or ${titles[titles.length - 1]} (the profile chooses)`;
+}
+
 /**
  * captureLabel is the computed capture level as people read it: a C6 run
  * (full only because the egress gateway refuses the model providers) reads
@@ -169,11 +201,13 @@ export function isolationOptions(probe: SandboxAvailability | null): IsolationOp
     auto,
     ...rows.map((b) => {
       const s = backendState(b);
+      const consent = consentChoosable(b);
       return {
         id: b.id,
-        label: `${b.label} - ${classLabel(b.class)}`,
-        disabled: !b.available,
+        label: `${b.label} - ${rowIsolationLabel(b)}`,
+        disabled: !b.available && !consent,
         reason: b.available ? undefined : s.reason,
+        ...(consent ? { needsConsent: true } : {}),
         beta: b.beta,
         notEnabled: s.state === "not_enabled",
         needsModule: s.state === "needs_module",
@@ -190,7 +224,7 @@ export function isolationOptions(probe: SandboxAvailability | null): IsolationOp
  * it instead.
  */
 export function firstBetaChoice(opts: IsolationOption[]): string | undefined {
-  return opts.find((o) => o.first && o.beta && !o.disabled && o.id !== ISOLATION_NONE && o.id !== ISOLATION_AUTO)?.id;
+  return opts.find((o) => o.first && (o.beta || o.needsConsent) && !o.disabled && o.id !== ISOLATION_NONE && o.id !== ISOLATION_AUTO)?.id;
 }
 
 /**
@@ -349,7 +383,7 @@ export function needsSandholdConnect(b: SandboxBackendAvail): boolean {
  */
 export function unavailableRows(probe: SandboxAvailability | null): UnavailableRow[] {
   return (probe?.backends ?? [])
-    .filter((b) => offeredHere(b) && !b.available)
+    .filter((b) => offeredHere(b) && !b.available && !consentChoosable(b))
     .map((b) => ({ b, st: backendState(b) }))
     .filter(({ st }) => st.state === "unavailable")
     .map(({ b, st }) => ({ id: b.id, label: b.label, reason: st.reason, notes: offerNotes(b), ...(needsSandholdConnect(b) ? { connect: true } : {}) }));

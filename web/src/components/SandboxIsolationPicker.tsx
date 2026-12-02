@@ -85,6 +85,27 @@ export function SandboxIsolationPicker({
   // never do; a row that can never run here stays disabled).
   const setupChoosable = (o: IsolationOption) =>
     !!onSetup && o.disabled && o.id !== ISOLATION_NONE && o.id !== ISOLATION_AUTO && setupIds.has(o.id);
+  const ready = options.filter((o) => !setupChoosable(o));
+  const needSetup = options.filter((o) => setupChoosable(o));
+  // Native <option>: title= carries the drop reason (a React tooltip cannot
+  // render inside the browser-owned popup).
+  const renderOption = (o: IsolationOption) => (
+    <option key={o.id} value={o.id} disabled={o.disabled && !setupChoosable(o)} title={o.reason}>
+      {o.label}
+      {o.beta ? " (beta)" : ""}
+      {setupChoosable(o)
+        ? " (needs setup)"
+        : o.needsConsent
+          ? " (agree first)"
+          : o.notEnabled
+            ? " (not enabled)"
+            : o.needsModule
+              ? " (module not installed)"
+              : o.disabled
+                ? " (unavailable)"
+                : ""}
+    </option>
+  );
   // [overflow-wrap:anywhere]: a reason or note can hold a long unbroken
   // token (an image digest reference), which wraps instead of widening the
   // dialog (D-R4-4).
@@ -105,23 +126,12 @@ export function SandboxIsolationPicker({
         }}
         className="w-full rounded-2 border bg-bg-0 px-2 py-1.5 text-[12px] text-fg-1"
       >
-        {options.map((o) => (
-          // Native <option>: title= carries the drop reason (a React tooltip
-          // cannot render inside the browser-owned popup).
-          <option key={o.id} value={o.id} disabled={o.disabled && !setupChoosable(o)} title={o.reason}>
-            {o.label}
-            {o.beta ? " (beta)" : ""}
-            {setupChoosable(o)
-              ? " (set up)"
-              : o.notEnabled
-                ? " (not enabled)"
-                : o.needsModule
-                  ? " (module not installed)"
-                  : o.disabled
-                    ? " (unavailable)"
-                    : ""}
-          </option>
-        ))}
+        {ready.map(renderOption)}
+        {/* Rows that are not set up here yet (the cloud backends on a fresh
+            machine) sit apart under their own heading, so a new person is
+            not shown a dozen backends as if they were ready (fresh-machine
+            run 2026-12-02). Choosing one opens its setup. */}
+        {needSetup.length > 0 && <optgroup label="Not set up yet (choosing one opens its setup)">{needSetup.map(renderOption)}</optgroup>}
       </select>
       <span className="mt-1 block text-[11px] text-fg-3">
         {reason ??

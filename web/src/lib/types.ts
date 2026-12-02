@@ -4829,6 +4829,12 @@ export type SandboxBackendAvail = {
   label: string;
   class: string;
   location: string;
+  /**
+   * The isolations the row's node offers this machine, weakest first (the
+   * SandHold row while connected); class is then only the floor Observer
+   * counts the row as, and a run gets the tier its profile asks for.
+   */
+  tiers?: { tier: string; title: string; class?: string; default?: boolean }[];
   maturity: string;
   phase?: string;
   available: boolean;

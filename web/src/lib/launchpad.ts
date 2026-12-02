@@ -378,11 +378,18 @@ export type ContinueInput = {
   verdictBlocks: boolean;
   /** The preflight offers a guided install the dashboard can run. */
   canInstall: boolean;
+  /**
+   * The launch runs in a box that installs its own copy of the tool (a
+   * hosted row such as SandHold): nothing is installed on this machine.
+   */
+  boxOnly?: boolean;
 };
 
 export const CONTINUE_RULES: { action: ContinueAction; when: (i: ContinueInput) => boolean }[] = [
   { action: "wait", when: (i) => !i.allowed },
   { action: "stop", when: (i) => i.otherBlock },
+  // A box launch never runs the vendor installer here (the box has its own copy).
+  { action: "launch", when: (i) => !!i.boxOnly },
   { action: "wait", when: (i) => i.installed === null },
   { action: "launch", when: (i) => i.installed === true && !i.verdictBlocks },
   { action: "stop", when: (i) => i.installed === true },

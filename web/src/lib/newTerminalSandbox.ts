@@ -5,6 +5,7 @@
 // without rendering the dialog.
 
 import {
+  consentChoosable,
   ISOLATION_AUTO,
   ISOLATION_NONE,
   offerNotes,
@@ -59,7 +60,7 @@ export function sandboxDisabledReason(tool: string, probe: SandboxAvailability |
   if (!probe) {
     return "Sandbox status unknown - this daemon may not support sandboxed terminals, or the probe request failed.";
   }
-  if (!probe.available && !betaRowChoosable(probe)) {
+  if (!probe.available && !betaRowChoosable(probe) && !consentRowChoosable(probe)) {
     // D-514: a build without terminals.sandbox cannot be switched on from
     // Terminals -> Settings, so the copy must name the build, not the switch.
     if (probe.verdict === "not_in_build" || /not in this build/i.test(probe.reason ?? "")) {
@@ -94,6 +95,16 @@ export function sandboxDisabledReason(tool: string, probe: SandboxAvailability |
 export function betaRowChoosable(probe: SandboxAvailability | null): boolean {
   if (!probe || probe.available || probe.verdict !== "beta_not_chosen") return false;
   return (probe.backends ?? []).some((b) => b.maturity !== "planned" && b.available && b.beta);
+}
+
+/**
+ * consentRowChoosable reports a host whose rows wait only on the person's
+ * agreement to what a hosted run sends (consent_required): the picker stays
+ * enabled so the row can be chosen and agreed to inline.
+ */
+export function consentRowChoosable(probe: SandboxAvailability | null): boolean {
+  if (!probe || probe.available) return false;
+  return (probe.backends ?? []).some((b) => b.maturity !== "planned" && consentChoosable(b));
 }
 
 /** The Isolation picker's props exactly as the New Terminal dialog renders them. */
@@ -153,6 +164,16 @@ export function sshSystemDisabledReason(enabled: boolean, profileCount: number):
     return "No remote systems yet. Add one in Terminals > Settings > Remote systems (applies to the next launch, no restart).";
   }
   return null;
+}
+
+/**
+ * boxOnlyLaunch reports a sandboxed launch into a hosted row's box (SandHold
+ * and the cloud rows): the box installs its own copy of the agent, so this
+ * machine needs none (fresh-machine run 2026-12-02). A local row runs the
+ * host's own binary and is not one.
+ */
+export function boxOnlyLaunch(sandboxOn: boolean, controlDisabled: boolean, row: { location?: string } | undefined): boolean {
+  return sandboxOn && !controlDisabled && row?.location === "remote";
 }
 
 /** The sandbox part of POST /api/terminal/launch's body. */

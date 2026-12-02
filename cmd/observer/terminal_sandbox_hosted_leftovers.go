@@ -29,6 +29,8 @@ import (
 	vocab "github.com/marmutapp/superbased-observer/internal/sandboxvocab"
 	"github.com/marmutapp/superbased-observer/internal/termsvc"
 	"github.com/marmutapp/superbased-observer/internal/workspace"
+	"net"
+	"net/netip"
 )
 
 // terminal_sandbox_hosted_leftovers.go holds the user actions of the hosted
@@ -329,7 +331,11 @@ func newHostedConsentCmd() *cobra.Command {
 				return err
 			}
 			if revoke {
-				return hostedRevokeConsent(obs, v.ID)
+				if err := hostedRevokeConsent(obs, v.ID); err != nil {
+					return err
+				}
+				hostedConsentTellDaemon(cmd.Context(), cmd.OutOrStdout(), cfgPath, v.ID)
+				return nil
 			}
 			cfg, err := hostedCLIConfig(cmd.Context(), cfgPath)
 			if err != nil {
@@ -371,7 +377,12 @@ func newHostedConsentCmd() *cobra.Command {
 					return errors.New("not agreed; nothing recorded")
 				}
 			}
-			return hostedSaveConsent(obs, sandboxremote.NewConsent(scr.Facts, time.Now().UTC().Format(time.RFC3339)))
+			if err := hostedSaveConsent(obs, sandboxremote.NewConsent(scr.Facts, time.Now().UTC().Format(time.RFC3339))); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "Agreed for %s in %s.\n", v.Name, workspace)
+			hostedConsentTellDaemon(cmd.Context(), out, cfgPath, v.ID)
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&cfgPath, "config", "", "config file")
@@ -381,6 +392,22 @@ func newHostedConsentCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&yes, "yes", false, "agree without the prompt (after reading the screen)")
 	cmd.Flags().BoolVar(&revoke, "revoke", false, "remove the recorded agreement")
 	return cmd
+}
+
+// hostedConsentTellDaemon asks the running daemon to read the consent
+// record again now (the setup apply route drops its cached probe), so New
+// Terminal offers the row at once instead of after the probe's TTL (the
+// fresh-machine run 2026-12-02). It says something only when the daemon did
+// not confirm.
+func hostedConsentTellDaemon(ctx context.Context, out io.Writer, cfgPath, provider string) {
+	if note := sandboxLiveApplyNotes[hostedConsentApply(cfgPath)(ctx, provider)]; note != "" {
+		fmt.Fprintln(out, note)
+	}
+}
+
+// hostedConsentApply is the daemon apply a CLI consent uses (a seam for tests).
+var hostedConsentApply = func(cfgPath string) func(ctx context.Context, backend string) string {
+	return sandboxLiveApplyFor("cli", cfgPath)
 }
 
 func newHostedConnectCmd() *cobra.Command {
@@ -803,7 +830,12 @@ type hostedProviderView struct {
 // request names and lists its files and excluded credential-shaped paths),
 // so a paired remote viewer must not reach it; and every one answers 404
 // while no hosted driver is active (the SBX-P7 merge's audit finding 5).
-func hostedDashboardRoutes(configPath string) []dashapi.ExtraRoute {
+//
+// caller resolves who sent a request (the launch hold's attribution; nil in
+// a test or a build without it): the consent POST refuses one an AI agent's
+// process sent, since agreeing to what leaves this machine is the person's
+// decision (the guard's R-165 row refuses the same request before it is sent).
+func hostedDashboardRoutes(configPath string, caller hostedCaller) []dashapi.ExtraRoute {
 	load := func(ctx context.Context) (config.TerminalSandboxConfig, error) {
 		return hostedCLIConfig(ctx, configPath)
 	}
@@ -821,6 +853,9 @@ func hostedDashboardRoutes(configPath string) []dashapi.ExtraRoute {
 			hostedGetHandler(w, r, load)
 		})},
 		{Pattern: "POST /api/terminal/sandbox/hosted/consent", Capability: dashapi.CapabilityLocal, Handler: gate(func(w http.ResponseWriter, r *http.Request) {
+			if hostedConsentAgentRefused(w, r, caller) {
+				return
+			}
 			hostedConsentHandler(w, r, load)
 		})},
 		{Pattern: "POST /api/terminal/sandbox/hosted/leftovers/delete", Capability: dashapi.CapabilityLocal, Handler: gate(hostedLeftoverDeleteHandler)},
@@ -933,7 +968,9 @@ func hostedConsentHandler(w http.ResponseWriter, r *http.Request, load func(cont
 	if body.Revoke {
 		if err := hostedRevokeConsent(obs, v.ID); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
 		}
+		dropSandboxProbeCache()
 		return
 	}
 	cfg, err := load(r.Context())
@@ -948,7 +985,55 @@ func hostedConsentHandler(w http.ResponseWriter, r *http.Request, load func(cont
 	}
 	if err := hostedSaveConsent(obs, sandboxremote.NewConsent(scr.Facts, time.Now().UTC().Format(time.RFC3339))); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
 	}
+	// The probe reads the record again now, so New Terminal offers the row
+	// at once (the fresh-machine run 2026-12-02: a cached probe kept saying
+	// consent_required for a minute or two).
+	dropSandboxProbeCache()
+}
+
+// hostedCaller resolves who sent a dashboard request: the launch hold's
+// attribution (dashapi.InitiatorAgent for an AI agent's process).
+type hostedCaller func(ctx context.Context, client, server netip.AddrPort) (initiator, parentSession string)
+
+// hostedRequestEnds are a dashboard request's two TCP ends, unmapped.
+func hostedRequestEnds(r *http.Request) (client, server netip.AddrPort) {
+	client, _ = netip.ParseAddrPort(r.RemoteAddr)
+	if a, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		if tcp, ok := a.(*net.TCPAddr); ok {
+			server = tcp.AddrPort()
+		} else {
+			server, _ = netip.ParseAddrPort(a.String())
+		}
+	}
+	unmap := func(ap netip.AddrPort) netip.AddrPort {
+		if !ap.IsValid() {
+			return ap
+		}
+		return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
+	}
+	return unmap(client), unmap(server)
+}
+
+// hostedConsentAgentRefused refuses a hosted consent an AI agent's process
+// sent: what leaves this machine is the person's call.
+func hostedConsentAgentRefused(w http.ResponseWriter, r *http.Request, caller hostedCaller) bool {
+	if caller == nil {
+		return false
+	}
+	client, server := hostedRequestEnds(r)
+	if who, _ := caller(r.Context(), client, server); who != dashapi.InitiatorAgent {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	_ = json.NewEncoder(w).Encode(map[string]string{
+		"error": "An AI agent asked to agree to what a sandbox sends from this machine. Only a person agrees to that.",
+		"fix":   "Press Agree in New Terminal or on Terminals > Sandboxes yourself.",
+		"code":  "agent_initiated",
+	})
+	return true
 }
 
 func hostedLeftoverDeleteHandler(w http.ResponseWriter, r *http.Request) {

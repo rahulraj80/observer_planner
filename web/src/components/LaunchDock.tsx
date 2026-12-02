@@ -14,7 +14,7 @@ import type { ReactNode, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { isRemoteView } from "@/lib/remote";
-import { foldAgentExits, foldSessionExit, installResume, isLiveStatus, policyStopMessage } from "@/lib/launchStatus";
+import { closeReapsSession, foldAgentExits, foldSessionExit, installResume, isLiveStatus, policyStopMessage } from "@/lib/launchStatus";
 import type { Status, PolicyStopInfo } from "@/lib/launchStatus";
 import type { LaunchIsolation } from "@/lib/types";
 // The terminal itself comes from the component registry: a lazy component in
@@ -374,11 +374,20 @@ export function LaunchDockProvider({ children }: { children: ReactNode }) {
     // only DETACHES (the child stays alive for reconnect / idle-reap), so the
     // destructive promise needs the explicit DELETE. Best-effort — the state
     // teardown below proceeds regardless; a failed DELETE leaves the session
-    // to rehydrate honestly as a live pill on the next load.
-    fetch(`/api/launch/${encodeURIComponent(token)}`, { method: "DELETE" }).catch(() => {
-      /* daemon unreachable — nothing to reap */
-    });
+    // to rehydrate honestly as a live pill on the next load. A guided install
+    // still running is only hidden (closeReapsSession): it finishes, and the
+    // dialog comes back when it ends.
+    const reap = closeReapsSession(token, pendingInstallRef.current?.token, statusesRef.current[token]);
+    if (reap) {
+      fetch(`/api/launch/${encodeURIComponent(token)}`, { method: "DELETE" }).catch(() => {
+        /* daemon unreachable — nothing to reap */
+      });
+    }
     setSessions((prev) => prev.filter((p) => p.token !== token));
+    if (!reap) {
+      setActiveToken((cur) => (cur === token ? null : cur));
+      return;
+    }
     setStatuses((prev) => {
       // DI-17: closing the GUIDED-INSTALLER pill by hand must not destroy the
       // auto-resume. The resume effect below waits for that token's status to

@@ -40,6 +40,7 @@ import {
   sandboxSourceNotes,
   sandboxSourceOptions,
   type HostedWorkspaceReply,
+  boxOnlyLaunch,
   isolationPickerProps,
   sandboxLaunchFields,
   sandboxStartBlock,
@@ -49,7 +50,7 @@ import { placeLink } from "@/lib/settingsPlaces";
 import { cloneWhereLaunchValue, hostedConsentRefusalOf, isHostedConsentRefusal } from "@/lib/hostedClone";
 import { HostedCloneRemoteExtras } from "@/components/sandboxHosted/HostedCloneRemoteExtras";
 import { SandholdProfilePicker } from "@/components/SandholdProfilePicker";
-import { SANDHOLD_BACKEND } from "@/lib/sandboxIsolation";
+import { consentChoosable, SANDHOLD_BACKEND } from "@/lib/sandboxIsolation";
 import { HostedUploadConsent } from "@/components/sandboxHosted/HostedUploadConsent";
 import { DashboardInstallRecord } from "@/components/DashboardInstallRecord";
 import type {
@@ -313,6 +314,8 @@ const FIRST_LAUNCH_PENDING = "Allow or cancel the step above first";
 // TASK_FOLDER_PENDING is Start's tip in task mode while the task's project
 // folder is not allow-listed yet (the inline step above allows it).
 const TASK_FOLDER_PENDING = "Allow the project folder above first";
+// The chosen hosted row waits on the person's agreement to what a run sends.
+const CONSENT_PENDING = "Agree to what this launch sends, above, first";
 
 // NewTerminalDialog is the F1 "New terminal" affordance: start a FRESH agent
 // (no --continue-from) in the embedded web terminal. The tool picker is
@@ -332,6 +335,8 @@ export type NewTerminalDraft = {
   customRoot: string;
   modelSel: string;
   sandboxOn: boolean;
+  /** The Isolation picker's entry (a row id, Automatic or None). */
+  isolationChoice?: string;
   workspaceSource: string;
   workspaceRemote: string;
   workspaceBranch: string;
@@ -637,7 +642,10 @@ export function NewTerminalDialog({
   // daemon picks, never a beta row) by default, or a row chosen for this
   // launch (lane SBX-P3B), which the launch body then names.
   const [isolationChoice, setIsolationChoice] = useState(
-    () => (initialSandboxProbe && defaultIsolationChoice(isolationOptions(initialSandboxProbe))) || ISOLATION_AUTO,
+    () =>
+      initialDraft?.isolationChoice ||
+      (initialSandboxProbe && defaultIsolationChoice(isolationOptions(initialSandboxProbe))) ||
+      ISOLATION_AUTO,
   );
   // True when the probe route answered 404 component_not_installed: the
   // Sandboxes and VMs module is not installed, so no Isolation picker shows.
@@ -865,8 +873,14 @@ export function NewTerminalDialog({
             setSandboxOn(d.default_on ?? false);
             defaultOnPending.current = d.default_on ?? false;
           }
-          const first = defaultIsolationChoice(isolationOptions(d));
-          if (first) setIsolationChoice(first);
+          // A resumed draft keeps its own entry while the picker still
+          // offers it (the dialog that comes back after a guided install).
+          const opts = isolationOptions(d);
+          const kept = initialDraft?.isolationChoice;
+          if (!kept || !opts.some((o) => o.id === kept && !o.disabled)) {
+            const first = defaultIsolationChoice(opts);
+            if (first) setIsolationChoice(first);
+          }
         }
       })
       .catch((e: unknown) => {
@@ -925,6 +939,7 @@ export function NewTerminalDialog({
       customRoot,
       modelSel,
       sandboxOn,
+      isolationChoice,
       workspaceSource,
       workspaceRemote,
       workspaceBranch,
@@ -1192,12 +1207,16 @@ export function NewTerminalDialog({
   // predicate, shared with the button's tooltip below so they can't drift. The
   // picker, the availability strip and the Install button stay live regardless:
   // installing is not launching (DI-21).
-  const launchBlockedByVerdict = launchBlockedFor(
-    preflightState,
-    verdict,
-    selectedToolAllowed,
-    launchRuntimeRemedy(preflight && preflight.tool === tool ? preflight : null) !== null,
-  );
+  // (The launch's own predicate is launchBlockedByVerdict below: a box
+  // launch does not need the tool on this machine.)
+  const hostLaunchBlocked = (boxOnly: boolean) =>
+    launchBlockedFor(
+      preflightState,
+      verdict,
+      selectedToolAllowed,
+      launchRuntimeRemedy(preflight && preflight.tool === tool ? preflight : null) !== null,
+      boxOnly,
+    );
 
   const noAllowList = allowedRoots.length === 0;
   // A typed absolute folder the allow-list does not cover gets the inline
@@ -1364,7 +1383,16 @@ export function NewTerminalDialog({
   // lib/terminalTask.ts serverSandbox): the dialog's own sandbox controls are
   // hidden and never block Start, and no sandbox fields are sent.
   const sandboxManaged = !!task?.serverSandbox;
-  const sandboxBlocksStart = !sandboxManaged && (startBlock.blocks || sandboxBranchProblem !== null);
+  // A launch into a hosted row's box (SandHold, the cloud rows): the box
+  // installs its own copy of the agent, so this machine's install check does
+  // not hold Start and no installer runs here (fresh-machine run 2026-12-02).
+  const boxOnly = !sandboxManaged && boxOnlyLaunch(sandboxOn, sandboxCheckboxDisabled, chosenRow);
+  const launchBlockedByVerdict = hostLaunchBlocked(boxOnly);
+  // The chosen hosted row waits on the person's agreement to what a run
+  // sends (consent_required): the agreement shows under the picker with
+  // Agree, and Start waits for it.
+  const consentPending = !sandboxManaged && sandboxOn && !sandboxCheckboxDisabled && !!chosenRow && consentChoosable(chosenRow);
+  const sandboxBlocksStart = !sandboxManaged && (startBlock.blocks || sandboxBranchProblem !== null || consentPending);
   const sandboxBranch = branchField(workspaceSource);
 
   // sshMode is the ONE predicate the rest of the dialog branches on. Everything
@@ -1404,8 +1432,15 @@ export function NewTerminalDialog({
   // The same holds for a chosen entry the picker lists as disabled
   // (Automatic on a beta-only host, where default_on would otherwise post a
   // launch naming no backend that the daemon refuses).
+  // A control disabled only for now (the probe not answered yet, as on the
+  // dialog that comes back after a guided install) keeps the wish: it is
+  // applied again below once the picker can take it, so the picker never
+  // sits on None the person did not choose (fresh-machine run 2026-12-02).
   useEffect(() => {
-    if (sandboxOn && (sandboxCheckboxDisabled || isolationPicker.value === ISOLATION_NONE)) setSandboxOn(false);
+    if (sandboxOn && (sandboxCheckboxDisabled || isolationPicker.value === ISOLATION_NONE)) {
+      if (sandboxCheckboxDisabled) defaultOnPending.current = true;
+      setSandboxOn(false);
+    }
   }, [sandboxCheckboxDisabled, sandboxOn, isolationPicker.value]);
   // default_on, once the picker can take it (a tool chosen, the picker
   // enabled): applied once, then the person's choices rule.
@@ -1483,6 +1518,7 @@ export function NewTerminalDialog({
       installed: installedNow,
       verdictBlocks: launchBlockedByVerdict,
       canInstall: !!preflight?.can_install,
+      boxOnly,
     });
     if (act === "wait") return;
     setContinueMode(null);
@@ -1506,6 +1542,7 @@ export function NewTerminalDialog({
     installedNow,
     launchBlockedByVerdict,
     preflight,
+    boxOnly,
   ]);
 
   // A new tool, sandbox choice or row asks the sign-in question again.
@@ -1792,7 +1829,9 @@ export function NewTerminalDialog({
                     availabilityName,
                   ) ?? `${availabilityName} can't be launched from here right now`
                 : sandboxBlocksStart
-                  ? sandboxRemoteURLMissing
+                  ? consentPending
+                    ? CONSENT_PENDING
+                    : sandboxRemoteURLMissing
                     ? "Enter a remote URL to clone into the sandbox, or choose a different workspace"
                     : startBlock.remoteURLProblem
                       ? startBlock.remoteURLProblem
@@ -2407,6 +2446,28 @@ export function NewTerminalDialog({
             setupBeta={setupInfo.rows.filter((r) => r.beta).map((r) => r.label)}
           />
         </Suspense>
+      )}
+
+      {/* The chosen hosted row waits on the person's agreement to what a
+          run sends (consent_required): shown here with Agree, so a person
+          never needs a terminal for it (fresh-machine run 2026-12-02). The
+          agreement is for this folder; Agree re-reads the probe and the row
+          is ready at once. */}
+      {consentPending && chosenRow && (
+        <div className="mb-3" data-testid="new-terminal-hosted-consent">
+          {effectiveRoot ? (
+            <HostedUploadConsent
+              row={chosenRow}
+              folder={effectiveRoot}
+              refreshKey={cloneConsentRefresh}
+              onAgreed={() => setProbeNonce((n) => n + 1)}
+            />
+          ) : (
+            <p className="text-[10.5px] leading-relaxed text-warn">
+              Choose a project folder to see what this launch sends to {chosenRow.label} and agree to it.
+            </p>
+          )}
+        </div>
       )}
 
       {/* The chosen hosted row cannot give this tool its model key: what is

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -297,21 +296,7 @@ func sandholdConnectRoutes(configPath string, caller sandholdCaller) []dashapi.E
 // sandholdRequestEnds is a request's two ends (what the caller resolver
 // walks from).
 func sandholdRequestEnds(r *http.Request) (client, server netip.AddrPort) {
-	client, _ = netip.ParseAddrPort(r.RemoteAddr)
-	if a, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
-		if tcp, ok := a.(*net.TCPAddr); ok {
-			server = tcp.AddrPort()
-		} else {
-			server, _ = netip.ParseAddrPort(a.String())
-		}
-	}
-	unmap := func(ap netip.AddrPort) netip.AddrPort {
-		if !ap.IsValid() {
-			return ap
-		}
-		return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port())
-	}
-	return unmap(client), unmap(server)
+	return hostedRequestEnds(r)
 }
 
 // sandholdAgentRefused refuses a connect an AI agent's process sent.

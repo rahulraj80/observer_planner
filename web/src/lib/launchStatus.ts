@@ -107,6 +107,18 @@ export function installResume<D>(
   return pending.draft;
 }
 
+// closeReapsSession says whether closing a dock pill also ends its process.
+// It does, except for a guided install that is still running and that the
+// dialog waits on: closing that pill only hides it (fresh-machine run
+// 2026-12-02: closing the installer's pill killed the vendor install half
+// done, leaving an empty ~/.opencode/bin). The install finishes in the
+// daemon and the dialog comes back when it ends; pressing Install again
+// while it runs opens the same install (one install terminal per tool).
+export function closeReapsSession(token: string, pendingToken: string | undefined, status: Status | undefined): boolean {
+  if (token !== pendingToken) return true;
+  return !(status === "open" || status === "connecting" || status === "reconnecting");
+}
+
 // foldAgentExits makes a dock tile follow its run's end at once (R-183):
 // the daemon's status stream reports a run "exited" (trusted, from the
 // process itself) as soon as the child ends, while the tile's own socket
