@@ -73,11 +73,11 @@ func sdkSandboxRoutes(configPath string, caller func(context.Context, netip.Addr
 		defer cancel()
 		s.sweepLeftovers(ctx)
 	}()
-	return s.routes()
+	return s.sdkRoutes()
 }
 
 // routes are the facility's routes over s.
-func (s *sdkSandbox) routes() []dashapi.ExtraRoute {
+func (s *sdkSandbox) sdkRoutes() []dashapi.ExtraRoute {
 	sec := dashapi.Section("terminals")
 	app := func(pattern string, h func(http.ResponseWriter, *http.Request, sdkAppRecord)) dashapi.ExtraRoute {
 		return dashapi.ExtraRoute{Pattern: pattern, Capability: dashapi.CapabilityLocal, Handler: s.appGate(h)}
@@ -248,7 +248,7 @@ func (s *sdkSandbox) createHandler(w http.ResponseWriter, r *http.Request, rec s
 		writeRefusal(w, ref)
 		return
 	}
-	box, ref := s.create(r.Context(), rec, in)
+	box, ref := s.createBox(r.Context(), rec, in)
 	if ref != nil {
 		writeRefusal(w, ref)
 		return

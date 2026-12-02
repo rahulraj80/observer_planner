@@ -519,7 +519,7 @@ func (s *sdkSandbox) orgLock() (vocab.IsoClass, *sdksandbox.Refusal) {
 }
 
 // create makes a box for app rec.
-func (s *sdkSandbox) create(ctx context.Context, rec sdkAppRecord, in sdksandbox.Created) (sdksandbox.Box, *sdksandbox.Refusal) {
+func (s *sdkSandbox) createBox(ctx context.Context, rec sdkAppRecord, in sdksandbox.Created) (sdksandbox.Box, *sdksandbox.Refusal) {
 	orgMin, ref := s.orgLock()
 	if ref != nil {
 		return sdksandbox.Box{}, ref
@@ -959,7 +959,7 @@ func (s *sdkSandbox) execID() string {
 
 // runCode is the one-shot run: a box, the files, the code, the delete.
 func (s *sdkSandbox) runCode(ctx context.Context, rec sdkAppRecord, in sdksandbox.Created, files []sdksandbox.File, ex sdksandbox.Exec) (sdksandbox.ExecResult, *sdksandbox.Refusal) {
-	box, ref := s.create(ctx, rec, in)
+	box, ref := s.createBox(ctx, rec, in)
 	if ref != nil {
 		return sdksandbox.ExecResult{}, ref
 	}

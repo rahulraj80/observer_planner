@@ -232,7 +232,7 @@ func newSDKEnv(t *testing.T, via string) *sdkEnv {
 	}
 	e.s.floors = func() (vocab.IsoClass, []string, bool) { return "", nil, false }
 	e.mux = http.NewServeMux()
-	for _, r := range e.s.routes() {
+	for _, r := range e.s.sdkRoutes() {
 		e.mux.HandleFunc(r.Pattern, r.Handler)
 	}
 	return e
@@ -698,7 +698,7 @@ func TestSDKSandboxRoutesOffAndAgentRefused(t *testing.T) {
 		return dashapi.InitiatorAgent, ""
 	}
 	e.mux = http.NewServeMux()
-	for _, r := range e.s.routes() {
+	for _, r := range e.s.sdkRoutes() {
 		e.mux.HandleFunc(r.Pattern, r.Handler)
 	}
 	_, out := e.call("POST", "/api/sdk/app-token", "", map[string]any{"name": "bot"})
