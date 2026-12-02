@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/marmutapp/superbased-observer/internal/config"
+	"github.com/marmutapp/superbased-observer/internal/zenpass"
 )
 
 // newOpencodeCmd implements `observer opencode` — sets OPENAI_BASE_URL
@@ -252,16 +253,21 @@ func runOpencodeLauncher(opts opencodeLauncherOptions) error {
 		// through the proxy's opencode-zen lane too, or a Zen session (the
 		// free default models) bypasses the proxy: no prompt-lane warning, no
 		// accurate tokens.
-		var zenRouted bool
 		openaiBase := ""
 		if !preset {
 			openaiBase = baseURL
 		}
-		env, zenRouted = prepareOpencodeZenRoute(env, proxyURL, openaiBase)
-		if !zenRouted {
-			fmt.Fprintln(opts.stderr,
-				"observer opencode: OPENCODE_CONFIG_CONTENT already set in env; OpenCode Zen models are not routed through the proxy.")
+		// Keyed or free (opencode_zen.go): a Zen key configured for this
+		// launch keeps the lane; without one Zen's free tier refuses any
+		// relayed request, so it is passed through unopened.
+		keyed, why := zenpass.Keyed(opencodeZenKeyFacts(env, opts.dir))
+		var zenRouted bool
+		if keyed {
+			env, zenRouted = prepareOpencodeZenRoute(env, proxyURL, openaiBase)
+		} else {
+			env, zenRouted = prepareOpencodeZenPass(env, proxyURL, openaiBase, opencodeLaunchModel(opts.opencodeArgs))
 		}
+		fmt.Fprintln(opts.stderr, opencodeZenNotice(keyed, zenRouted, why))
 
 		if opencodeContentShadowsRoute(env, proxyURL) {
 			// CLI-2: the caller's config content decides the openai

@@ -270,6 +270,10 @@ func buildProxy(ctx context.Context, configPath, recipeName string, portOverride
 		// The registry's built-in lanes under [proxy.agent_upstreams]
 		// (proxylane.go), so a launcher's lane resolves on a fresh install.
 		AgentUpstreams:   effectiveAgentUpstreams(cfg),
+		// The keyless OpenCode Zen pass-through (internal/zenpass): on
+		// while the Zen lane is configured (the default), so the keyed and
+		// the free route come and go together.
+		ZenPassThrough: effectiveAgentUpstreams(cfg)[config.OpenCodeZenLane] != "",
 		AutoDefaultLane:  cfg.Proxy.AutoDefaultLane,
 		ForceChatGPTHTTP: cfg.Proxy.ForceChatGPTHTTP,
 		PrewarmTargets:   cfg.Proxy.PrewarmTargets,
