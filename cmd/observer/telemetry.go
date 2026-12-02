@@ -232,18 +232,9 @@ func applyTelemetryConsent(tier string) error {
 	if err != nil {
 		return fmt.Errorf("resolve config path: %w", err)
 	}
-	cfg, err := config.Load(config.LoadOptions{GlobalPath: resolved})
+	cfg, err := setTelemetryKey(resolved, "telemetry.tier", tier)
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
-	}
-	if err := config.SetConfigKey(&cfg, "telemetry.tier", tier); err != nil {
 		return err
-	}
-	if err := config.Validate(cfg); err != nil {
-		return fmt.Errorf("refusing to save: %w", err)
-	}
-	if err := config.WriteToml(resolved, cfg); err != nil {
-		return fmt.Errorf("write config: %w", err)
 	}
 	// Purge on downgrade (fail-soft: the config change is the durable act).
 	if tier == contract.TierOff || tier == contract.TierError || tier == contract.TierUsage || tier == contract.TierBaseline {
@@ -256,6 +247,20 @@ func applyTelemetryConsent(tier string) error {
 		}
 	}
 	return nil
+}
+
+// setTelemetryKey sets one [telemetry] key in the config file at path and
+// writes only that key (config.EditFile): the person's file keeps its own
+// lines and comments and never grows into a full rendering of every default.
+// It returns the config as written.
+func setTelemetryKey(path, key, value string) (config.Config, error) {
+	cfg, err := config.EditFile(path, func(c *config.Config) error {
+		return config.SetConfigKey(c, key, value)
+	})
+	if err != nil {
+		return config.Config{}, fmt.Errorf("save config: %w", err)
+	}
+	return cfg, nil
 }
 
 func newTelemetryEnableCmd() *cobra.Command {
@@ -285,17 +290,8 @@ func setTelemetryEnabled(enabled bool) error {
 	if err != nil {
 		return fmt.Errorf("resolve config path: %w", err)
 	}
-	cfg, err := config.Load(config.LoadOptions{GlobalPath: resolved})
+	cfg, err := setTelemetryKey(resolved, "telemetry.enabled", fmt.Sprintf("%t", enabled))
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
-	}
-	if err := config.SetConfigKey(&cfg, "telemetry.enabled", fmt.Sprintf("%t", enabled)); err != nil {
-		return err
-	}
-	if err := config.Validate(cfg); err != nil {
-		return fmt.Errorf("refusing to save: %w", err)
-	}
-	if err := config.WriteToml(resolved, cfg); err != nil {
 		return err
 	}
 	// Either way collection restarts from now: disabling records the off
