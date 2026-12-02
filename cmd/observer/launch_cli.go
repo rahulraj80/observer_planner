@@ -20,8 +20,6 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/agentlaunch"
 	"github.com/marmutapp/superbased-observer/internal/attachsock"
 	"github.com/marmutapp/superbased-observer/internal/config"
-	"github.com/marmutapp/superbased-observer/internal/sandboxbackend"
-	"github.com/marmutapp/superbased-observer/internal/sandboxvocab"
 	"github.com/marmutapp/superbased-observer/internal/termrun"
 )
 
@@ -164,19 +162,9 @@ func classifyControlErr(err error) (code, msg string) {
 	return attachsock.CodeControlFailed, err.Error()
 }
 
-// sessionWaitUnlinked reports whether a run on backend never gets a session
-// id while it runs, so a session wait on it could only end at the run's
-// end or the timeout. A hosted row's box (SandHold and the other vendors,
-// Location remote) sends no session announcement back the way the local
-// rows' launchers do, its transcripts reach this machine only on the
-// checkpoint pull and at teardown (re-keyed under the run), and the
-// discovery sweep matches a session by this machine's project folder,
-// which a box session does not carry. Nothing links such a run while it is
-// live.
-func sessionWaitUnlinked(backend string) bool {
-	c, ok := sandboxbackend.Get(strings.TrimSpace(backend))
-	return ok && c.Iso.Location == sandboxvocab.LocationRemote
-}
+// sessionWaitUnlinked lives in launch_cli_sandbox.go (the sandbox module's
+// build) and launch_cli_sandbox_omit.go (a build without it), so a
+// -tags sbo_omit_terminals_sandbox binary does not link internal/sandboxbackend.
 
 // sessionWaitUnlinkedWords explains why a session wait is not offered for a
 // hosted box run (%s is the backend id).
