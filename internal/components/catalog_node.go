@@ -1415,7 +1415,6 @@ func terminalRows() []Component {
 					"~/.observer/sandbox-hosted/ (the spend ledger and one teardown record per box, as for the other hosted rows)",
 				},
 			},
-			Routes:     []string{"/api/sdk/sandbox", "/api/sdk/apps", "/api/sdk/app-token"},
 			ConfigKeys: []string{"terminal", "components"},
 			Ledger:     []string{"SDKSBX-1", "SDKSBX-2", "SDKSBX-3", "SDKSBX-4", "SDKSBX-5", "SDKSBX-6"},
 			Stability:  StabilityPreview,
