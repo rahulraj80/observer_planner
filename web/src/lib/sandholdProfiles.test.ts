@@ -57,3 +57,30 @@ test("refusals, reload and names", () => {
   assert.equal(pickerChoice({ profiles: [tools], default: "tools" }), "tools");
   assert.equal(pickerChoice({ profiles: [], default: "tools" }), "");
 });
+
+test("derivedOf: the profile's hosts plus its bound secrets', plain and missing named", async () => {
+  const { derivedOf, networkWords, secretWords, toggleSecret } = await import("./sandholdProfiles.ts");
+  const secrets = [
+    { name: "GH_TOKEN", hosts: ["github.com", "api.github.com"], bound: true },
+    { name: "NOTE", hosts: [], bound: false },
+  ];
+  const f = { ...formOf(tools), network: "limited" as const, hosts: "pypi.org", secrets: "GH_TOKEN NOTE GONE" };
+  const d = derivedOf(f, secrets);
+  assert.equal(d.mode, "limited");
+  assert.deepEqual(d.allow, ["pypi.org", "github.com", "api.github.com"]);
+  assert.deepEqual(d.fromSecrets, { GH_TOKEN: ["github.com", "api.github.com"] });
+  assert.deepEqual(d.plain, ["NOTE"]);
+  assert.deepEqual(d.missing, ["GONE"]);
+  assert.match(networkWords(d), /pypi\.org, github\.com, api\.github\.com \(its secrets add GH_TOKEN → github\.com, api\.github\.com\)/);
+  // No hosts of its own: the secret's hosts alone make it limited.
+  const only = derivedOf({ ...f, network: "none" as const, hosts: "", secrets: "GH_TOKEN" }, secrets);
+  assert.equal(only.mode, "limited");
+  assert.deepEqual(only.allow, ["github.com", "api.github.com"]);
+  assert.equal(derivedOf({ ...f, network: "none" as const, hosts: "", secrets: "NOTE" }, secrets).mode, "none");
+  assert.match(secretWords(secrets[0]), /bound to github\.com/);
+  assert.match(secretWords(secrets[1]), /plain value/);
+  assert.match(secretWords({ missing: true }), /missing/);
+  assert.equal(toggleSecret("A B", "C", true), "A B C");
+  assert.equal(toggleSecret("A B C", "B", false), "A C");
+  assert.equal(toggleSecret("A", "A", true), "A");
+});

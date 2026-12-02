@@ -25,8 +25,29 @@ export type ProfileSetup = {
   env?: Record<string, string>;
 };
 
+/** An org secret as the node shows it: never a value (SandHold 2026-12-02). */
+export type Secret = { name: string; hosts: string[]; bound: boolean; updatedAt?: string; updatedBy?: string };
+
+/** A secret a profile links, with its hosts and bound state. */
+export type SecretLink = { name: string; hosts: string[]; bound: boolean; missing?: boolean };
+
+/** The network a sandbox from a profile gets: its own hosts plus its bound secrets'. */
+export type ProfileNetwork = { mode: string; allow: string[]; fromProfile: string[]; fromSecrets: Record<string, string[]>; open?: boolean };
+
+export const SECRETS_PATH = "/api/terminal/sandbox/sandhold/secrets";
+
+export type SecretsReply = { node?: string; secrets: Secret[] };
+
+export const PLAIN_SECRET_WARNING =
+  "A sandbox started with a plain secret sees its real value: any code in it can read, print or send it. Bind it to the hosts it is for (in the SandHold portal's Secrets page, or observer sandbox secrets set NAME --host ...) and the sandbox sees only a placeholder.";
+
 export type Profile = {
   name: string;
+  /** From a node with secret hosts (2026-12-02); absent from older nodes. */
+  secretLinks?: SecretLink[];
+  network?: ProfileNetwork;
+  warnings?: string[];
+  startNote?: string;
   about?: string;
   owner?: string;
   shared?: boolean;
@@ -216,4 +237,58 @@ export function copyName(name: string, taken: string[]): string {
 export function pickerChoice(r: ProfilesReply | null): string {
   const d = r?.default ?? "";
   return d && r?.profiles.some((p) => p.name === d) ? d : "";
+}
+
+/** secretWords says a secret's (or a link's) hosts, or that it is plain or missing. */
+export function secretWords(x: { hosts?: string[]; bound?: boolean; missing?: boolean }): string {
+  if (x.missing) return "missing: set it again or unlink it";
+  if (x.bound || (x.hosts?.length ?? 0) > 0) return `bound to ${(x.hosts ?? []).join(", ")}`;
+  return "plain value: the sandbox sees it";
+}
+
+/** The network the editor's profile would get, worked out as the node does. */
+export type Derived = { mode: "none" | "limited" | "open"; allow: string[]; fromSecrets: Record<string, string[]>; plain: string[]; missing: string[] };
+
+/**
+ * derivedOf is the network a sandbox from the editor's profile gets: its own
+ * hosts plus the hosts of the bound secrets it links (secrets as the node
+ * listed them), with the plain and missing ones named. The node works it
+ * out again, and checks it against the org's ceiling, when the profile is
+ * saved.
+ */
+export function derivedOf(f: ProfileForm, secrets: Secret[]): Derived {
+  const own = f.network === "limited" ? words(f.hosts).map((h) => h.toLowerCase()) : [];
+  const allow = [...own];
+  const fromSecrets: Record<string, string[]> = {};
+  const plain: string[] = [];
+  const missing: string[] = [];
+  for (const n of words(f.secrets)) {
+    const x = secrets.find((s) => s.name === n);
+    if (!x) {
+      missing.push(n);
+      continue;
+    }
+    if (!x.bound && !(x.hosts?.length ?? 0)) {
+      plain.push(n);
+      continue;
+    }
+    fromSecrets[n] = x.hosts;
+    for (const h of x.hosts) if (!allow.includes(h)) allow.push(h);
+  }
+  const mode = f.network === "open" ? "open" : allow.length ? "limited" : "none";
+  return { mode, allow, fromSecrets, plain, missing };
+}
+
+/** networkWords says a derived network in one line. */
+export function networkWords(n: { mode: string; allow: string[]; fromSecrets: Record<string, string[]> }): string {
+  const reach = n.mode === "open" ? "open, where the org allows it" : n.allow.length ? n.allow.join(", ") : "nothing";
+  const added = Object.entries(n.fromSecrets).map(([k, hs]) => `${k} → ${hs.join(", ")}`);
+  return added.length ? `${reach} (its secrets add ${added.join("; ")})` : reach;
+}
+
+/** toggleSecret adds or removes one secret name in the editor's list. */
+export function toggleSecret(list: string, name: string, on: boolean): string {
+  const cur = words(list).filter((n) => n !== name);
+  if (on) cur.push(name);
+  return cur.join(" ");
 }

@@ -14,21 +14,30 @@ import { Button, confirmDialog } from "@/components/primitives";
 import { fetchJSON } from "@/lib/api";
 import {
   copyName,
+  derivedOf,
   formOf,
+  networkWords,
   needsReload,
+  PLAIN_SECRET_WARNING,
   PROFILES_BASE,
   refusalOf,
   saveBody,
+  SECRETS_PATH,
+  secretWords,
   setupOf,
   setupWords,
   tierTitle,
+  toggleSecret,
   type Profile,
   type ProfileForm,
   type ProfilesReply,
   type Refusal,
+  type Secret,
+  type SecretsReply,
 } from "@/lib/sandholdProfiles";
 
 const TIERS = ["", "shared", "shielded", "sealed", "vault"];
+const words = (s: string) => s.split(/[\s,]+/).filter(Boolean);
 const inputClass = "w-full rounded-2 border bg-bg-0 px-2 py-1 font-mono text-[12px] text-fg-1";
 const labelClass = "mb-0.5 block text-[11px] font-medium text-fg-2";
 
@@ -48,6 +57,16 @@ function RefusalNote({ r, onReload }: { r: Refusal; onReload?: () => void }) {
 
 type Editing = { mode: "new" | "edit" | "copy"; form: ProfileForm; base?: Profile };
 
+// SecretBadge says one secret's hosts, or that it is plain or missing.
+function SecretBadge({ x }: { x: { hosts?: string[]; bound?: boolean; missing?: boolean } }) {
+  const tone = x.missing ? "border-danger/40 text-danger" : x.bound || (x.hosts?.length ?? 0) > 0 ? "border-ok/40 text-fg-2" : "border-warn/50 text-warn";
+  return (
+    <span className={`rounded-1 border px-1 text-[10px] ${tone}`} data-testid="sandhold-secret-badge">
+      {secretWords(x)}
+    </span>
+  );
+}
+
 export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
   const [reply, setReply] = useState<ProfilesReply | null>(null);
   const [loadErr, setLoadErr] = useState<Refusal | null>(null);
@@ -55,6 +74,9 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
   const [editing, setEditing] = useState<Editing | null>(null);
   const [err, setErr] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
+  // The org's secrets with their hosts (never a value), for the editor's
+  // picker and the derived network; null when the node could not say.
+  const [secrets, setSecrets] = useState<Secret[] | null>(null);
 
   const load = useCallback(async () => {
     setLoadErr(null);
@@ -62,6 +84,11 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
       setReply(await fetchJSON<ProfilesReply>(PROFILES_BASE, undefined, { headers: { "X-Observer-Confirm": confirmToken } }));
     } catch (e) {
       setLoadErr(refusalOf(e));
+    }
+    try {
+      setSecrets((await fetchJSON<SecretsReply>(SECRETS_PATH, undefined, { headers: { "X-Observer-Confirm": confirmToken } })).secrets ?? []);
+    } catch {
+      setSecrets(null);
     }
   }, [confirmToken]);
   useEffect(() => {
@@ -169,6 +196,18 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
                     </p>
                   ))}
                   {p.setup.init && <p className="font-mono">Setup command: {p.setup.init}</p>}
+                  {(p.secretLinks ?? []).map((l) => (
+                    <p key={l.name} className="flex flex-wrap items-center gap-1" data-testid="sandhold-profile-secret">
+                      <span className="font-mono">{l.name}</span> <SecretBadge x={l} />
+                    </p>
+                  ))}
+                  {p.network && (p.secretLinks?.length ?? 0) > 0 && <p data-testid="sandhold-profile-network">Network a sandbox gets: {networkWords(p.network)}</p>}
+                  {(p.warnings ?? []).map((w) => (
+                    <p key={w} className="rounded-2 border border-warn/40 bg-bg-2 p-1 text-fg-1" role="note">
+                      {w}
+                    </p>
+                  ))}
+                  {p.startNote && <p className="text-fg-3">{p.startNote}</p>}
                   <div className="flex flex-wrap gap-2 pt-1">
                     {p.mine && (
                       <Button size="sm" disabled={busy} onClick={() => setEditing({ mode: "edit", form: formOf(p), base: p })}>
@@ -265,12 +304,49 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
               <input id="sp-pkgs" className={inputClass} value={editing.form.packages} placeholder="jq ripgrep" onChange={(e) => set({ packages: e.target.value })} />
               <p className="mt-0.5 text-[10.5px] text-fg-3">Debian packages, installed before the sandbox is handed over; the network must allow deb.debian.org.</p>
             </div>
-            <div>
+            <div className="sm:col-span-2" data-testid="sandhold-profile-secrets">
               <label className={labelClass} htmlFor="sp-secrets">
-                Secrets (names)
+                Secrets
               </label>
+              {secrets && secrets.length > 0 && (
+                <div className="mb-1 flex flex-wrap gap-2">
+                  {secrets.map((x) => {
+                    const on = editing.form.secrets.split(/[\s,]+/).includes(x.name);
+                    return (
+                      <label key={x.name} className="flex items-center gap-1 text-[11px] text-fg-2">
+                        <input type="checkbox" checked={on} onChange={(e) => set({ secrets: toggleSecret(editing.form.secrets, x.name, e.target.checked) })} />
+                        <span className="font-mono">{x.name}</span> <SecretBadge x={x} />
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
               <input id="sp-secrets" className={inputClass} value={editing.form.secrets} placeholder="GH_TOKEN" onChange={(e) => set({ secrets: e.target.value })} />
-              <p className="mt-0.5 text-[10.5px] text-fg-3">Org secrets set as variables in each sandbox. Observer sees only their names.</p>
+              <p className="mt-0.5 text-[10.5px] text-fg-3">
+                Linked by name; Observer never sees a value. A secret bound to hosts is a placeholder in the sandbox and its hosts join the network. Add or bind
+                secrets in the SandHold portal or with observer sandbox secrets set.
+              </p>
+              {(() => {
+                const d = derivedOf(editing.form, secrets ?? []);
+                return (
+                  <div className="mt-1 space-y-1 text-[11px] text-fg-2" data-testid="sandhold-profile-derived" aria-live="polite">
+                    <p>
+                      Network a sandbox gets: <span className="font-mono">{networkWords(d)}</span>
+                    </p>
+                    {d.plain.length > 0 && (
+                      <p className="rounded-2 border border-warn/40 bg-bg-2 p-1 text-fg-1" role="note">
+                        {d.plain.join(", ")}: {PLAIN_SECRET_WARNING}
+                      </p>
+                    )}
+                    {secrets && d.missing.length > 0 && (
+                      <p className="rounded-2 border border-danger/40 bg-bg-2 p-1 text-fg-1" role="note">
+                        {d.missing.join(", ")}: no such secret on the node; the save is refused until it exists.
+                      </p>
+                    )}
+                    {words(editing.form.secrets).length > 0 && <p className="text-fg-3">Sandboxes from a profile with secrets start cold: its packages and setup command run for each.</p>}
+                  </div>
+                );
+              })()}
             </div>
             <div>
               <label className={labelClass} htmlFor="sp-cpu">
