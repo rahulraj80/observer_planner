@@ -171,6 +171,12 @@ make build && ./bin/observer start
    node)", and **SandHold profile** picks a profile from Terminals > Sandboxes > Profiles. The box is
    deleted when the terminal ends.
 
+**An agent with no model key.** OpenCode's free Zen models (`opencode/big-pickle` and others; New
+Terminal lists them as free) need no key, in a box too. Zen's free tier refuses any request a proxy
+relays, so without a Zen key Observer passes them through unopened and records each call as free
+Zen at zero cost; it cannot check prompts on that route. With a Zen key, Zen requests go through
+Observer's proxy like any paid model.
+
 SandHold support is beta: `observer sandbox status` and the SandHold row's note on Terminals >
 Sandboxes say what it offers and what it does not yet.
 
