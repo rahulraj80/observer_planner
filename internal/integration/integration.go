@@ -939,8 +939,8 @@ var registry = map[string]Capability{
 		// store; per-provider env keys (OPENAI_API_KEY / ANTHROPIC_API_KEY / …)
 		// are candidates but unverified as the effective runtime source here.
 		// Binary resolution + grounded installs. Unix launcher resolves
-		// "opencode"; npm opencode-ai@latest (any OS) + the official curl
-		// installer on linux/darwin. Its own bin dir (.opencode/bin) is a
+		// "opencode"; npm @opencode/cli@latest (OpenCode 2, any OS) + the
+		// official v2 curl installer on linux/darwin. Its own bin dir (.opencode/bin) is a
 		// per-tool extra on both OSes.
 		Binary: &BinaryResolveSpec{
 			// npm JS bin: Windows install lays down a `.cmd` shim (+
@@ -956,9 +956,14 @@ var registry = map[string]Capability{
 				{OS: ProbeWindows, Rel: ".opencode/bin"},
 			},
 			Installs: []InstallHint{
-				{OS: "", Channel: "npm", Argv: []string{"npm", "install", "-g", "opencode-ai@latest"}, Display: "npm install -g opencode-ai@latest"},
-				{OS: "linux", Channel: "script", Argv: []string{"bash", "-lc", "curl -fsSL https://opencode.ai/install | bash"}, Display: "curl -fsSL https://opencode.ai/install | bash", Requires: []string{"curl", "tar"}},
-				{OS: "darwin", Channel: "script", Argv: []string{"bash", "-lc", "curl -fsSL https://opencode.ai/install | bash"}, Display: "curl -fsSL https://opencode.ai/install | bash", Requires: []string{"curl", "unzip"}},
+				// OpenCode 2 (2026-12-02): the npm package @opencode/cli and the
+				// v2 installer. opencode-ai@latest and opencode.ai/install stay
+				// at OpenCode 1 (1.19.6), whose free Zen models stopped
+				// answering (Rahul, 2026-12-02); a hosted box installs from
+				// these rows, so they name OpenCode 2.
+				{OS: "", Channel: "npm", Argv: []string{"npm", "install", "-g", "@opencode/cli@latest"}, Display: "npm install -g @opencode/cli@latest"},
+				{OS: "linux", Channel: "script", Argv: []string{"bash", "-lc", "curl -fsSL https://opencode.ai/v2/install | bash"}, Display: "curl -fsSL https://opencode.ai/v2/install | bash", Requires: []string{"curl", "tar"}},
+				{OS: "darwin", Channel: "script", Argv: []string{"bash", "-lc", "curl -fsSL https://opencode.ai/v2/install | bash"}, Display: "curl -fsSL https://opencode.ai/v2/install | bash", Requires: []string{"curl", "tar"}},
 				// grounded 2026-09-02: opencode.ai/docs lists scoop (Scoop
 				// main bucket) alongside npm for Windows. The choco listing
 				// (author SST = the vendor org) publishes a stale 0.11.1

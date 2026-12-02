@@ -288,7 +288,11 @@ func runOpencodeLauncher(opts opencodeLauncherOptions) error {
 		return err
 	}
 
-	child := exec.Command(bin, opts.opencodeArgs...) //nolint:gosec // user-launched tool, args are theirs
+	// OpenCode 2: --standalone, and the picked model through the config
+	// content (opencode_v2.go).
+	launcherContent := outcome != envProxyGateNeutralize && !opencodeCallerContent(childBase)
+	args, env := opencodeAdaptV2(bin, opts.opencodeArgs, env, launcherContent, opts.stderr)
+	child := exec.Command(bin, args...) //nolint:gosec // user-launched tool, args are theirs
 	if !preset {
 		env = withOTelRouteMarker(env, "opencode") // T-536: this run's export is proxied
 	}
@@ -299,7 +303,7 @@ func runOpencodeLauncher(opts opencodeLauncherOptions) error {
 	child.Stderr = os.Stderr
 	discovery := prepareGenericDiscovery(context.Background(), "opencode", opts.dir)
 	if rErr := child.Start(); rErr != nil {
-		noteBoxToolLaunch(opts.stderr, "opencode", bin, opts.opencodeArgs, rErr)
+		noteBoxToolLaunch(opts.stderr, "opencode", bin, args, rErr)
 		return fmt.Errorf("exec opencode: %w", rErr)
 	}
 	// Direct process attribution (migration 086): record the child pid now
@@ -317,7 +321,7 @@ func runOpencodeLauncher(opts opencodeLauncherOptions) error {
 		defer discoverCancel()
 	}
 	if rErr := child.Wait(); rErr != nil {
-		noteBoxToolLaunch(opts.stderr, "opencode", bin, opts.opencodeArgs, rErr)
+		noteBoxToolLaunch(opts.stderr, "opencode", bin, args, rErr)
 		var ee *exec.ExitError
 		if errors.As(rErr, &ee) {
 			return exitErr(ee.ExitCode())
@@ -325,6 +329,13 @@ func runOpencodeLauncher(opts opencodeLauncherOptions) error {
 		return fmt.Errorf("exec opencode: %w", rErr)
 	}
 	return nil
+}
+
+// opencodeCallerContent reports an OPENCODE_CONFIG_CONTENT the caller
+// exported (the launcher never replaces it).
+func opencodeCallerContent(env []string) bool {
+	raw, ok := lookupEnvValue(env, "OPENCODE_CONFIG_CONTENT")
+	return ok && strings.TrimSpace(raw) != ""
 }
 
 // opencodeContentPins returns ["OPENCODE_CONFIG_CONTENT"] when the caller
