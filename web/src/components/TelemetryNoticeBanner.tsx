@@ -42,11 +42,11 @@ export function TelemetryNoticeBanner() {
       <Icon icon={Activity} size="sm" className="mt-0.5 shrink-0 text-fg-3" />
       <div className="min-w-0 flex-1 text-[12px] text-fg-2">
         <p>
-          Usage telemetry is on ({n.tier}). It sends content-free counters only (activity, token totals,
-          tool counts, error classes, and per prompt the model family, token sizes, cache share, time and a
-          prompt/nudge/tool label classified on this machine) to{" "}
-          <span className="font-mono">{n.endpoint}</span>. No prompt or output text, paths, project names or
-          commands.
+          Usage telemetry is on ({n.tier}). About every 15 minutes it sends content-free counters only
+          (activity, token totals, tool counts, error classes, and per prompt the model family, token sizes,
+          cache share, time and a prompt/nudge/tool label classified on this machine) to{" "}
+          <span className="font-mono">{n.endpoint}</span>. Never prompt or output text, code, file contents,
+          file paths, project names or commands.
         </p>
         <p className="mt-1 text-fg-3">
           See it with <span className="font-mono">observer telemetry data</span>, delete it with{" "}

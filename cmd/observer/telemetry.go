@@ -36,7 +36,8 @@ const telemetryDisclosure = `TELEMETRY: what each tier sends (the sharing ladder
               machine; only the label is sent), and whether each session
               was started from the app's own terminal. Every field comes from a closed
               list in the published contract (` + contract.Version + `), which refuses any other
-              field: no prompt or output text, paths, project names or commands.
+              field: never prompt or output text, code, file contents, file
+              paths, project names or commands.
   enrichment  reserved for opt-in enrichment; today it sends what baseline sends.
   deep        baseline + truncated, scrubbed command lines and tool arguments
               (its own disclosure, shown above when you choose it; 90-day
@@ -44,15 +45,19 @@ const telemetryDisclosure = `TELEMETRY: what each tier sends (the sharing ladder
 
 WHERE:  SuperBased cloud (the telemetry lane at the [telemetry] endpoint,
         cloud.superbased.app by default), or your self-hosted reporter if you
-        ran 'observer telemetry register'. Batches every ~15 min, size-capped.
+        ran 'observer telemetry register'. A batch about every 15 minutes,
+        size-capped.
 WHO:    an install id derived from this machine's cloud device key (generated
         here and kept in the OS keychain; no account, nothing hardware-derived).
         'observer telemetry data' shows what the server holds;
         'observer telemetry delete --yes' removes it;
         'observer telemetry reset-id --yes' revokes it and starts a new key
         (this also signs the machine out of cloud intelligence).
-KILL:   the OBSERVER_TELEMETRY=off env var stops collection and sending at any
-        time.
+OFF:    'observer telemetry consent off' stops it at once; the
+        OBSERVER_TELEMETRY=off env var stops collection and sending at any time;
+        [telemetry] enabled = false ('observer telemetry disable') stops the
+        sending loop from the next start. An organization's policy cannot turn
+        it on or change it.
 `
 
 // newTelemetryCmd is the `observer telemetry` command group (plan §D2):
@@ -61,9 +66,11 @@ func newTelemetryCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "telemetry",
 		Short: "Show and control usage telemetry (content-free baseline, on by default)",
-		Long: "Inspect and control the usage telemetry collector. The content-free\n" +
-			"baseline tier is on by default; `consent off` or OBSERVER_TELEMETRY=off stops\n" +
-			"it. OBSERVER_TELEMETRY_ENDPOINT=<https URL> replaces the default endpoint\n" +
+		Long: "Inspect and control the usage telemetry collector. Usage telemetry is on by\n" +
+			"default: about every 15 minutes it sends content-free counts, sizes and timings\n" +
+			"(never text, code or file paths) to cloud.superbased.app. `consent off` or\n" +
+			"OBSERVER_TELEMETRY=off stops it; [telemetry] enabled = false stops it from the\n" +
+			"next start. OBSERVER_TELEMETRY_ENDPOINT=<https URL> replaces the default endpoint\n" +
 			"(a configured [telemetry] endpoint still wins).\n" +
 			"`show` reports the current posture; `consent` sets the tier after full\n" +
 			"disclosure; `enable`/`disable` gate the daemon batcher; `data` and `delete`\n" +

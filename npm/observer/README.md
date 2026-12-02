@@ -148,12 +148,14 @@ Click any session to open its detail view. Four of its tabs:
 
 ## Privacy
 
-No account needed. Today the default install sends us content-free usage telemetry (counts, sizes
-and timings, no text; `observer telemetry consent off` turns it off), no analytics or crash
-reports, and your sessions leave your computer only when you connect. superbased stores paths,
-commands and short excerpts, scrubs secrets before writing, and binds the proxy and dashboard to
-`127.0.0.1` by default. The proxy forwards your own requests, unchanged, to the provider you
-already use. See [PRIVACY.md](https://github.com/superbasedapp/observer/blob/main/PRIVACY.md).
+No account needed. Your session content is never uploaded without your explicit consent, and no
+analytics or crash reports are sent: your sessions leave your computer only when you connect. By
+default superbased sends content-free usage telemetry (counts, sizes and timings; never text, code
+or file paths) to cloud.superbased.app about every 15 minutes, which `observer telemetry consent off`
+turns off. superbased stores paths, commands and short excerpts, scrubs secrets before writing, and
+binds the proxy and dashboard to `127.0.0.1` by default. The proxy forwards your own requests,
+unchanged, to the provider you already use. See
+[PRIVACY.md](https://github.com/superbasedapp/observer/blob/main/PRIVACY.md).
 
 ### What Observer contacts by default
 
@@ -165,7 +167,7 @@ already use. See [PRIVACY.md](https://github.com/superbasedapp/observer/blob/mai
 | Model price list | superbased.app | when Observer starts, then daily | nothing about you: a plain download of a signed public file | `[pricing.feed] enabled = false` |
 | Package lists for the install check | superbased.app | every 6 hours | nothing about your projects: the same signed public files for everyone | `[security.deps] index_download = false` |
 | Connection warm-up | chatgpt.com, api.openai.com | once when the proxy starts | a bare HEAD request, no body and none of your data | `[proxy] prewarm_targets = []` |
-| Usage telemetry | cloud.superbased.app (or the `[telemetry] endpoint` you set) | in batches while Observer runs | content-free event names, counts, sizes and timings (the `baseline` level); no prompt or output text, path, project name or command | `observer telemetry consent off` |
+| Usage telemetry | cloud.superbased.app | a batch about every 15 minutes while Observer runs | content-free event names, counts, sizes and timings under a published contract; never prompt or output text, code, file contents, file paths, project names or commands | `observer telemetry consent off`, `OBSERVER_TELEMETRY=off`, or `[telemetry] enabled = false` and a restart |
 
 Everything else needs you to turn it on: your AI tool's own requests pass through the proxy only
 when you route that tool through it, and your sessions go to cloud.superbased.app only after you

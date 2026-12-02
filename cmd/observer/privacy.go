@@ -515,7 +515,7 @@ func buildPrivacyEgress(cfg config.Config) []privacyEgress {
 			Name:   "usage telemetry",
 			Gate:   "[telemetry].enabled = true AND a tier above off (default: on at the content-free baseline tier; turn off with `observer telemetry consent off`) AND OBSERVER_TELEMETRY unset or \"on\"",
 			Active: cfg.Telemetry.Enabled && cfg.Telemetry.EffectiveTier() != "off",
-			Detail: fmt.Sprintf("Batches content-free usage events (the published telemetry contract: event names, counts, sizes, timings; no prompt or output text) to %s at your consented tier. On by default at the content-free baseline tier; a one-time notice says so before the first batch. Each prompt cycle carries a label (your prompt, a system nudge or a tool call) that a local classifier assigns on this machine; the prompt text is never sent for it. The install is identified by an id derived from this machine's cloud device key (no account); `observer telemetry data` shows what the server holds and `observer telemetry delete --yes` removes it. A node registered with a self-hosted reporter sends there instead.", cfg.Telemetry.ResolveEndpoint().Describe()),
+			Detail: fmt.Sprintf("Sends a batch of content-free usage events about every 15 minutes (the published telemetry contract: event names, counts, sizes, timings; never prompt or output text, code, file contents, file paths, project names or commands) to %s at your consented tier. On by default at the content-free baseline tier; a one-time notice says so before the first batch. Off with `observer telemetry consent off`, OBSERVER_TELEMETRY=off, or [telemetry] enabled = false and a restart; an organization's policy cannot turn it on or change it. Each prompt cycle carries a label (your prompt, a system nudge or a tool call) that a local classifier assigns on this machine; the prompt text is never sent for it. The install is identified by an id derived from this machine's cloud device key (no account); `observer telemetry data` shows what the server holds and `observer telemetry delete --yes` removes it. A node registered with a self-hosted reporter sends there instead.", cfg.Telemetry.ResolveEndpoint().Describe()),
 		},
 		{
 			// F2: internal/guard/notify/egress.go is the single egress
@@ -603,8 +603,9 @@ see "Package list downloads" under "Every network lane") and the TLS
 pre-warm HEAD requests the proxy fires at startup against
 [proxy].prewarm_targets (see the "TLS pre-warm" row). The fourth is usage
 telemetry at the content-free baseline tier: event names, counts, sizes and
-timings, never prompt or output text (see the "usage telemetry" row;
-'observer telemetry consent off' turns it off). Every other outbound row
+timings about every 15 minutes, never prompt or output text, code or file
+paths (see the "usage telemetry" row; 'observer telemetry consent off' turns
+it off). Every other outbound row
 below is either forwarding a request your own AI tool already made, or
 something you explicitly configured, consented to, or clicked.
 

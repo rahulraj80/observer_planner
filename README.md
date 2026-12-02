@@ -256,14 +256,25 @@ everything else on this page describes the upstream product. The fork adds:
 
 ## Privacy
 
-SuperBased needs no account. Today the default install sends us content-free usage telemetry
-(counts, sizes and timings, no text; `observer telemetry consent off` turns it off), no analytics or
-crash reports, and it never uploads your session content without your explicit consent. It stores
-paths, commands and short excerpts, scrubs secrets before anything is written, and binds the proxy
-and dashboard to `127.0.0.1` by default. The proxy forwards your own requests, unchanged, to the
-provider you already use. By default it also makes a few small requests of its own that carry none
-of your data, such as a daily download of the public model price table from superbased.app (turn it
-off with `[pricing.feed] enabled = false`). Remove everything with `observer uninstall --all --purge`.
+SuperBased needs no account, sends no analytics or crash reports, and never uploads your session
+content without your explicit consent. It stores paths, commands and short excerpts, scrubs secrets
+before anything is written, and binds the proxy and dashboard to `127.0.0.1` by default. The proxy
+forwards your own requests, unchanged, to the provider you already use. By default it also makes a
+few small requests of its own that carry none of your data, such as a daily download of the public
+model price table from superbased.app (turn it off with `[pricing.feed] enabled = false`). Remove
+everything with `observer uninstall --all --purge`.
+
+**Usage telemetry is on by default.** Observer sends content-free usage counts: event names,
+counts, sizes and timings, such as sessions and how long they ran, tool-use counts, token totals by
+model, error classes, and the app version and OS. At this default level it never sends prompt or output text, code, file
+contents, file paths, project names or commands. It sends a batch about every 15 minutes while it
+runs, to cloud.superbased.app (or to a telemetry server your organization runs, once you register
+with it), under an install id made on your machine, with no account. To turn it off, run
+`observer telemetry consent off`, start Observer with `OBSERVER_TELEMETRY=off`, or set
+`enabled = false` under `[telemetry]` in `~/.observer/config.toml` and restart. An organization's
+policy cannot turn it on or change it. `observer telemetry data` shows what the server holds, and
+`observer telemetry delete --yes` deletes it.
+
 Details: [PRIVACY.md](PRIVACY.md).
 
 ## Documentation

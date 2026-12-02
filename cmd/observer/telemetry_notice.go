@@ -24,12 +24,14 @@ const telemetryNotice = `Usage telemetry is on (baseline tier).
   durations, tool-use counts, token totals, error classes, and per prompt the
   model and provider family, token sizes, cache share, end-to-end time and a
   label (your prompt, system nudge or tool call) classified on this machine.
-  No prompt or output text, file paths, project names or commands.
+  Never prompt or output text, code, file contents, file paths, project names
+  or commands.
   Where: %s, identified by an install id derived from this machine's device
-  key (no account). First batch in about %s.
+  key (no account). First batch in about %s, then about every 15 minutes.
   See it:   observer telemetry data
   Delete:   observer telemetry delete --yes
   Turn off: observer telemetry consent off   (or OBSERVER_TELEMETRY=off)
+  An organization's policy cannot turn it on or change it.
   Details:  observer privacy
 `
 
@@ -42,9 +44,11 @@ const telemetryNoticeReporter = `Usage telemetry is on (baseline tier).
   durations, tool-use counts, token totals, error classes, and per prompt the
   model and provider family, token sizes, cache share, end-to-end time and a
   label (your prompt, system nudge or tool call) classified on this machine.
-  No prompt or output text, file paths, project names or commands.
+  Never prompt or output text, code, file contents, file paths, project names
+  or commands.
   Where: %s, the telemetry server this machine was registered with
-  ('observer telemetry register'). First batch in about %s.
+  ('observer telemetry register'). First batch in about %s, then about every
+  15 minutes.
   See or delete it: through that server (its operator, or its /v1/me routes).
   Turn off: observer telemetry consent off   (or OBSERVER_TELEMETRY=off)
   Details:  observer privacy

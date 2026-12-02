@@ -6,10 +6,13 @@
 // truth, so the collector adds no write path on the capture side and a
 // crash loses nothing that capture did not already lose.
 //
-// Consent (ruling A2): tier `off` is the default in every path — the
-// collector emits nothing, stages nothing, and sends nothing until the
-// operator escalates the tier AND enables the loop. The OBSERVER_TELEMETRY
-// env kill switch hard-stops everything (config.TelemetryKillSwitchActive).
+// Consent (telemetry plan Step 5.7, 2026-10-18): the content-free
+// `baseline` tier is on by default (config.Default: tier baseline, loop
+// enabled); the zero-value TelemetryConfig is still off. At tier `off`, or
+// with the loop disabled, the collector emits, stages and sends nothing.
+// Rungs above baseline need an explicit `observer telemetry consent`. The
+// OBSERVER_TELEMETRY env kill switch hard-stops everything
+// (config.TelemetryKillSwitchActive).
 // The server's consent floor (GET /v1/consent/config) can only DOWNGRADE
 // what a node sends, never upgrade — enforced here, not by trust.
 //

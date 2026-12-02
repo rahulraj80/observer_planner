@@ -2,8 +2,10 @@
 
 SuperBased Observer is **a local Go binary that stores everything on
 your machine** until you connect it to a dashboard. It needs no
-account. Today the default install sends us content-free usage
-telemetry (below), no analytics or crash reports, and none of your
+account. By default it sends us content-free usage
+telemetry (counts, sizes and timings; never text, code or file paths)
+about every 15 minutes, which `observer telemetry consent off` turns
+off (below). It sends no analytics or crash reports, and none of your
 session content. By default observer makes a few small requests of its
 own that carry none of your data; they are listed under "When observer
 DOES make a network call" below, with usage telemetry. If you sign in
@@ -37,19 +39,28 @@ never touches.
   paths and project names as unsalted SHA-256 hashes. A team receives
   prompts, responses and file paths too, and the team's admins can
   read them.
-- **Content-free usage telemetry today.** The current default install
-  sends us usage telemetry at the `baseline` level, one of four (`off`,
-  `baseline`, `enrichment`, `deep`): event names, counts, sizes and
-  timings under a published contract that refuses every other field,
-  so no prompt or output text, path, project name or command. A
-  one-time notice in the daemon output and the dashboard says so before
-  the first batch. `observer telemetry consent off` turns it off,
-  `observer telemetry data` shows what the server holds and
-  `observer telemetry delete --yes` removes it; `enrichment` and `deep`
-  are never on without your own consent. It sends no analytics or crash
-  reports. The anonymous monthly totals command
-  (`observer aggregate enable`) is off by default, and the server that
-  would receive them is not running.
+- **Usage telemetry is on by default.** Observer sends content-free
+  usage counts: event names, counts, sizes and timings, such as sessions
+  and how long they ran, tool-use counts, token totals by model, error
+  classes, and the app version and OS. At this default level it never
+  sends prompt or output text, code, file contents, file paths, project
+  names or commands. It
+  sends a batch about every 15 minutes while it runs, to
+  cloud.superbased.app (or to a telemetry server your organization runs,
+  once you register with it), under an install id made on your machine,
+  with no account. To turn it off, run `observer telemetry consent off`,
+  start Observer with `OBSERVER_TELEMETRY=off`, or set `enabled = false`
+  under `[telemetry]` in `~/.observer/config.toml` and restart. An
+  organization's policy cannot turn it on or change it.
+  `observer telemetry data` shows what the server holds, and
+  `observer telemetry delete --yes` deletes it. This is the `baseline`
+  level, one of four (`off`, `baseline`, `enrichment`, `deep`), under a
+  published contract that refuses every other field; `enrichment` and
+  `deep` are never on without your own consent. A one-time notice in
+  the daemon output and the dashboard says so before the first batch.
+  It sends no analytics or crash reports. The anonymous monthly totals
+  command (`observer aggregate enable`) is off by default, and the
+  server that would receive them is not running.
 - **No accounts required.** You can run observer offline, behind an
   air-gap, without ever signing in to anything.
 
@@ -119,7 +130,7 @@ counters only; the others need an explicit choice. Run
 | **Package-check lists** | Every 6 hours | A plain `GET` of the signed malicious-package and popular-name lists from superbased.app; none of your data | On by default; turn off with `[security.deps] index_download = false` |
 | **Online package checks** | When an AI agent installs a package, and for the packages your projects use, only after the first-run notice is acknowledged on the dashboard or CLI | The package's ecosystem, public name and version to `api.osv.dev` and its public registry (npm, PyPI, Go proxy, crates.io, RubyGems); never paths, repo names or private package names | On by default after the notice; turn off with `[security.deps] online = false` |
 | **TLS warm-up** | When the proxy starts | One empty `HEAD` request each to `[proxy].prewarm_targets` (default chatgpt.com and api.openai.com); no body, no key, none of your data | On by default; turn off with `[proxy] prewarm_targets = []` |
-| **Usage telemetry** | On by default at the content-free `baseline` tier (`[telemetry] enabled = true`, `tier = "baseline"`); a one-time notice in the daemon output and the dashboard says so before the first batch. Off with `observer telemetry consent off`, `[telemetry] enabled = false` or `OBSERVER_TELEMETRY=off` | Content-free usage events under the published telemetry contract (event names, counts, sizes, timings; no prompt or output text) to the `[telemetry] endpoint` (default `https://cloud.superbased.app`, or a self-hosted reporter after `observer telemetry register`), identified by an install id derived from this machine's cloud device key, with no account. Each prompt cycle carries a label (your prompt, a system nudge or a tool call) assigned by a local classifier; the prompt text is never sent for it. Session and token events also say whether the session was started from the app's own terminal (`in_app`) or elsewhere (`external`) | `observer telemetry consent <tier>`; see or delete it with `observer telemetry data` / `observer telemetry delete --yes` |
+| **Usage telemetry** | On by default at the content-free `baseline` tier (`[telemetry] enabled = true`, `tier = "baseline"`): a batch about every 15 minutes while Observer runs, after a one-time notice in the daemon output and the dashboard. Off with `observer telemetry consent off`, `OBSERVER_TELEMETRY=off`, or `[telemetry] enabled = false` and a restart; an organization's policy cannot turn it on or change it | Content-free usage events under the published telemetry contract (event names, counts, sizes, timings; never prompt or output text, code, file contents, file paths, project names or commands) to the `[telemetry] endpoint` (default `https://cloud.superbased.app`, or a self-hosted reporter after `observer telemetry register`), identified by an install id derived from this machine's cloud device key, with no account. Each prompt cycle carries a label (your prompt, a system nudge or a tool call) assigned by a local classifier; the prompt text is never sent for it. Session and token events also say whether the session was started from the app's own terminal (`in_app`) or elsewhere (`external`) | `observer telemetry consent <tier>`; see or delete it with `observer telemetry data` / `observer telemetry delete --yes` |
 | **OSV databases** | Every 6 hours, only after the one-time accept | Download of the public OSV databases from superbased.app, falling back to Google's OSV bucket | `observer security scan db accept` or the Code security page |
 | **Package lookup** | Only after its own consent | Requests for blocks of advisory data by a short hash of each package name, from `shards.superbased.app` | `observer security lookup mode` or the Privacy page |
 | **API proxy** | When your AI client points `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` at observer | **Your** API request, forwarded byte-identically to the upstream provider you chose (api.anthropic.com, chatgpt.com, openai.com, …) | `observer init --claude-code/--codex/--cursor` (writes the env-var hint into the AI client's config) |
