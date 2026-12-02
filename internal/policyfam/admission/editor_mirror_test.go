@@ -40,6 +40,9 @@ func TestEditorVocabMirrorsDetectorLists(t *testing.T) {
 	for _, f := range editorVocabFiles {
 		t.Run(filepath.Base(filepath.Dir(f))+"/"+filepath.Base(f), func(t *testing.T) {
 			raw, err := os.ReadFile(f)
+			if os.IsNotExist(err) && strings.Contains(filepath.ToSlash(f), "/web2/") {
+				t.Skip("web2/ is not in the public source snapshot")
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -73,7 +73,7 @@ type profileFlags struct {
 func (p *profileFlags) register(cmd *cobra.Command) {
 	fl := cmd.Flags()
 	fl.StringVar(&p.about, "about", "", "what the profile is for, in a few words")
-	fl.StringVar(&p.isolation, "isolation", "", "shared, shielded, sealed or vault (see `observer sandbox targets`)")
+	fl.StringVar(&p.isolation, "isolation", "", "shared, shielded, sealed or vault (the node may offer fewer)")
 	fl.StringVar(&p.image, "image", "", "the image to start from (default: the node's)")
 	fl.StringSliceVar(&p.allow, "allow", nil, "a host the sandbox may reach (repeatable; replaces the profile's list)")
 	fl.BoolVar(&p.open, "open", false, "an open network, where the node and your org allow one")
