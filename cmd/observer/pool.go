@@ -85,7 +85,7 @@ func newPoolCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&configPath, "config", "", "Path to config.toml (defaults to ~/.observer/config.toml); used to resolve the source session for --continue-from")
-	cmd.Flags().StringVar(&binPath, "pool-path", "", "Path to the pool binary (default: resolve `pool` on PATH)")
+	cmd.Flags().StringVar(&binPath, "pool-path", "", "Path to the pool binary (default: resolve 'pool' on PATH)")
 	registerDocAssistedFlags(cmd, "pool", &fork)
 	attach, noAttach = registerAttachFlags(cmd, "poolside")
 	return cmd

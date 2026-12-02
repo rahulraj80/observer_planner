@@ -78,7 +78,7 @@ func runSandholdUse(cmd *cobra.Command, cfgPath, observerDir string, undo, yes, 
 			fmt.Fprintln(out, "Nothing to put back: Use SandHold has not changed anything on this machine.")
 		default:
 			fmt.Fprintln(out, "This machine already uses SandHold for sandboxed terminals.")
-			sandholdUseNext(out)
+			sandholdUseNext(out, observerDir)
 		}
 		return nil
 	}
@@ -116,7 +116,7 @@ func runSandholdUse(cmd *cobra.Command, cfgPath, observerDir string, undo, yes, 
 		fmt.Fprintln(out, "Done: sandboxed terminals no longer run on SandHold by default. The SandHold connection, if any, is kept (`observer sandbox disconnect` removes it).")
 	} else {
 		fmt.Fprintln(out, "Done: sandboxed terminals run on SandHold by default.")
-		sandholdUseNext(out)
+		sandholdUseNext(out, observerDir)
 	}
 	if res.Note != "" {
 		fmt.Fprintln(out, res.Note)
@@ -131,7 +131,17 @@ func sandholdUsePrint(out io.Writer, changes []sandholdUseChange) {
 	}
 }
 
-// sandholdUseNext says what comes after Use SandHold.
-func sandholdUseNext(out io.Writer) {
+// sandholdUseNext says what comes after Use SandHold: connecting, unless
+// this machine already has a connection (a key, or an org member's through
+// the org), when New Terminal is the next step.
+func sandholdUseNext(out io.Writer, observerDir string) {
+	if c, err := sandholdLoadConnection(observerDir); err == nil && c != nil {
+		via := ""
+		if c.Org != "" {
+			via = " through your organization"
+		}
+		fmt.Fprintf(out, "This machine is already connected to SandHold node %s%s. Next: open New Terminal.\n", c.URL, via)
+		return
+	}
 	fmt.Fprintln(out, "Next: connect this machine to a SandHold node (Connect on Terminals > Sandboxes, or `observer sandbox connect`), then open New Terminal.")
 }

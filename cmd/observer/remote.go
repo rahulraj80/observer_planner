@@ -263,7 +263,7 @@ func newRemoteApproveExecuteCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", "127.0.0.1:8080", "Local dashboard address of the running daemon")
-	cmd.Flags().StringVar(&device, "device", "", "Target paired-device fingerprint (from `observer remote status`)")
+	cmd.Flags().StringVar(&device, "device", "", "Target paired-device fingerprint (from 'observer remote status')")
 	cmd.Flags().StringVar(&handle, "handle", "", "Target terminal session handle")
 	return cmd
 }

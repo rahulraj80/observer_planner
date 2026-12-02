@@ -624,9 +624,9 @@ the machine, enrolling with any other server is refused.`,
 	cmd.Flags().BoolVar(&writeBlock, "write-block", true, "auto-write a default [org_client] block to config.toml (use --write-block=false to skip)")
 	cmd.Flags().BoolVar(&wireClients, "wire-clients", true, "auto-register hooks + MCP + proxy routing for every detected AI client (use --wire-clients=false to skip)")
 	cmd.Flags().BoolVar(&acceptGovernance, "accept-governance", false,
-		"accept an organization governance grant without an interactive prompt (scripted rollout; see `observer org grant show` for what was granted)")
+		"accept an organization governance grant without an interactive prompt (scripted rollout; see 'observer org grant show' for what was granted)")
 	cmd.Flags().BoolVar(&acceptIntel, "accept-intel-consent", false,
-		"accept the organization's Cloud Intelligence terms without an interactive prompt when it requires them (the terms are still printed; see `observer intel status`)")
+		"accept the organization's Cloud Intelligence terms without an interactive prompt when it requires them (the terms are still printed; see 'observer intel status')")
 	cmd.Flags().BoolVar(&dropUnsent, "drop-unsent", false,
 		"switch organizations even when the rows still waiting for the current one could not be sent to it (they stay on this machine, unsent)")
 	cmd.Flags().StringVar(&tokenFile, "token-file", "",

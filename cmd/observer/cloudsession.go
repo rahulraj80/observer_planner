@@ -589,7 +589,7 @@ func newCloudSessionFlushCmd() *cobra.Command {
 	cmd.Flags().StringVar(&destination, "destination", "", "org, node, relay, or file (a local directory: tests, and a look at what would ship); default "+cloudsession.EnvDestination+", then org")
 	cmd.Flags().StringVar(&url, "url", "", "destination base URL (or directory for file); default "+envCloudSessionURL)
 	cmd.Flags().StringVar(&share, "share", "", "what ships: "+string(cloudsession.ShareFullContent)+" or "+string(cloudsession.ShareMetadataOnly)+" (default "+cloudsession.EnvShare+", then "+string(cloudsession.ShareFullContent)+" for node and "+string(cloudsession.ShareMetadataOnly)+" otherwise; init bakes it into the hooks)")
-	cmd.Flags().StringVar(&rail, "rail", string(cloudsession.PlacementRepo), "the capture rail that runs this flush: repo (hooks committed by `cloud-session init`) or plugin (the superbased Claude Code plugin)")
+	cmd.Flags().StringVar(&rail, "rail", string(cloudsession.PlacementRepo), "the capture rail that runs this flush: repo (hooks committed by 'cloud-session init') or plugin (the superbased Claude Code plugin)")
 	cmd.Flags().StringVar(&tokenFile, "token-file", "", "file holding the ship token (default "+envCloudSessionTokenFile+", then "+envCloudSessionToken+")")
 	cmd.Flags().StringVar(&configPath, "config", "", "Path to observer config.toml")
 	cmd.Flags().IntVar(&every, "every", 0, "periodic cadence in calls (default "+strconv.Itoa(cloudsession.DefaultFlushEvery)+")")

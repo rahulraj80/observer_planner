@@ -16,6 +16,7 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/config"
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
 	"github.com/marmutapp/superbased-observer/internal/sandbox"
+	"github.com/marmutapp/superbased-observer/internal/sandboxremote/sandhold"
 	vocab "github.com/marmutapp/superbased-observer/internal/sandboxvocab"
 )
 
@@ -331,5 +332,25 @@ func TestSandboxUseCmd(t *testing.T) {
 	}
 	if out, err := run("sandhold", "--undo"); err != nil || !strings.Contains(out, "Nothing to put back") {
 		t.Fatalf("undo with nothing to undo: %v\n%s", err, out)
+	}
+}
+
+// TestSandholdUseNextKnowsTheConnection: after Use SandHold a machine that is
+// already connected (here through its organization) is told to open New
+// Terminal, not to connect (org-path finding, 2026-12-02).
+func TestSandholdUseNextKnowsTheConnection(t *testing.T) {
+	dir := t.TempDir()
+	var b strings.Builder
+	sandholdUseNext(&b, dir)
+	if !strings.Contains(b.String(), "Next: connect this machine") {
+		t.Fatalf("not connected: %q", b.String())
+	}
+	if err := sandholdSaveConnection(dir, sandhold.Connection{URL: "https://node.example", Org: "org_1"}); err != nil {
+		t.Fatal(err)
+	}
+	b.Reset()
+	sandholdUseNext(&b, dir)
+	if s := b.String(); strings.Contains(s, "connect this machine") || !strings.Contains(s, "already connected to SandHold node https://node.example through your organization") {
+		t.Fatalf("connected: %q", s)
 	}
 }

@@ -46,9 +46,9 @@ func securityScanSubcommands() []*cobra.Command {
 	scan.Flags().Bool("refresh-db", false, "refresh the local OSV databases first (when the download is allowed)")
 	scan.Flags().Bool("json", false, "print the results as JSON")
 	scan.Flags().Bool("online", false, "match ecosystems with no local database against api.osv.dev (ecosystem, public package name and version only), and git submodules by their pinned commit ids only (never a submodule's url or path)")
-	scan.Flags().String("reach", "", "run the Go source check instead of the dependency scan: `go-source` runs osv-scanner's Go call analysis once per go.mod, which runs this machine's Go toolchain on the project (opted in per project with `scan reach enable`; isolated, no network; component security.reach.go)")
+	scan.Flags().String("reach", "", "run the Go source check instead of the dependency scan: 'go-source' runs osv-scanner's Go call analysis once per go.mod, which runs this machine's Go toolchain on the project (opted in per project with 'scan reach enable'; isolated, no network; component security.reach.go)")
 	scan.Flags().Bool("allow-unisolated", false, "with --reach go-source: run even where the isolation component's no-network run is not available (labelled \"not isolated\")")
-	scan.Flags().StringArray("artifacts", nil, "also read the executables, Java archives and wheels under this directory of the project for this run (Go build info, cargo auditable; repeatable); folders you turned on with `scan artifacts enable` are read as well, every other folder is not; SCALIBR driver only")
+	scan.Flags().StringArray("artifacts", nil, "also read the executables, Java archives and wheels under this directory of the project for this run (Go build info, cargo auditable; repeatable); folders you turned on with 'scan artifacts enable' are read as well, every other folder is not; SCALIBR driver only")
 	// The image verb carries the driver switch (security_scan_image_driver.go,
 	// lane OS-2 T); trivy-db is the Trivy image driver's database.
 	sbomCmd := newSecuritySBOMCmd()

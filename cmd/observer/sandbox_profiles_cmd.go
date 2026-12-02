@@ -338,7 +338,7 @@ func newProfilesEditCmd(f *profilesCLIFlags) *cobra.Command {
 		},
 	}
 	pf.register(cmd)
-	cmd.Flags().StringVar(&etag, "etag", "", "save only if the profile is still at this ETag or version (from `show`)")
+	cmd.Flags().StringVar(&etag, "etag", "", "save only if the profile is still at this ETag or version (from 'show')")
 	return cmd
 }
 
@@ -363,12 +363,18 @@ func newProfilesDupCmd(f *profilesCLIFlags) *cobra.Command {
 }
 
 func newProfilesRmCmd(f *profilesCLIFlags) *cobra.Command {
-	var etag string
+	var (
+		etag string
+		yes  bool
+	)
 	cmd := &cobra.Command{
 		Use:   "rm <name>",
-		Short: "Delete a profile (sandboxes started from it are not touched)",
+		Short: "Delete a profile (sandboxes started from it are not touched); asks first unless --yes",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if proceed, err := profileRmConfirm(cmd, args[0], yes); !proceed || err != nil {
+				return err
+			}
 			b, err := f.box(cmd.Context())
 			if err != nil {
 				return err
@@ -389,6 +395,24 @@ func newProfilesRmCmd(f *profilesCLIFlags) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&etag, "etag", "", "delete only if the profile is still at this ETag or version (from `show`)")
+	cmd.Flags().StringVar(&etag, "etag", "", "delete only if the profile is still at this ETag or version (from 'show')")
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "delete without asking")
 	return cmd
+}
+
+// profileRmConfirm asks before a delete: --yes skips the question, and with
+// no terminal to ask in the delete is refused until --yes is given. ok is
+// false when the person said no (nothing is deleted, and that is no error).
+func profileRmConfirm(cmd *cobra.Command, name string, yes bool) (ok bool, err error) {
+	if yes {
+		return true, nil
+	}
+	if !isInteractiveTerminal(cmd) {
+		return false, fmt.Errorf("sandbox profiles rm: run it again with --yes to delete profile %s (or answer in a terminal)", name)
+	}
+	ok, err = promptYesNo(cmd, "Delete profile "+name+"? Sandboxes started from it are not touched. [y/N] ")
+	if err == nil && !ok {
+		fmt.Fprintln(cmd.OutOrStdout(), "Nothing was deleted.")
+	}
+	return ok, err
 }
