@@ -471,7 +471,8 @@ func launchableTools() []string {
 // suggestion list (B5). Source is "history" for a model this tool has
 // actually been launched with recently, or "known" for a model the
 // capability registry documents as a grounded example but that hasn't been
-// observed locally yet. Count/LastUsed are populated only for "history"
+// observed locally yet, or "free" for a model the tool's own free tier
+// serves with no key (ModelCatalog.Free). Count/LastUsed are populated only for "history"
 // entries (omitempty — a "known" entry never fabricates usage stats).
 type modelSuggestion struct {
 	Model    string `json:"model"`
@@ -520,6 +521,14 @@ func modelSuggestionsFor(ctx context.Context, recentModels func(context.Context,
 	for _, m := range cap.Model.Known {
 		if !seen[m] {
 			suggestions = append(suggestions, modelSuggestion{Model: m, Source: "known"})
+			seen[m] = true
+		}
+	}
+	// The tool's own free tier (ModelCatalog.Free): offered with no key, so
+	// a fresh machine has something to pick.
+	for _, m := range cap.Model.Catalog.Free {
+		if !seen[m] {
+			suggestions = append(suggestions, modelSuggestion{Model: m, Source: "free"})
 			seen[m] = true
 		}
 	}
@@ -1510,6 +1519,9 @@ type terminalLaunchModelsResponse struct {
 	Tool      string            `json:"tool"`
 	Supported bool              `json:"supported"`
 	Models    []modelSuggestion `json:"models"`
+	// Notes are the tool's sentences about how Observer carries its models
+	// (ModelCatalog.FreeNote), shown under the picker.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // handleTerminalLaunchModels serves GET /api/terminal/launch/models?tool=<name>
@@ -1532,9 +1544,11 @@ func (s *Server) handleTerminalLaunchModels(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	supported, suggestions := modelSuggestionsFor(r.Context(), s.opts.RecentModels, tool)
-	writeJSON(w, terminalLaunchModelsResponse{
-		Tool: tool, Supported: supported, Models: suggestions,
-	})
+	resp := terminalLaunchModelsResponse{Tool: tool, Supported: supported, Models: suggestions}
+	if cap, ok := integration.For(tool); ok && supported && cap.Model.Catalog.FreeNote != "" {
+		resp.Notes = []string{cap.Model.Catalog.FreeNote}
+	}
+	writeJSON(w, resp)
 }
 
 // terminalInstallRequest is the POST /api/terminal/install body. The only client

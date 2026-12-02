@@ -2218,10 +2218,17 @@ export function NewTerminalDialog({
                 {m.model}
                 {m.source === "history" && m.count
                   ? ` (${m.count.toLocaleString()} uses)`
-                  : ""}
+                  : m.source === "free"
+                    ? " (free)"
+                    : ""}
               </option>
             ))}
           </select>
+          {toolModels.notes?.map((n) => (
+            <p key={n} className="-mt-2 mb-3 text-[11px] leading-relaxed text-fg-3">
+              {n}
+            </p>
+          ))}
         </>
       )}
 

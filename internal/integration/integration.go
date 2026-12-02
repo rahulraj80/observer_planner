@@ -981,6 +981,22 @@ var registry = map[string]Capability{
 		Model: ModelSpec{Kind: ModelArg, Flag: "--model", Catalog: ModelCatalog{
 			Kind: ModelCatalogOpen,
 			Note: "Arena routes opencode through OpenRouter, so a model must be an openrouter/<vendor>/<model> id",
+			// OpenCode Zen's free models, grounded 2026-12-02: `opencode
+			// models --standalone` (2.4.3) with no key and a fresh HOME.
+			// Zen changes this list; the picker's history adds what is used.
+			Free: []string{
+				"opencode/big-pickle",
+				"opencode/deepseek-v4.1-flash-free",
+				"opencode/flint-40b-free",
+				"opencode/hy4-flash-free",
+				"opencode/iceman-free",
+				"opencode/mimo-v2.6-flash-free",
+				"opencode/nemotron-3.5-lightning-free",
+				"opencode/nemotron-3.5-super-vl-free",
+				"opencode/seaglass-alpha-free",
+				"opencode/tidepool-alpha-free",
+			},
+			FreeNote: "Free OpenCode Zen models need no key. Without a Zen key, Observer passes them through unopened: it records each call as free Zen (time and the model the launch named), and it cannot check prompts on that route. With a Zen key, Zen requests go through Observer's proxy, which checks prompts and counts their cost as paid.",
 		}},
 		// Headless one-shot, LIVE-GROUNDED 2026-08-22 (arena headless-drive
 		// arc): `opencode run <prompt> --format json` streams NDJSON events

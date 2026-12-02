@@ -4657,7 +4657,7 @@ export type ModelSuggestion = {
   model: string;
   count?: number;
   last_used?: string;
-  source: "history" | "known";
+  source: "history" | "known" | "free";
 };
 
 // ToolModels is the reply from GET /api/terminal/launch/models?tool=<name> —
@@ -4669,6 +4669,9 @@ export type ToolModels = {
   tool: string;
   supported: boolean;
   models: ModelSuggestion[];
+  // How Observer carries the tool's models (e.g. OpenCode Zen's free models
+  // are passed through unopened), shown under the picker.
+  notes?: string[];
 };
 
 // SandboxSourceAvail is one entry of SandboxAvailability.sources — whether a

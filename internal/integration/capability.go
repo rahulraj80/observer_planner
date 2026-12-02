@@ -1243,6 +1243,14 @@ type ModelCatalog struct {
 	// Note is optional operator-facing copy about a caveat of selecting a
 	// model for this tool (e.g. which models the proxy lane can capture).
 	Note string
+	// Free lists models the tool's own free tier serves with no key
+	// (grounded with a date; the vendor changes them). The New Terminal
+	// picker offers them on a machine with no history, marked free, so
+	// `observer launch --model` takes one on a fresh machine.
+	Free []string
+	// FreeNote is the person-facing sentence about how Observer carries
+	// those free models (shown under the picker).
+	FreeNote string
 }
 
 // BinaryNames lists the executable spellings a launcher looks for, split by
