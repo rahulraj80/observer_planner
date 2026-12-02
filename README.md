@@ -143,12 +143,16 @@ observer scan     # backfill history from the session logs already on disk
 
 This fork runs sandboxed terminals on a [SandHold](https://sandhold-sb.dynv6.net:48000) node: the
 agent works in a box on the node, not on your machine. The released packages above do not carry it
-yet, so build this fork from source (Go 1.27 or newer; the dashboard is prebuilt in the repository):
+yet, so build this fork from source (Go 1.21 or newer, which fetches the Go 1.27 toolchain the module asks
+for; the dashboard is prebuilt in the repository):
 
 ```bash
 git clone https://github.com/rahulraj80/observer_planner.git && cd observer_planner
 make build && ./bin/observer start
 ```
+
+`observer start` prints the dashboard's address (http://127.0.0.1:8081 unless `[dashboard] addr` in
+`~/.observer/config.toml` says otherwise); open it in your browser.
 
 1. **Use SandHold.** In the dashboard, open Terminals > Sandboxes. The SandHold node card's **Use
    SandHold** lists the four settings it changes (the SandHold component, sandboxed launches,
@@ -157,9 +161,15 @@ make build && ./bin/observer start
 2. **Connect.** **Connect** on the same card opens SandHold in a new tab: create an account with a
    passkey (or sign in) and this machine is connected. No card is needed while SandHold's charges are
    simulated. CLI: `observer sandbox connect`.
-3. **New Terminal.** Pick your agent and a project folder; the dialog starts on "SandHold (your
-   node)" and asks once to allow the agent and the folder, then once to agree to what is sent to the
-   node. The box is deleted when the terminal ends.
+3. **Agree to what is sent.** Before the first run, agree once to what leaves this machine for the
+   node (the project folder's files, the agent, the network it gets). Today this step is on the command
+   line: `observer sandbox hosted consent sandhold --workspace <project folder>` shows it and asks.
+   Until then New Terminal lists "SandHold (your node)" as unavailable ("no recorded consent").
+4. **New Terminal.** Pick your agent and a project folder. The first time, the dialog asks to allow the
+   agent and the folder, and the agent must also be installed on this machine (the dialog offers its
+   installer), although the box installs its own copy. The dialog then starts on "SandHold (your
+   node)", and **SandHold profile** picks a profile from Terminals > Sandboxes > Profiles. The box is
+   deleted when the terminal ends.
 
 SandHold support is beta: `observer sandbox status` and the SandHold row's note on Terminals >
 Sandboxes say what it offers and what it does not yet.

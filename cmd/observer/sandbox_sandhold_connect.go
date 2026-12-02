@@ -246,7 +246,7 @@ func sandholdPrintConnected(out io.Writer, node, where string, conn sandhold.Con
 		}
 	}
 	fmt.Fprintln(out, "\nThe node appears in Observer's sandbox backends as \"sandhold\" (observer sandbox status --backend sandhold).")
-	fmt.Fprintln(out, "To run a sandboxed terminal on it, add \"sandhold\" to [terminal.sandbox].backends and choose it by name; the first run asks you to agree to what is sent to the node.")
+	fmt.Fprintln(out, "Next: Use SandHold on Terminals > Sandboxes (or `observer sandbox use sandhold`) makes New Terminal start on it. Before its first run, agree to what is sent to the node: `observer sandbox hosted consent sandhold --workspace <project folder>`.")
 }
 
 // sandholdNodeOffer is the node's first-month offer, in its words, as the
