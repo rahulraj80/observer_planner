@@ -139,6 +139,22 @@ from ._approvals import (
     wait_for_approval,
 )
 
+# SDK sandbox: run code in a sandbox on the machine's SandHold node (sdk/contract/sandbox-cases.json).
+from ._sandbox import (
+    APP_TOKEN_ENV,
+    SANDBOX_SCOPE,
+    Box,
+    BoxInfo,
+    FileContent,
+    RunEvent,
+    RunResult,
+    RunStream,
+    SandboxClient,
+    SandboxError,
+    request_app_token,
+    sandbox,
+)
+
 __version__ = "0.3.0"
 
 __all__ = [
@@ -248,6 +264,20 @@ __all__ = [
 ]
 
 # W2-RUN: runs, usage limits, tool guards and pre-send token counting.
+__all__ += [
+    "APP_TOKEN_ENV",
+    "SANDBOX_SCOPE",
+    "Box",
+    "BoxInfo",
+    "FileContent",
+    "RunEvent",
+    "RunResult",
+    "RunStream",
+    "SandboxClient",
+    "SandboxError",
+    "request_app_token",
+    "sandbox",
+]
 __all__ += [
     "run_headers",
     "run_start_body",

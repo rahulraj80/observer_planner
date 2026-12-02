@@ -513,6 +513,16 @@ try {
 `parsePlanRefusal(status, body, headers?)` reads a refusal from any HTTP
 answer, and returns null for anything else.
 
+## Sandboxes for your app
+
+Run code your app or its model wrote in a sandbox on the machine's sandbox
+node, not on the machine itself: `sandbox.create()`, `box.writeFiles()`,
+`box.run()` (whole, or `{ stream: true }` to iterate events), `box.readFile()`,
+`box.stop()`, or one-shot `sandbox.runCode()`. Ask once for an app token with
+`requestAppToken("name")`, have a person approve it on the dashboard
+(Terminals > Sandboxes > Apps) and set `SUPERBASED_APP_TOKEN`. See
+[Sandboxes for your app](https://github.com/superbasedapp/observer/blob/main/docs/sdk/sandbox.md).
+
 ## Settings
 
 Every option has an environment variable. An explicit option wins, then the

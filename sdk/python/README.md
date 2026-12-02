@@ -114,6 +114,16 @@ minute. Content (prompts, responses, tool arguments) is captured by default;
 `mask=` rewrites it before it leaves the process and `capture_content=False`
 drops it.
 
+## Sandboxes for your app
+
+Run code your app or its model wrote in a sandbox on the machine's sandbox
+node, not on the machine itself: `sandbox.create()`, `box.write_files()`,
+`box.run()` (whole or `stream=True`), `box.read_file()`, `box.stop()`, or
+one-shot `sandbox.run_code()`. Ask once for an app token with
+`request_app_token("name")`, have a person approve it on the dashboard
+(Terminals > Sandboxes > Apps) and set `SUPERBASED_APP_TOKEN`. See
+[Sandboxes for your app](https://github.com/superbasedapp/observer/blob/main/docs/sdk/sandbox.md).
+
 ## Settings
 
 Every option is an `init()` argument and an environment variable. An explicit

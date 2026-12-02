@@ -984,3 +984,30 @@ export async function _resetForTests(): Promise<void> {
   _resetGatewayForTests();
   clearPromptCache();
 }
+export {
+  APP_TOKEN_ENV,
+  APP_TOKEN_PATH,
+  Box,
+  SANDBOX_API_VERSION,
+  SANDBOX_LOCAL_PREFIX,
+  SANDBOX_ONLINE_PREFIX,
+  SANDBOX_SCOPE,
+  SandboxClient,
+  SandboxError,
+  parseRunResult,
+  requestAppToken,
+  sandbox,
+  type AppTokenRequest,
+  type BoxInfo,
+  type CreateOptions,
+  type FileContent,
+  type FileToWrite,
+  type RunCodeOptions,
+  type RunCommand as SandboxCommand,
+  type RunEvent as SandboxRunEvent,
+  type SandboxLimits,
+  type RunOptions as SandboxRunOptions,
+  type RunResult as SandboxRunResult,
+  type RunStream as SandboxRunStream,
+  type SandboxClientOptions,
+} from "./sandbox.js";
