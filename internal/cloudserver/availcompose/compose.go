@@ -14,11 +14,19 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/marmutapp/superbased-observer/internal/components"
+	"github.com/marmutapp/superbased-observer/internal/platformassistant"
+	"github.com/marmutapp/superbased-observer/internal/platformassistant/paprice"
 	pc "github.com/marmutapp/superbased-observer/internal/platformcontract"
 )
 
-// The three input sections. They equal the availability_inputs.section CHECK
-// (cloud 0069) and staffauth.KnownSections, pinned by a test.
+// assistantCatalog resolves an assistant row's provider and model: the
+// platform's eligible presets and the price list compiled into this binary
+// (the same snapshot every pooled host of the release prices from).
+var assistantCatalog = paprice.Catalog
+
+// The input sections. They equal the availability_inputs.section CHECK
+// (cloud 0069, widened for assistant by cloud 0160) and
+// staffauth.KnownSections, pinned by a test.
 const (
 	// SectionComponents holds one row per component: its reach.
 	SectionComponents = "components"
@@ -27,6 +35,9 @@ const (
 	SectionOrgControls = "org_controls"
 	// SectionReleaseFlags holds one row per release flag: its reach.
 	SectionReleaseFlags = "release_flags"
+	// SectionAssistant holds the one platform-wide row (key PlatformKey):
+	// the free setup assistant's settings (wave 4 lane W4-ASSIST-B).
+	SectionAssistant = "assistant"
 )
 
 // PlatformKey is the org_controls key of the platform-wide row; its value's
@@ -77,6 +88,24 @@ type orgControlValue struct {
 	Inference []pc.InferenceControl `json:"inference,omitempty"`
 }
 
+// assistantValue is the value of the assistant input:
+// platformcontract.AssistantAvailability without reason and author (the row
+// carries them).
+type assistantValue struct {
+	Enabled           *bool    `json:"enabled,omitempty"`
+	Effort            *string  `json:"effort,omitempty"`
+	DefaultAgent      *string  `json:"default_agent,omitempty"`
+	Harness           *string  `json:"harness,omitempty"`
+	Provider          *string  `json:"provider,omitempty"`
+	Model             *string  `json:"model,omitempty"`
+	QuestionsPerMonth *int64   `json:"questions_per_month,omitempty"`
+	OrgDailyUSD       *float64 `json:"org_daily_usd,omitempty"`
+	GlobalDailyUSD    *float64 `json:"global_daily_usd,omitempty"`
+	TurnsInFlight     *int64   `json:"turns_in_flight,omitempty"`
+	MaxOutputTokens   *int64   `json:"max_output_tokens,omitempty"`
+	MaxRounds         *int     `json:"max_rounds,omitempty"`
+}
+
 // sectionRule is one row of the section table: how an input of that
 // section becomes a body row.
 type sectionRule struct {
@@ -89,6 +118,7 @@ var sectionRules = []sectionRule{
 	{section: SectionComponents, add: addComponent},
 	{section: SectionOrgControls, add: addOrgControl},
 	{section: SectionReleaseFlags, add: addReleaseFlag},
+	{section: SectionAssistant, add: addAssistant},
 }
 
 // Sections returns the input sections in body order.
@@ -211,6 +241,36 @@ func addOrgControl(in Input, b *pc.AvailabilityBody) error {
 	return fmt.Errorf("key %q is neither an org id (a lowercase UUID) nor %q", in.Key, PlatformKey)
 }
 
+// addAssistant puts the one platform-wide assistant row into the body. The
+// key is PlatformKey (the settings are platform-wide; a per-org switch is the
+// org_controls inference control on route "assistant"), and the row must run
+// on the R-FB-4 defaults (platformassistant.CheckRow): a provider the
+// platform may call, a model the price list prices, and one question's
+// worst case at THAT model's price within the org daily cap. Whether each
+// host can serve the choice is the staff API's check against the hosts'
+// reports, not this pure composer's.
+func addAssistant(in Input, b *pc.AvailabilityBody) error {
+	if in.Key != PlatformKey {
+		return fmt.Errorf("key %q: the assistant row is platform-wide, key %q", in.Key, PlatformKey)
+	}
+	if b.Assistant != nil {
+		return errors.New("a second assistant row")
+	}
+	row, err := AssistantRow(in.Value)
+	if err != nil {
+		return err
+	}
+	row.Reason, row.Author = in.Reason, in.Author
+	if _, err := platformassistant.CheckRow(row, assistantCatalog()); err != nil {
+		if r := platformassistant.ReasonOf(err); r != "" {
+			return fmt.Errorf("assistant: %s", platformassistant.Words(r))
+		}
+		return fmt.Errorf("assistant: %w", err)
+	}
+	b.Assistant = row
+	return nil
+}
+
 // checkBody applies the body's own rules and the catalog's: what the
 // document signer checks before it signs (Validate) and what every pooled
 // host checks before it accepts (components.CheckEnvelope). Unlike a host,
@@ -311,10 +371,17 @@ type Composed struct {
 	Problems []Problem
 }
 
-// Compose builds the next envelope body from inputs, issued at issuedAt. An
-// input that does not compose is a Problem and no body is produced; a body
-// whose rows pass alone but not together (a rule across rows) is an error.
+// Compose builds the next envelope body from inputs, issued at issuedAt,
+// under the default Options (no except reach). An input that does not
+// compose is a Problem and no body is produced; a body whose rows pass alone
+// but not together (a rule across rows) is an error.
 func Compose(inputs []Input, issuedAt time.Time) (Composed, error) {
+	return ComposeWith(inputs, issuedAt, Options{})
+}
+
+// ComposeWith is Compose under opts: a components row whose reach opts
+// refuses (the except reach while Options.ExceptReach is off) is a Problem.
+func ComposeWith(inputs []Input, issuedAt time.Time, opts Options) (Composed, error) {
 	body := pc.AvailabilityBody{
 		IssuedAt:     issuedAt.UTC().Format(time.RFC3339),
 		Components:   []pc.ComponentAvailability{},
@@ -328,9 +395,20 @@ func Compose(inputs []Input, issuedAt time.Time) (Composed, error) {
 			problems = append(problems, Problem{Section: in.Section, Key: in.Key, Reason: cleanRuleError(err)})
 			continue
 		}
+		if refusedReach(row, opts) {
+			problems = append(problems, Problem{Section: in.Section, Key: in.Key, Reason: refusedRowReason(row)})
+			continue
+		}
 		body.Components = append(body.Components, row.Components...)
 		body.OrgControls = append(body.OrgControls, row.OrgControls...)
 		body.ReleaseFlags = append(body.ReleaseFlags, row.ReleaseFlags...)
+		if row.Assistant != nil {
+			if body.Assistant != nil {
+				problems = append(problems, Problem{Section: in.Section, Key: in.Key, Reason: "a second assistant row"})
+				continue
+			}
+			body.Assistant = row.Assistant
+		}
 	}
 	if len(problems) > 0 {
 		return Composed{Problems: problems}, nil

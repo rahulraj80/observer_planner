@@ -87,6 +87,9 @@ type Config struct {
 	// and developer messaging (T-854); see MessagesConfig. LOCAL-ONLY: the
 	// org has no remote toggle for it.
 	Messages MessagesConfig `toml:"messages"`
+	// AIGateway is [aigateway]: the `observer aigateway` CLI's own local
+	// choices (lane AIGW-D); see AIGatewayConfig. LOCAL-ONLY.
+	AIGateway AIGatewayConfig `toml:"aigateway"`
 	// Archive is the [archive] surface — cold storage for the corpus
 	// archival arc (docs/plans/observer-corpus-archival-lazyload-design-
 	// 2026-08-26.md). LOCAL-ONLY, never distributed to an org server, and
@@ -2851,6 +2854,12 @@ var policyResourceSupportedFamilies = map[string]bool{
 	// would roll its write back (JSP-1 R4).
 	"security.scanning":   true,
 	"terminals.isolation": true,
+	// admission.output (AI gateway wave 1, lane W1-DETECT-VOCAB): criteria
+	// over model output and tool calls, added in the SAME change as
+	// policyfam.FamilyAdmissionOutput (policyfam_sync_test.go pins the two).
+	// A released loader does not know it, so a writer puts it in
+	// accept_module_families (policyfamilies.go), never accept_families.
+	"admission.output": true,
 }
 
 // policyResourceFamilyList renders policyResourceSupportedFamilies, sorted,

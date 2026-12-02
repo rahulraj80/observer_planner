@@ -11,7 +11,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { NAV_GROUPS } from "@/lib/nav";
+import { NAV_GROUPS, PLANE_HOME, PLANE_LABEL, planeForPath, type Plane } from "@/lib/nav";
 import { navCrumb } from "@/lib/navLayout";
 import { exportTargetFor } from "@/lib/exportTarget";
 import { exportJSONText } from "@/lib/costExport";
@@ -27,10 +27,7 @@ import { isUpdateAvailable, useUpdateCheck } from "@/lib/version";
 import { npmUpdateCommand } from "@/lib/npmCommand";
 import { useHostOS } from "@/lib/keyPlatform";
 import { Icon, LiveDot, Tooltip } from "@/components/primitives";
-import { DensityToggle } from "@shared/primitives/DensityToggle";
-import { PageLinkTools } from "@shared/primitives";
-import { DENSITY_STORAGE_KEY } from "@shared/lib/density";
-import { useDensity } from "@shared/lib/useDensity";
+import { OpenInBrowser } from "@shared/primitives/PageLinkTools";
 import {
   ACTIVITY_DOT,
   CAPTURE_DOT,
@@ -48,6 +45,7 @@ import { NotificationBell } from "@/components/NotificationBell";
 import { avatarInitials, identityLabel, type MeMachine } from "@/lib/you";
 import { PhoneTerminalButton } from "@/components/LaunchDock";
 import { RibbonChip } from "@/components/ribbon/RibbonChip";
+import { TOPBAR_WIDE_CHIP_CLASS, TOPBAR_WIDE_TEXT_CLASS } from "@/lib/topBarWidths";
 
 // `dashboard-refresh` is a window-level CustomEvent that useApi
 // listens for to re-fire its fetch. TopBar's Refresh button is the
@@ -71,6 +69,9 @@ export function TopBar({
   // sidebar's main list or bottom strip stands alone (lib/navLayout.ts).
   const group = navCrumb(NAV_GROUPS, pathname);
   const item = group?.item;
+  // The plane crumb (L-266 item 1): which half of the dashboard this page
+  // belongs to, at every width.
+  const plane = planeForPath(pathname);
   // Live-capture refresh: 5s on the lightweight status surface so the
   // header's "last seen" and counters stay current. Setup config is
   // static; no refresh.
@@ -148,28 +149,42 @@ export function TopBar({
             <Icon icon={Menu} size={15} />
           </button>
         )}
-        {group && (
-          <div className="flex min-w-0 items-center gap-2 whitespace-nowrap">
-            {/* The group label waits for xl: below it the status chips
-                leave the breadcrumb a few dozen pixels, and "Your AI apps"
-                wrapped onto three lines beside them (U-32 follow-up, seen at
-                1,195 px). The page name always shows. A group with no label
-                (the fork's folded sidebar) shows the page name alone. */}
-            {group.label && <span className="hidden xl:inline">{group.label}</span>}
-            {group.label && <span className="hidden xl:inline">/</span>}
-            {tabLabel ? (
-              <>
-                <RouterLink to={pathname} className="truncate hover:text-fg-1">
-                  {item?.label ?? "-"}
-                </RouterLink>
-                <span>/</span>
-                <b className="truncate text-fg-1">{tabLabel}</b>
-              </>
-            ) : (
-              <b className="truncate text-fg-1">{item?.label ?? "-"}</b>
-            )}
-          </div>
-        )}
+        <div className="flex min-w-0 items-center gap-2 whitespace-nowrap">
+          <PlaneCrumb plane={plane} />
+          {group && (
+            // Below sm only the plane crumb shows: the page names itself in
+            // its own header, and at 375 px the title had no room beside the
+            // bar's buttons.
+            <span className="hidden min-w-0 items-center gap-2 sm:flex">
+              {/* The group label waits for 2xl (1,536 px): below it the
+                  status chips leave the breadcrumb too little room, and the
+                  label cut the page's own name ("Overvi...", "Code s..." at
+                  1,440 px, e2e finding n4; U-32 follow-up at 1,195 px). The
+                  page name is the segment that must fit. The AI apps group's
+                  label is the plane crumb already, so it is not repeated; a page in
+                  the fork's main list or bottom strip has no group label. */}
+              {group.label && group.label !== PLANE_LABEL[plane] && (
+                <>
+                  <span className={BREADCRUMB_GROUP_CLASS} data-testid="crumb-group">
+                    {group.label}
+                  </span>
+                  <span className={BREADCRUMB_GROUP_CLASS}>/</span>
+                </>
+              )}
+              {tabLabel ? (
+                <>
+                  <RouterLink to={pathname} className="truncate hover:text-fg-1">
+                    {item?.label ?? "-"}
+                  </RouterLink>
+                  <span>/</span>
+                  <b className="truncate text-fg-1">{tabLabel}</b>
+                </>
+              ) : (
+                <b className="truncate text-fg-1">{item?.label ?? "-"}</b>
+              )}
+            </span>
+          )}
+        </div>
         <RemoteMachineChip />
       </div>
       <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] text-fg-3 sm:gap-2">
@@ -188,10 +203,11 @@ export function TopBar({
             Between md and xl the column is too narrow for every chip (at
             1,024 px they ran about 100 px past the edge and gave the page a
             horizontal scrollbar, 2026-11-06), so the lowest-value ones
-            (last activity, the cloud chip, density, the link tools) wait
-            for xl. */}
+            (last activity, the cloud chip, density, the link tools) wait.
+            Last activity waits for 1,600 px (lib/topBarWidths.ts): below
+            it the page name had no room (v1.45.0 e2e Minor 3). */}
         <div className="hidden items-center gap-2 md:flex">
-          <span className="hidden xl:inline-flex">
+          <span className={TOPBAR_WIDE_CHIP_CLASS}>
             <LastActivity iso={lastSeen} />
           </span>
           <UpdateAvailablePill current={status.data?.version} />
@@ -239,12 +255,12 @@ export function TopBar({
             <span className="hidden sm:inline">Refresh</span>
           </button>
         </Tooltip>
-        {/* Extra link tools: desktop only (low value on a phone). The
-            shared PageLinkTools, the same pair the org top bar carries. */}
-        <div className="hidden items-center gap-2 xl:flex">
-          <div className="mx-1 h-4 w-px bg-line-2" />
-          <PageLinkTools />
-        </div>
+        {/* No "Open in new tab" / "Copy link" here (L-266 item 7): this
+            address is a 127.0.0.1 URL nobody else can open, and a browser
+            tab already has a new tab. Inside the VS Code panel, which has no
+            address bar, one "Open in browser" takes its place; it renders
+            nothing in a browser tab. */}
+        <OpenInBrowser />
         {/* The notification bell (D-323): what needs the developer, from
             the daemon's feed. Renders nothing on a remote view. */}
         {/* Below lg the floating terminal dock is hidden (it sat on
@@ -254,13 +270,11 @@ export function TopBar({
           <PhoneTerminalButton />
         </span>
         <NotificationBell />
-        {/* Display preferences are low value on a phone, where the bar
-            needs the room for the page title: below sm they live in the
-            navigation drawer instead (Sidebar, DisplayControls). */}
+        {/* The theme is low value on a phone, where the bar needs the room
+            for the page title: below sm it lives in the navigation drawer
+            instead (Sidebar, DisplayControls). Compact is a switch in
+            Settings, Appearance (L-266 item 7), not a bar control. */}
         <span className="hidden items-center gap-2 sm:flex">
-          <span className="hidden xl:inline-flex">
-            <TopBarDensity />
-          </span>
           <ThemeToggle dataTour="topbar-theme" />
         </span>
         {onHelp && (
@@ -279,34 +293,56 @@ export function TopBar({
   );
 }
 
+/** BREADCRUMB_GROUP_CLASS shows the breadcrumb's group label only from the
+ *  2xl width (1,536 px) up, where the page name still fits beside it (e2e
+ *  finding n4). */
+export const BREADCRUMB_GROUP_CLASS = "hidden 2xl:inline";
+
+// PLANE_CRUMB_TONE: the AI apps plane reads in the info tone, the coding
+// agents plane in the neutral one, so a glance tells them apart.
+const PLANE_CRUMB_TONE: Record<Plane, string> = {
+  agents: "border-line-2 bg-bg-2 text-fg-2 hover:bg-bg-3 hover:text-fg-0",
+  apps: "border-info/40 bg-info-soft text-info hover:bg-info/20",
+};
+
+/** PlaneCrumb is the breadcrumb's first segment (L-266 item 1): "Coding
+ *  agents" or "Your AI apps", at every width, linking to the plane's first
+ *  page. It carries breadcrumb semantics (FB-LOCAL FBL-5): a nav labelled
+ *  "Breadcrumb" whose item is marked as the current page, since below sm it
+ *  is the only segment the bar shows. */
+export function PlaneCrumb({ plane }: { plane: Plane }) {
+  return (
+    <nav aria-label="Breadcrumb" className="flex shrink-0">
+      <RouterLink
+        to={PLANE_HOME[plane]}
+        aria-current="page"
+        data-testid="plane-crumb"
+        data-plane={plane}
+        className={clsx(
+          "flex h-6 shrink-0 items-center rounded-pill border px-2 text-[10.5px] font-medium whitespace-nowrap",
+          PLANE_CRUMB_TONE[plane],
+        )}
+      >
+        {PLANE_LABEL[plane]}
+      </RouterLink>
+    </nav>
+  );
+}
+
 // Light / Dark / System: the shared ThemeToggle over the shared theme state.
 function ThemeToggle({ dataTour }: { dataTour?: string }) {
   const { mode, setMode, modes } = useTheme();
   return <SharedThemeToggle value={mode} onChange={setMode} modes={modes} dataTour={dataTour} />;
 }
 
-/** DisplayControls is the density and theme pair for the phone navigation
- *  drawer: below sm the top bar hides them so the page title has room. */
+/** DisplayControls is the theme control for the phone navigation drawer:
+ *  below sm the top bar hides it so the page title has room. Compact lives
+ *  in Settings, Appearance (L-266 item 7). */
 export function DisplayControls() {
   return (
     <span className="flex items-center gap-2">
-      <TopBarDensity />
       <ThemeToggle />
     </span>
-  );
-}
-
-// Comfortable / Compact row density, beside the theme control (both are
-// per-browser display preferences). Icons only in the bar; the words stay
-// available to screen readers and in the tooltip.
-function TopBarDensity() {
-  const [density, setDensity] = useDensity(DENSITY_STORAGE_KEY.web);
-  return (
-    <Tooltip content="Density: Comfortable or Compact">
-      <span className="inline-flex">
-        <DensityToggle value={density} onChange={setDensity} labels="hidden" />
-      </span>
-    </Tooltip>
   );
 }
 
@@ -433,7 +469,7 @@ function AccountControl() {
                 className="flex h-6 shrink-0 items-center gap-1 rounded-2 border border-line-2 bg-bg-2 px-2 text-[10.5px] font-medium text-fg-2 hover:bg-bg-3 hover:text-fg-0"
               >
                 <Icon icon={ExternalLink} size={11} />
-                <span className="hidden xl:inline">Open online</span>
+                <span className={TOPBAR_WIDE_TEXT_CLASS}>Open online</span>
               </a>
             </Tooltip>
           )}

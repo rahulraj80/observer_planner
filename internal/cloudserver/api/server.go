@@ -109,6 +109,17 @@ type Options struct {
 
 	// --- WorkOS browser sign-in leg (plan §3 W1) ---
 	//
+	// RelayEnabled turns on the sealed cloud-session relay (lane CCP-C,
+	// SBCI_RELAY=1; relay.go). Off by default: every relay route is absent.
+	RelayEnabled bool
+	// RelayHost, when set, is the one host the relay's put route
+	// (/relay/...) is served on (SBCI_RELAY_HOST, relay.superbased.app), the
+	// R5 host fence. Empty leaves the put route unfenced (dev, staging).
+	RelayHost string
+	// RelayPutsPerMinute overrides cloudrelay.PutsPerMinute (tests; 0 ⇒ the
+	// default).
+	RelayPutsPerMinute int
+
 	// PortalWorkOSEnabled is the ACTIVATION GATE (SBCI_PORTAL_WORKOS=1). It is
 	// false by default and every /portal/auth/workos/* route answers an honest
 	// 501 while it is: browser sign-in stays dev-auth-only until the R7 exposure
@@ -266,6 +277,12 @@ type Options struct {
 	// StaffSPA serves the staff console's SPA (webcloud.StaffHandler) under
 	// /staff/ on the staff handler. Nil mounts no UI (the API still works).
 	StaffSPA http.Handler
+	// StaffAvailabilityExceptReach allows the availability envelope's
+	// except reach in the staff preview and the per-org toggles
+	// (availcompose.Options.ExceptReach, availcompose.EnvExceptReach; off by
+	// default: a host built before it refuses the whole envelope). The
+	// worker reads the same switch for the envelopes it signs.
+	StaffAvailabilityExceptReach bool
 
 	// PersonalPlane is the personal-plane retirement switch
 	// (SBCI_PERSONAL_PLANE, D-IND-7; retired.go): PersonalPlaneServing (the
@@ -329,6 +346,10 @@ type Server struct {
 	edge               edgeConfig
 	attestor           jobs.ProviderAttestor
 	credentials        jobs.CredentialSource
+
+	relayEnabled bool
+	relayHost    string
+	relayPutRate int
 
 	portalWorkOSEnabled bool
 	workOSClientID      string
@@ -404,6 +425,10 @@ func New(o Options) *Server {
 		edge:               parseEdgeConfig(o.Edge),
 		attestor:           o.Attestor,
 		credentials:        o.Credentials,
+
+		relayEnabled: o.RelayEnabled,
+		relayHost:    NormalizeHost(o.RelayHost),
+		relayPutRate: o.RelayPutsPerMinute,
 
 		portalWorkOSEnabled:  o.PortalWorkOSEnabled,
 		workOSClientID:       strings.TrimSpace(o.WorkOSClientID),
@@ -589,6 +614,9 @@ func (s *Server) Handler() http.Handler {
 	// create and poll a connect request, the approve and verify pages, and
 	// the console's approval routes.
 	s.mountConnect(mux)
+	// Lane CCP-C: the sealed cloud-session relay (relay.go), dark unless
+	// RelayEnabled.
+	s.mountRelay(mux)
 
 	// --- Portal (app.superbased.app) — the signed-in-free BROWSER surface.
 	// Cookie-auth + double-submit CSRF (portalAuth), NOT the device PoP path.

@@ -1245,6 +1245,7 @@ func (s *Server) registerCacheAndCloudRoutes(reg routeRegFunc) {
 	// Cloud ACCOUNT actions (cloud_account.go): login / login/state / logout,
 	// all Local — they spawn `observer cloud <verb>` on THIS machine.
 	s.registerCloudAccountRoutes(reg)
+	s.registerCloudRelayRoutes(reg)
 	// Cloud-session ship tokens (cloudsession_ingest.go, lane CA-B3): the
 	// individual Rail S destination and its owner-local token management.
 	s.registerCloudSessionRoutes(reg)
@@ -1443,6 +1444,10 @@ func (s *Server) registerSettingsRoutes(reg routeRegFunc) {
 	reg("/api/reprice/revert", CapabilityLocal, SectionSettings.WithSettings("pricing"), s.handleRepriceRevert)
 	reg("/api/setup/hooks", CapabilityLocal, SectionSettings.WithSettings("hooks"), s.handleSetupHooks)
 	reg("/api/setup/mcp", CapabilityLocal, SectionSettings.WithSettings("mcp"), s.handleSetupMCP)
+	// "Set up with my agent" (wave 4 lane W4-ASSIST-C): the developer's own
+	// agent, started on a setup task it answers with the Observer MCP.
+	reg("/api/setup/agent/plan", CapabilityLocal, SectionSettings.WithSettings("mcp"), s.handleAssistantSetupPlan)
+	reg("/api/setup/agent/launch", CapabilityLocal, SectionSettings.WithSettings("mcp"), s.handleAssistantSetupLaunch)
 	// T-537: point a tool's own OTLP exporter at this node (opt-in, every
 	// POST confirm-gated, audited). The hooks subsection, like the other
 	// AI-client config writes.

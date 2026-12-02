@@ -248,6 +248,12 @@ var rules = []rule{
 	// itself — a restart chip would lie (plan §3.2).
 	{prefix: "intelligence.mcp", restart: RestartNextSpawn, section: "mcp"},
 
+	// --------------------------------------------------------------- aigateway
+	// [aigateway]: the `observer aigateway` CLI's local choices (lane
+	// AIGW-D). mcp_tools adds the aigateway_* MCP tools, read by each spawned
+	// `observer serve`, so a change applies to the next AI session.
+	{prefix: "aigateway", tier: TierPlain, restart: RestartNextSpawn, section: "mcp"},
+
 	// ---------------------------------------------------------------- messages
 	// [messages]: where messages from the org's admins surface on this
 	// machine (T-854). Every key is read where it is used (the dashboard per
@@ -697,6 +703,9 @@ var rules = []rule{
 	{prefix: "observability.admission.judge.api_key_env", exact: true, tier: TierSensitive},
 	{prefix: "observability.admission.judge_chunk_bytes", exact: true, prominence: ProminenceAdvanced},
 	{prefix: "observability.admission.judge_chunk_overlap_bytes", exact: true, prominence: ProminenceAdvanced},
+	{prefix: "observability.admission.judge_max_windows", exact: true, prominence: ProminenceAdvanced, min: f(0), max: f(256)},
+	{prefix: "observability.admission.judge_window_parallelism", exact: true, prominence: ProminenceAdvanced, min: f(0), max: f(16)},
+	{prefix: "observability.admission.heuristics", exact: true, prominence: ProminenceAdvanced},
 	{prefix: "observability.admission.cache_ttl_s", exact: true, prominence: ProminenceAdvanced},
 	{prefix: "observability.admission.judge_retries", exact: true, prominence: ProminenceAdvanced},
 	{prefix: "observability.admission.prefilter", prominence: ProminenceAdvanced},

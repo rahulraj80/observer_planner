@@ -128,6 +128,513 @@ All notable changes to SuperBased Observer are documented here.
     last completed UTC day.
   - `web2` Daily Briefing page (`/briefing`) + sidebar entry.
 
+## [1.47.0] - 2026-12-01
+
+Minor release on the `stable` channel (npm dist-tags `latest` and `stable`, PyPI, the VS Code
+Marketplace and Open VSX). Everything below is new since 1.46.0.
+
+The headline is the org admin assistant's own credentials. The assistant no longer acts on a
+member's browser session. Every tool call it makes goes through the org server's API with a
+scoped token minted from the areas the member consented to, never wider than the member, and an
+approved change runs under a one-shot key minted for the approver. The superbased Claude Code
+plugin also gains a cloud mode: a Claude Code cloud session can report to an organization with a
+new cloud capture token, or, for an individual, through an opt-in sealed relay to their own
+machine.
+
+The release also:
+- moves more of the assistant's tools onto superbased's hosted service, and lets superbased
+  staff choose the hosted setup assistant's provider, model and harness;
+- makes judged admission work end to end for AI Apps on managed machines;
+- publishes SDK 0.3.0 for Python, TypeScript and Go, and the feedback widget 0.3.0.
+
+Like 1.37.x to 1.46.0 it needs macOS 13 Ventura or later: a Mac on macOS 12 stays on v1.36.0.
+
+Price snapshot: 2026-09-17 (aws us-east-1, azure eastus2, gcp us-central1)
+
+### Upgrade notes
+
+- **Org servers run PostgreSQL migrations 0653 to 0660** (8 steps). **0655 is a contract step**,
+  so plan the roll for it.
+  - 0653 (expand) adds `policy_state.admission_judge`: whether each machine reported it can judge
+    (`yes` with its own judge, `org_relay` through the organization's, `no`, or empty for
+    unknown). Its default is a constant, so no row is rewritten.
+  - 0654 (expand) adds the cloud capture token's columns, and an `attribution` column on the 13
+    tables a claimed cloud batch writes. Constant defaults and NOT VALID CHECKs only.
+  - 0655 (contract) adds `cloud_capture` to the kind CHECK of `org_cloud_session_tokens`.
+    PostgreSQL cannot change a CHECK in place, so the step drops the old CHECK and adds the wider
+    one. Only minting a cloud capture token depends on it: before it runs, every push works and a
+    mint fails the old CHECK.
+  - 0656 (expand) adds the assistant's three token kinds to `org_api_token`.
+  - 0657 and 0658 (expand) add a `via` column to six side audit tables.
+  - 0659 (data) grants the new `write:evals` and `write:analytics` keys to every organization's
+    builtin admin, so nobody who could use those routes before loses access.
+  - 0660 (expand) adds `org_assistant_consent.source` (`member`, or `default` for the recorded
+    every-area selection). Existing rows read `member`.
+  - The org SQLite lineage stays frozen: no server process opens a SQLite org database.
+- **The node runs migration 262**: the sealed relay's node-local state, frame record and audit
+  tables. They never enter the org push. The node's push to the org server is unchanged.
+- **The hosted cloud runs migrations 0162 and 0163.** 0162 (expand) keeps each host's setup
+  assistant report. 0163 (labelled contract only because it revokes PUBLIC on two new functions)
+  adds the relay's inbox and frame tables. Self-hosted org servers do not use the cloud database.
+- **The assistant switches to scoped tokens on upgrade.** The cookie replay path is gone: with no
+  token, the assistant's tool calls fail closed instead of running on the member's session. A
+  member who already consented gets a credential minted from their stored selection at their next
+  turn, with no new prompt. On a single-organization server, a member who never chose gets a
+  recorded "every area" default. Approving a proposal needs a signed-in session, so an admin API
+  token cannot approve one.
+- **The sealed relay is off until the hosted settings enable it.** The receiver in
+  `observer-cloud` stays dark until `SBCI_RELAY=1`, and refuses to start without
+  `SBCI_RELAY_HOST`. Even then, nothing is sent or pulled for a machine until its owner accepts
+  the relay consent.
+- **The plugin's cloud mode is silent unless it is configured.** It does nothing without
+  `SBO_CLOUD_SESSION_DESTINATION` and that destination's settings, and the plugin's local hook
+  entries are unchanged.
+- **The SDKs move to 0.3.0 and this release publishes them** (npm `@superbased/sdk` and
+  `@superbased/feedback-widget`, PyPI `superbased-sdk`, Go `sdk/go/v0.3.0`). 1.45.0 carried the
+  SDK work in source but published nothing, because the version had not moved: runs, usage
+  limits, tool guards, token counting, the quota and usage-ledger client and the app approvals
+  client. The Java SDK's version moves to 0.3.0 too; it is still not on Maven Central.
+
+### Added
+
+- **The assistant's own credentials** (scoped tokens). See `docs/assistant.md` "The assistant's
+  own credentials".
+  - **An assistant credential** is minted when a member consents, from the areas they picked,
+    intersected with their own permissions. It is a server-held record, never a bearer, and a
+    promotion never widens it. It ends when the member withdraws consent, changes the picker
+    (it is replaced), deletes it, leaves the organization, an admin turns it off, or after 90
+    days unused (a re-mint from the stored selection is silent).
+  - **A turn key** is minted for each turn and revoked when the turn ends. Every read is an
+    ordinary API request through the org server's token gate, which narrows the member's live
+    permissions to the key's scopes. Its only POSTs are a closed list of reads (lint, validate,
+    simulate).
+  - **An exec key** is minted for the approver at approval, bound to that one proposal and the
+    routes its plan calls. The step-up is judged once, at approval. Super-admin is re-read on
+    every call, so a seat that moves mid-run stops the next call.
+  - **The audit names the token.** Every audit row a request writes through a token carries a
+    `via` (`api_token`, `assistant` with the credential, `assistant_approval` with the proposal),
+    inside the audit chain; the side audit tables carry it in their own column.
+- **The consent picker on single-organization servers.** It now shows there too, without the
+  sub-processor disclosure, and a member who has not chosen gets a recorded default of every
+  area.
+- **Credential off switches in the org dashboard.** On the Assistant page a member sees their
+  credential and can turn the assistant off for themselves (re-consenting undoes it). People >
+  Members has an "Assistant access" action for an admin to turn it off for a member, which only
+  an admin can undo. While the credential is off, the chat is hidden.
+- **Two RBAC keys, `write:evals` and `write:analytics`**, for the evaluation and analytics write
+  routes that were admin-only before. Migration 0659 grants both to the builtin admin; no other
+  role gets them.
+- **The superbased Claude Code plugin works in a Claude Code cloud session.** When the plugin
+  sees a cloud session, it installs the observer release pinned for it from npm and ships the
+  session to the destination it is given. An organization forces the plugin for every member
+  through Claude's server-managed settings; an individual turns it on for their account. See
+  `docs/cloud-sessions.md` "The superbased plugin in cloud sessions".
+- **The org cloud capture token.** An admin with `admin:bearers` mints it on Settings > Cloud
+  sessions > Cloud capture (`sbocc_...`, ingest only, 30 days by default, two live at once for
+  rotation). The card renders the managed-settings block to paste into Claude. Each batch names
+  the member it claims (`X-SBO-Claimed-Email`) and must match a current active member, or it is
+  refused with one generic answer. Claimed sessions and every row they bring are marked as
+  claimed, and every spend surface says "includes $X claimed cloud usage". **Claimed usage counts
+  toward the member's budgets and their enforcement.** Per-token rate limits and per-claim daily
+  quotas apply, and whether content is kept is decided per claim (a member with a managed
+  enrolment gets full content, anyone else is stripped to metadata).
+- **The sealed relay for individuals** (opt-in). Settings > Cloud Intelligence > "Claude Code
+  cloud sessions" > "Add to Claude", or `observer cloud relay enable`, shows a consent screen
+  first. A cloud session's batches are sealed to this machine's key with a sender check only this
+  machine and the cloud environment can make, so the relay at `relay.superbased.app` can neither
+  read nor forge them. This machine collects them about every 2 minutes; the relay keeps a batch
+  at most 7 days. `observer cloud relay status|pull|disable` manage it.
+- **"Guard cloud sessions"**, off by default. Without it, cloud hooks capture only and never
+  block. When it is on (`SBO_CLOUD_SESSION_GUARD=guard`), the observer in the cloud session runs
+  its built-in guard: a prompt that looks like it holds a secret is blocked (it asks once), and
+  risky tool calls are recorded but not blocked unless that environment's own observer
+  configuration sets guard mode to enforce. The organization's guard policy is not delivered to
+  cloud sessions yet.
+- **Staff control of the hosted setup assistant's provider, model and harness.** superbased.app
+  staff choose them on the staff console, which offers only choices every host can serve and
+  prices the worst case of a turn at the chosen model. The harnesses are pi (the default),
+  claude-code and codex, all on the platform key. Choosing a provider other than Anthropic shows
+  staff a plain warning that does not block the save, and asks every member to consent again.
+  Self-hosted org servers are unchanged.
+
+### Changed
+
+- **Tools removed from the assistant**: restarting the org server, the four update-mirror writes
+  (import an artifact, publish a manifest, create and move a rollout) and renaming the
+  organization. They stay operator actions in the dashboard and the CLI.
+- **186 session-gated routes, plus 20 that used to be admin-only with no key, now accept a
+  token.** Each of the 20 takes its narrowest existing key plus the admin role, the same floor as
+  the browser. Seven routes stay session-only: the four update-mirror writes, seal status,
+  restart and server info.
+- **More of the assistant works on the hosted service.** Seventeen more read tools, among them the
+  policy reads (`list_policy_families`, `policy_current`) that answered "not found", now run on
+  hosted organizations, which brings the tools offered there to 154 of 317. The consent picker
+  says how much of each area the hosted service offers, and the assistant names a tool the
+  hosted service does not offer yet instead of saying it was not found.
+- **A managed machine judges through the organization by default.** A machine enrolled under
+  managed tenancy whose enterprise-content grant is in force, and which names no judge of its own,
+  now sends judged admission and output checks to the organization's admission judge through the
+  org relay, instead of refusing every judged policy version. Publishing a judged policy warns
+  when machines cannot judge it, and the policy page shows which machines accepted it. See
+  `docs/admission-setup.md` §5.
+- **A strict admission policy now refuses a judged check when no judge exists.** "Strict" (and a
+  criterion's "Fail closed") used to cover only a judge that errors or times out; with no judge
+  wired at all, a judged criterion was admitted and marked not enforced. It now refuses, recorded
+  `no-judge` with `judge_unavailable`. This applies to a machine with no judge of its own and no
+  org route (an individual machine without `use_org_relay`, or a managed machine whose
+  enterprise-content grant is not in force or has lapsed). Input admission now matches the
+  output guard (`admission.output`), which already refused in that case. An open (non-strict)
+  policy is unchanged: it admits, marked not enforced.
+- **The admission policy editor lists machines only to a holder of `admin:fleet`.** The
+  per-machine rows of `GET /api/org/policy-resource/admission.input/state` name developers, so a
+  policy author without Machines and telemetry (and the org assistant acting for one) gets the
+  counts only.
+- **Release tooling: carried gate records.** A release's gate can carry the results of a green
+  full gate on an earlier base instead of re-running every unit, when the base is at or after the
+  latest release tag. The release scripts and the production fetch accept such a record and
+  check its base.
+
+### Fixed
+
+- **A cloud session batch could overwrite a machine's cache events on the org server.** A batch
+  sent with a member's ship token reused the node's event ids, so it could rewrite the rows of
+  the same ids a machine had pushed. Cloud batches now use their own id range.
+- **The Python SDK's CrewAI conformance test failed** after CrewAI 1.15.46 added four Agent
+  fields, which the CrewAI instrumentor writes into the span's `input.value`. That attribute is
+  content, so `capture_content=False` removes it; the test's CrewAI version is now capped at the
+  release its fixture was recorded against.
+- **A built `observer-cloud` binary was tracked at the repository root** and shipped in the public
+  tree from v1.44.0 to v1.46.0. It held no keys or tokens. It is removed and ignored.
+
+## [1.46.0] - 2026-11-30
+
+Minor release on the `stable` channel (npm dist-tags `latest` and `stable`, PyPI, the VS Code
+Marketplace and Open VSX). Everything below is new since 1.45.0.
+
+The headline is superbased's hosted organizations. The org admin assistant now works on a hosted
+organization, in a floating panel on every page of the org dashboard, and can set up the AI
+gateway for you. The AI gateway is on by default for every hosted organization whose plan
+includes it, with twelve providers to choose from. On a Personal Free organization the
+assistant runs on superbased's own model, so it needs no key of yours, and the gateway needs the
+owner's verified email.
+
+The release also:
+- adds `observer aigateway`, a command to set up your organization's AI gateway from a signed-in
+  machine, with matching MCP tools that are off by default;
+- lets a Gemini client send its key in the `x-goog-api-key` header;
+- carries the fixes left over from the 1.45.0 end-to-end test.
+
+Like 1.37.x to 1.45.0 it needs macOS 13 Ventura or later: a Mac on macOS 12 stays on v1.36.0.
+
+Price snapshot: 2026-09-17 (aws us-east-1, azure eastus2, gcp us-central1)
+
+### Upgrade notes
+
+- **Org servers run PostgreSQL migrations 0648, 0650, 0651 and 0652** (4 steps; 0644 to 0647 and
+  0649 were reserved and not used).
+  - 0648 (contract) adds the hosted setup assistant's spend and hold tables. They are host-only
+    tables and carry amounts and token counts, never content or a member.
+  - 0650 (expand) adds each member's assistant consent and the organization's choice of agent.
+  - 0651 (contract) replaces the tenancy installer so it covers those four tables.
+  - 0652 (expand) adds `org_members.platform_email_verified_at`, the Personal Free email gate's
+    source. Its default is a constant, so no row is rewritten.
+  - The org SQLite lineage stays frozen: no server process opens a SQLite org database.
+- **No node migration.** The node's push is unchanged.
+- **The hosted cloud runs migrations 0160 and 0161**, which let staff store the setup
+  assistant's settings in the signed availability envelope. 0160 adds the wider CHECK as NOT
+  VALID and 0161 validates it. Self-hosted org servers do not use the cloud database.
+- **A self-hosted org server is unchanged until an admin acts.** The hosted setup assistant's
+  `[platform.assistant]` settings are off by default and apply only to superbased's hosted
+  servers. The harness gateway's new tenant-required mode applies only when
+  `GATEWAY_REQUIRE_TENANT` is set.
+- **The SDKs stay at 0.2.0 in this release.** Nothing changed in the SDK source, so this release
+  publishes no new npm, PyPI or Go SDK package.
+
+### Added
+
+- **The org admin assistant on hosted organizations.**
+  - The assistant's chat and its Approvals inbox now work on superbased's hosted organizations.
+    Every call runs inside the organization's own data, an approved change runs as the member
+    who approved it, and a tool the hosted server cannot run for one organization is refused in
+    plain words.
+  - **A floating, dockable Assistant panel on every page of the org dashboard**, opened from the
+    round Obs launcher at the bottom right. It floats and resizes from any edge, docks to the
+    left or right as a full-height drawer, minimizes back to the launcher, and is a full-screen
+    sheet on a phone. Cmd/Ctrl + . toggles it and Esc closes it. The panel remembers its layout
+    and your last conversation in this browser.
+  - **Consent on first open.** Each member picks which areas the assistant may look at and
+    accepts a disclosure that names Anthropic as the sub-processor. Nothing is ticked by default.
+    Consent only narrows what the assistant may use: it never grants more than the member's role
+    allows. A member can change or withdraw it later.
+  - **A free setup assistant on Personal Free organizations.** It runs on superbased's own model
+    through a sidecar that holds superbased's platform key, so the organization needs no key of
+    its own. It allows 20 questions a month and one question at a time, with a daily spend cap
+    per organization and across all organizations. When a cap is reached the assistant says so
+    plainly, and an organization that has set up its own AI provider is never metered this way.
+    If the setup assistant's service is down, it says the assistant is unavailable right now,
+    with no internal address or error. A turn that ends for a real reason, such as a time limit,
+    a tool loop or a provider error, says that reason in plain words. Where an organization has
+    chosen its own agent, the agent picker lists the free setup assistant as off and says how to
+    switch back.
+  - **The agent choice.** Settings > Assistant picks the agent: superbased's platform agent by
+    default, or the organization's own registered remote gateway and AI provider.
+  - **Set up with my agent** on the node dashboard (Settings > MCP) opens a dashboard terminal
+    where your own coding agent works through a setup task with the Observer MCP tools. Like
+    every launch, an agent's request to start it is held for you to confirm.
+- **The assistant sets up the AI gateway.** It lists the providers the gateway supports and your
+  upstreams, adds or updates an upstream, disables one (after your approval), mints an app key
+  (after your approval; only the approver sees it) and explains how to point an app at the
+  gateway. A provider key never goes through the assistant: it refuses a key-shaped value, and a
+  link opens the upstream's form on the dashboard with the key field ready.
+- **A credential pasted into the assistant is replaced by `[redacted credential]`** before the
+  message, or a session title drafted from it, is stored or sent to the model. The assistant tells
+  you it did so and asks you to rotate the key.
+- **The AI gateway on hosted organizations.** It is on by default for every hosted organization
+  whose plan includes it. Staff can turn it off for one organization. That per-organization
+  exception is behind a cloud switch that is off by default, and staff turn the switch on after
+  every host has rolled to this release. On Personal Free, the gateway answers only when the
+  organization's owner has signed in to the dashboard with a verified superbased account email.
+  Until then it refuses with `email_unverified`, and the Plan and usage card says why and what to
+  do.
+- **Twelve providers on the hosted gateway**: Anthropic, OpenAI, Google Gemini, Groq, Mistral,
+  Together AI, Fireworks AI, DeepSeek, xAI, Cerebras, OpenRouter and Azure OpenAI. Bedrock, Vertex,
+  local and custom upstreams stay self-hosted only. The gateway and Intelligence provider
+  pickers share one grouped, searchable list, and the Intelligence AI providers form saves the
+  provider and its key with one button.
+- **`observer aigateway`** sets up the AI gateway of the organization this machine is signed in
+  to. Its subcommands are `status`, `providers`, `setup --provider`, `upstreams list`,
+  `upstreams add`, `upstreams disable`, `keys mint`, `policy show`, `policy set`, `env` and
+  `token set`, `token status` and `token clear`. It takes an organization admin API token from
+  stdin, an owner-only file, `OBSERVER_ORG_API_TOKEN` or the keychain, never from the command
+  line. A minted gateway key is written to an owner-only file and never printed. `env` prints no
+  `GEMINI_API_KEY` line: Google's Python SDK reads that variable but not the gateway's base URL,
+  so it would send the gateway key to Google. For Gemini it prints the base URL and a note to set
+  the base URL and the gateway key in code. The guard denies every change and the kept token to
+  an AI agent's own shell. Its changes need an admin API token carrying `admin:aigateway`; a
+  server that sets `[auth].privileged_step_up` (the hosted service does) refuses them to a token
+  (`403 step_up_required`), and they are then made in the dashboard with a fresh multi-factor
+  sign-in. See `docs/aigateway-cli.md`.
+- **`aigateway_*` MCP tools**, off by default (`[aigateway].mcp_tools = true` turns them on, on a
+  signed-in machine). They read the gateway and, for each change or key step, hand you the
+  terminal command to run instead of making the change themselves. They refuse key-shaped
+  arguments.
+- **A Gemini client can send its key in `x-goog-api-key`**, the header Google's SDKs use, on the
+  gateway's Gemini native paths. `x-api-key` and a bearer token still take precedence, and the
+  header is never forwarded: the provider gets only the organization's own key. The native paths
+  take a member's own gateway key, not an app key, so the gateway's Setup page offers no native
+  Gemini snippet for the app keys it mints. It points an app at Gemini's OpenAI-compatible route
+  instead.
+
+### Changed
+
+- **Hosted gateways have a platform-wide request ceiling** of 200 requests a second per replica.
+  Above it a call is refused with 503 `aigw_platform_busy` and a `Retry-After` header. The
+  ceiling counts only calls the gateway admitted: a call with an unknown key, or one refused for
+  its plan, email or quota, does not spend it.
+- **Tokenomics price capture.** The 2026-11-29 maker capture is staged for the signed pricing
+  feed: GPT-6.2 Astra and Sol, Gemini 4 Neon and Hydrogen, qwen4-max, and the cache-write rates
+  the GPT-6 family was missing. It reaches nodes through the signed pricing feed once it is
+  approved, not through this release's binary.
+
+### Fixed
+
+- **An AI gateway realtime session closed near its budget cap after a response finished.** A
+  client event sent right after `response.done` was reserved while the finished response still
+  counted at its worst case. The gateway now waits for that response to settle first.
+- **The held card for an agent-launched LLM red team was wrong and unreadable.** It said "an agent
+  assesses a project" and showed a hash and raw JSON. It now says what the run sends, to which
+  target, which model and key variable it uses (never the key), how many tokens it plans at
+  worst and what it may cost. A launch the rules would refuse, or that the run history cannot
+  record, is refused at once instead of being held.
+- **A developer key's admission refusal after a judge failure** names the failure in plain words
+  and its code (`no-judge`, `judge_unavailable`), without the internal error chain.
+- **Smaller dashboard fixes from the 1.45.0 end-to-end test**: an enforced refusal after a judge
+  failure reads "blocked", never "not enforced"; the node top bar shows the page name from 1,280
+  px; a refused policy publish reads as one sentence; replay says when per-criterion counts need
+  the content permission; the routing group form's inputs have labels; Policies skips reads a
+  member's permissions rule out; and the Judge tile reads "No judge set up".
+- **The SARIF export's driver name** is lowercase "superbased org security evidence".
+
+## [1.45.0] - 2026-11-29
+
+Minor release on the `stable` channel (npm dist-tags `latest` and `stable`, PyPI, the VS Code
+Marketplace and Open VSX). Everything below is new since 1.44.0.
+
+The headline is the self-hosted org server's AI gateway. Three waves of work turn it from a
+budget-and-admission proxy into a full gateway: routing with fallback, auto models and
+translation between provider wires; budgets on any window, rate limits and per-run limits;
+output checks and detectors; a tamper-evident call record; a response cache; workspaces; HTTP
+relay targets; realtime sessions; MCP code mode; a prompt playground; app approvals; and
+replaying a policy against recorded traffic. Almost every one of these is off until an org admin
+turns it on, and most of them run on a self-hosted org server only: superbased's hosted
+organizations do not have the AI gateway yet.
+
+The release also:
+- adds an LLM red team to the security assessments (a fixed attack pack sent to a model target
+  you name);
+- reorganizes AI Apps policies on the org dashboard into one Policies page with a Verdicts list;
+- fixes an enforce admission policy that failed open after AI Apps was turned on without a restart;
+- carries the fixes from a code review and an end-to-end test of the whole release candidate.
+
+Like 1.37.x to 1.44.0 it needs macOS 13 Ventura or later: a Mac on macOS 12 stays on v1.36.0.
+
+Price snapshot: 2026-09-17 (aws us-east-1, azure eastus2, gcp us-central1)
+
+### Upgrade notes
+
+- **Org servers run PostgreSQL migrations 0579 to 0643** (57 steps; the numbers between them
+  that have no file were reserved and not used).
+  - 48 are labelled expand: new tables and columns for the gateway's routing, rate limits,
+    leases, runs, detectors, response cache, audit chain, workspaces, relay targets, realtime
+    policy, placement, approvals, replay, the playground and the sandbox compute ledger, plus the
+    org audit log's hash chain (0608 to 0610).
+  - 8 are labelled contract: the tenancy installer is replaced three times (0585, 0613, 0639),
+    and five steps swap a CHECK constraint for a wider one (0590 budget periods and scopes, 0603
+    the cache usage source, 0611 the MCP budget calendar rule, 0619 the MCP catalogue mode, 0627
+    the `workspace` budget scope). Each step's header records why the release still running keeps
+    working on it.
+  - 0643 is a data step: it grants the new `read:admission_verdicts` permission to the built-in
+    Policy Admin role.
+  - The frozen org SQLite lineage records the wave 1 and wave 2 steps as 393 to 423. No server
+    process opens a SQLite org database; wave 3 steps are PostgreSQL only.
+- **No node migration and no cloud migration.** The node's push is unchanged. The signed budget
+  pull (`GET /api/agent/budget`) gains gateway ledger fields, served only to a node that asks for
+  them, so an older node gets exactly the body it got before.
+- **The org audit log becomes a hash chain** (0608 to 0610). Rows written before this release
+  stay outside the chain and are reported as predating it.
+- **Every new gateway feature starts off.** Upgrading changes nothing about how existing gateway
+  keys, budgets and admission policies behave until an admin turns a feature on. The exceptions
+  are fixes, listed under Fixed.
+- **The SDKs stay at 0.2.0 in this release.** The SDK source in this tree gains approvals, run
+  limits, quota and tool-guard helpers, but the npm, PyPI and Go SDK packages are published only
+  when the SDK version is raised, so this release publishes nothing new for them.
+
+### Added
+
+- **Routing on the AI gateway.**
+  - **Upstream groups** pick among an organization's upstreams by weight, priority, lowest
+    latency or fewest requests in flight, with a retry table. Retries and fallback happen only
+    before any byte reaches the app. Triggers that may already have been billed (a timeout or a
+    reset after the request was sent) are off by default.
+  - **Model aliases** map the model a request names to a group, a model or both, before the model
+    policy, so the policy checks the model that will run.
+  - **Downgrade rules** send a request to a cheaper group when a soft budget cap is exceeded,
+    only when the cheaper group's worst case fits in what was already reserved. A hard cap still
+    refuses.
+  - **Auto models**: a virtual model name (for example `auto`) planned over an explicit pool of
+    upstream and model pairs, by cost, quality (eval pass rate), latency or a balance of the
+    three, with an optional quality floor and price ceiling. Nothing outside the pool is tried.
+  - **Format translation** between OpenAI chat completions, Anthropic messages and Gemini
+    generateContent, request and response, buffered and streamed, so a fallback can cross
+    providers. A feature the target wire cannot express is refused before anything is sent and is
+    not billed. Usage and cost are always the provider's own.
+  - **Data control and region rules**: require zero data retention (or self-hosted) and limit
+    upstreams to a list of jurisdictions you declare per upstream. These enforce your
+    declarations; the gateway does not check what a provider keeps or where it runs.
+- **Budgets and limits on the AI gateway.**
+  - Budget periods: calendar day, week, month and quarter, lifetime, a custom range, or the last
+    N days. A request count is a new cap unit, beside dollars and tokens. Caps can be reset by
+    hand, clamp an answer's output to what is left (off by default), and carry signed webhooks and
+    threshold alerts.
+  - A customer quota API for an app's own end users.
+  - Requests and tokens per minute per key, exact concurrency limits and priority classes.
+  - **Lease mode** for a hard cap: each replica serves calls from a small slice of the cap in
+    memory. The cap may be passed by a stated bound if replicas stop without reporting; strict
+    mode, the default, never passes it.
+  - **Runs**: a run id on a request groups its calls, with caps on dollars, requests and wall
+    clock, parent runs, and a kill switch. A run's cost adds its model calls, relay calls and code
+    mode sandbox executions, the last at compute rates your organization sets.
+  - **One ledger** across the gateway and a managed node: a turn that went through the gateway is
+    counted by the gateway, every other turn by the node, so a budget both enforce counts each
+    unit once.
+- **Output checks and detectors.**
+  - An output policy (`admission.output`) checks a model's answer and its tool calls, on the AI
+    gateway and on the node's app lane (`/up`), streamed or buffered, and can redact or block.
+  - Built-in criteria for personal data and credentials (no judge call), six judged harm
+    categories, and more jailbreak heuristics.
+  - External detectors your organization configures under AI gateway > Detectors.
+  - The admission judge rejects an incomplete or unreadable verdict, judges a long request in full
+    in windows, and asks once more for JSON only when a reply comes wrapped in prose.
+  - Egress markers also match the decoded text of a streamed answer, so a marker split across two
+    stream events or behind a JSON escape is caught.
+- **A tamper-evident call record.** Gateway call records form a per-organization hash chain with
+  signed anchors, checked by `observer-org audit verify-chain`. The runbook states what it does not
+  protect: rows after the newest anchor, and a server with no signing key, which has no anchors.
+- **A response cache** (off by default): exact answers, and optionally similar answers through
+  your own embeddings upstream, sealed with your organization's key and checked again by your
+  current output policy before they are served.
+- **Workspaces** group an organization's gateway keys and upstreams, with their own allowed
+  models and a `workspace` budget scope. Teams can now have a parent team.
+- **HTTP relay targets** let an app call a third-party HTTPS service through the gateway with the
+  organization's credential, at a per-call price you state, on its budgets. A target is stored
+  off, and turning it on needs an acknowledgement that content and the credential go to that third
+  party.
+- **Realtime sessions** (WebSocket, single-org servers only, off by default) are metered per
+  response and guarded on their text and transcripts. They were tested against a mock provider
+  only. superbased ships no audio prices yet: an audio session needs audio rates in your price
+  book.
+- **MCP gateway: catalogue modes, code mode, hosted stdio and OpenAPI sources.** A virtual
+  server can offer its full catalogue, a search mode, or code mode, where an agent's code runs in a
+  sandbox on the organization's own server (observer-mcpgw). MCP grants gain argument conditions.
+- **A prompt playground** on the org dashboard runs prompts, typed or from the prompt registry, up
+  to four variants side by side, through the organization's own gateway as ordinary booked calls,
+  and evaluates a prompt version on a dataset. It is off until an admin turns it on.
+- **App approvals.** An app can ask a person to decide an admission `ask` (`"defer": true` on
+  admit) instead of being refused. Off by default.
+- **Admission replay** runs a draft or published policy against the recorded admission checks of a
+  window and shows what would have changed.
+- **Identity and keys on the gateway**: a verified end-user token per app key, scoped admin API
+  tokens for the org server, key tags, a model list per key, and self-minted keys.
+- **Providers**: provider rows for Groq, Mistral, Together AI, Fireworks AI, DeepSeek, xAI and
+  Cerebras (OpenAI-compatible) and a native Gemini kind on self-hosted servers, AWS Bedrock and
+  Google Vertex as provider extensions, cloud identities
+  (AWS roles, Azure managed identity and federation, GCP workload identity) instead of keys, media
+  pricing units and a Catalog tab.
+- **Gateway observability**: a `/metrics` endpoint behind a bearer token (off by default), one span
+  per gateway request, OTLP forwarding to your own collector, and online eval regression alerts.
+- **The Helm chart gains an `aigateway` role.**
+- **The LLM red team** in the security assessments (`llm_red_team`): superbased sends a fixed pack
+  of 56 attacks in five OWASP LLM categories and 18 ordinary requests to one target you name,
+  reads each answer with fixed rules, and writes the usual assessment files. It measures the model
+  and its guards, not your app's own prompts, code or tools. Runs can be compared, and a run can
+  suggest policy changes.
+- **Policies and Verdicts on the org dashboard.** AI apps > Policies has four tabs (Input
+  admission, Output checks, Egress, Gateway rules), each saying where it is enforced, with a model
+  allow-list editor. Verdicts lists every admission verdict with its service, key label and
+  criterion, and links to its span. A Policy Admin can read verdicts through the new
+  `read:admission_verdicts` permission; reading a verdict's content still needs `read:content`.
+- **Traces can be filtered by whether they hold a model call**, on the node and the org dashboards.
+
+### Changed
+
+- **Saving an admission or output policy shows what changes**, asks again before it lowers
+  protection, and refuses to save when the version in force cannot be read.
+- **The node dashboard marks each page as Coding agents or Your AI apps**, and its top bar is
+  simpler: the density control is one Compact switch under Settings > General > Appearance.
+- **Stale banners are gone.** The two 1.37.0 announcements no longer show, and an announcement can
+  now link to a page of the dashboard.
+
+### Fixed
+
+- **An enforce admission policy failed open after AI Apps was turned on without a restart.** The
+  SDK's admission check answered allow until the daemon restarted, so a message the policy denies
+  reached the model with no verdict recorded. It now follows the policy at once.
+- **Gateway admin writes decode strictly**: an unknown key is refused with 400 instead of storing
+  an empty document.
+- **Admission replay matches SDK verdicts**: it compares against the text that was judged, not the
+  stored JSON envelope.
+- **The Routes & fallback tab is shown** on the org dashboard's AI gateway pages.
+- **The LLM red team's app lane target uses the port the daemon actually binds.**
+- **Smaller AI gateway and first-run fixes**: audit totals that read $0 beside nonzero rows, the
+  admission summary missing the published policy, a "Shared with your organization" label on a
+  never-enrolled node, Get started counting a tool that is not installed, a first-run SDK message
+  that was wrong, a dead-end "Turn on AI Apps" on a managed machine, upstream names shown in place
+  of ids, the Setup hint for an empty path prefix, and budget run-out dates that need a day of data.
+- **Adapters read their relocation variables through the isolated home** (Autohand, Mistral Code,
+  Cline CLI, Muse, VT Code and the XDG directories), so a process with an isolated home no longer
+  watches the real user's store.
+- **The security exports name the vendor `superbased`** in CEF lines.
+
 ## [1.44.0] - 2026-11-25
 
 Minor release on the `stable` channel (npm dist-tags `latest` and `stable`, PyPI, the VS Code

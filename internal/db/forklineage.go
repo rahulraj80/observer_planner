@@ -129,10 +129,40 @@ func reconcileForkLineage(ctx context.Context, conn *sql.Conn) error {
 	if started {
 		return nil
 	}
-	if err := reconcileOldGenerations(ctx, conn); err != nil {
+	upstream262, err := upstreamRan262(ctx, conn)
+	if err != nil {
 		return err
 	}
+	if err := reconcileOldGenerations(ctx, conn, upstream262); err != nil {
+		return err
+	}
+	if upstream262 {
+		// An upstream binary (v1.45.0 or later) ran its own 262 on this
+		// store, so the 262 record is upstream's and no fork step is
+		// recorded at 262-270 (upstream would have skipped its 262 over the
+		// fork's record and never created cloud_relay_state).
+		return nil
+	}
 	return sqlitetrack.Transition(ctx, conn, forkTrackTransition, forkTableExists)
+}
+
+// upstreamStep262Table is the table upstream's own step 262
+// (262_cloud_relay_state.sql, v1.45.0) creates. No pre-track fork build ever
+// created it, so on a store that holds it a 'migration:262' record is
+// upstream's step, not the fork's: neither the 249-257 generation's next nor
+// a fork step for forkTrackTransition to move.
+const upstreamStep262Table = "cloud_relay_state"
+
+// upstreamRan262 reports whether upstream's own step 262 has run on the store.
+func upstreamRan262(ctx context.Context, conn *sql.Conn) (bool, error) {
+	var n int
+	if err := conn.QueryRowContext(
+		ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, upstreamStep262Table,
+	).Scan(&n); err != nil {
+		return false, fmt.Errorf("db.reconcileForkLineage: probe upstream 262: %w", err)
+	}
+	return n > 0, nil
 }
 
 // forkTrackFor returns the fork track that goes with an upstream lineage:
@@ -178,7 +208,11 @@ func applyForkTrack(ctx context.Context, conn *sql.Conn, track fs.FS) error {
 // reconcileOldGenerations rewinds a store written by an old fork generation
 // to that generation's base, inside the caller's migration transaction, so a
 // failure later in the batch rolls the rewind back too.
-func reconcileOldGenerations(ctx context.Context, conn *sql.Conn) error {
+//
+// upstream262 says a 'migration:262' record is upstream's own step
+// (upstreamRan262), so it does not show that a store left the 249-257
+// generation.
+func reconcileOldGenerations(ctx context.Context, conn *sql.Conn, upstream262 bool) error {
 	var ledgered int
 	if err := conn.QueryRowContext(
 		ctx,
@@ -202,7 +236,7 @@ func reconcileOldGenerations(ctx context.Context, conn *sql.Conn) error {
 		if (g.marker != 0) != (ledgered > 0) {
 			continue
 		}
-		matches, err := g.wrote(ctx, conn, applied, movedKeys(i))
+		matches, err := g.wrote(ctx, conn, applied, movedKeys(i, upstream262))
 		if err != nil {
 			return err
 		}
@@ -259,11 +293,12 @@ func (g forkGeneration) wrote(ctx context.Context, conn *sql.Conn, applied int, 
 // movedKeys are the step records that show a store has left the ledgered
 // generation at index i: its own next, and the next of every later ledgered
 // generation (whose rewind deletes the earlier next record, which lies in
-// its range).
-func movedKeys(i int) []string {
+// its range). With upstream262 set, the 262 record is upstream's own step
+// and is not one of them.
+func movedKeys(i int, upstream262 bool) []string {
 	var out []string
 	for _, g := range forkGenerations[i:] {
-		if g.marker != 0 {
+		if g.marker != 0 && !(upstream262 && g.next == 262) {
 			out = append(out, migplan.StepKey(g.next))
 		}
 	}

@@ -145,6 +145,16 @@ linters:
         text: (judgeKindMachine|judgeKindOrg|judgeEndpointHost)
         linters:
           - unused
+      # v1.47.0 snapshot: same gap (files identical to upstream's; the
+      # callers are not in the public snapshot).
+      - path: cmd/observer/judge_wire\.go
+        text: judgeTurnRequest
+        linters:
+          - unused
+      - path: cmd/observer/apps_lane_reload_test\.go
+        text: serveLaneRequest
+        linters:
+          - unused
     # Same list for linters and formatters (see formatters.exclusions.paths).
     paths: &excluded-paths
       - testdata

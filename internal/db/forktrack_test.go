@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io/fs"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -40,9 +41,12 @@ func assertPlannerForkTrackApplied(t *testing.T, d *sql.DB) {
 	}
 }
 
-// plannerUpstreamLineage is this build's upstream lineage (no fork step),
-// plus a later upstream release's own 262-271 when later is set (each a
-// plain CREATE TABLE, so running one twice fails).
+// plannerUpstreamLineage is upstream's lineage through 261 (what the
+// pre-track fork builds carried, no fork step), plus a synthetic later
+// upstream release's own 262-271 when later is set (each a plain CREATE TABLE,
+// so running one twice fails). This build's real upstream 262 onward (v1.45.0
+// and later) is left out: the synthetic steps stand in for it here, and
+// TestForkTrackTransitionOnDeployedStore runs the real lineage.
 func plannerUpstreamLineage(t *testing.T, later bool) fstest.MapFS {
 	t.Helper()
 	out := fstest.MapFS{}
@@ -51,6 +55,9 @@ func plannerUpstreamLineage(t *testing.T, later bool) fstest.MapFS {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
+		if e.version > forkTrackTransition.Base {
+			continue
+		}
 		b, err := fs.ReadFile(migrations.Files, e.filename)
 		if err != nil {
 			t.Fatal(err)
@@ -106,6 +113,28 @@ func plannerSchema(t *testing.T, d *sql.DB) string {
 	return b.String()
 }
 
+// plannerSchemaObjects is plannerSchema keyed by "type name".
+func plannerSchemaObjects(t *testing.T, d *sql.DB) map[string]string {
+	t.Helper()
+	rows, err := d.Query(`SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var typ, name, tbl, text string
+		if err := rows.Scan(&typ, &name, &tbl, &text); err != nil {
+			t.Fatal(err)
+		}
+		out[typ+" "+name] = tbl + "\n" + text
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func plannerTableExists(t *testing.T, d *sql.DB, name string) bool {
 	t.Helper()
 	var n int
@@ -116,13 +145,26 @@ func plannerTableExists(t *testing.T, d *sql.DB, name string) bool {
 }
 
 // TestForkTrackTransitionOnDeployedStore: the 262-270 records move to
-// fork-track F001-F009 without any fork step running again, the version
-// record goes back to 261, the schema is unchanged and equals a fresh
-// store's, and the store settles.
+// fork-track F001-F009 without any fork step running again, upstream's own
+// steps from 262 on (this build's lineage) then run once, every object the
+// store had is unchanged, the schema equals a fresh store's, and the store
+// settles.
 func TestForkTrackTransitionOnDeployedStore(t *testing.T) {
 	ctx := context.Background()
 	d := stagePlannerPreTrackStore(t)
-	before := plannerSchema(t, d)
+	before := plannerSchemaObjects(t, d)
+	entries, err := readMigrationEntries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstreamOwn := map[int]bool{}
+	head := 0
+	for _, e := range entries {
+		head = max(head, e.version)
+		if e.version > forkTrackTransition.Base {
+			upstreamOwn[e.version] = true
+		}
+	}
 	var ran []string
 	forkStepRan = func(file string) { ran = append(ran, file) }
 	t.Cleanup(func() { forkStepRan = nil })
@@ -134,16 +176,31 @@ func TestForkTrackTransitionOnDeployedStore(t *testing.T) {
 	}
 	meta := ledgertest.Meta(t, d)
 	for v := 262; v <= 270; v++ {
-		if got, ok := meta[migplan.StepKey(v)]; ok {
+		got, ok := meta[migplan.StepKey(v)]
+		if upstreamOwn[v] {
+			// upstream's own step at this number (262_cloud_relay_state,
+			// v1.45.0) ran after the transition freed the number.
+			if got != migplan.RecordApplied {
+				t.Errorf("upstream's own %d record = %q, want applied", v, got)
+			}
+			continue
+		}
+		if ok {
 			t.Errorf("record %d survived (%q)", v, got)
 		}
 	}
-	assertPlannerForkTrackApplied(t, d)
-	if meta[migplan.VersionKey] != "261" || !strings.HasPrefix(meta[forktrack.TransitionKey], "262->F001,") {
-		t.Errorf("version %q, marker %q", meta[migplan.VersionKey], meta[forktrack.TransitionKey])
+	if !plannerTableExists(t, d, upstreamStep262Table) {
+		t.Errorf("upstream's 262 did not run after the transition")
 	}
-	if after := plannerSchema(t, d); after != before {
-		t.Errorf("transition changed the schema")
+	assertPlannerForkTrackApplied(t, d)
+	if meta[migplan.VersionKey] != strconv.Itoa(head) || !strings.HasPrefix(meta[forktrack.TransitionKey], "262->F001,") {
+		t.Errorf("version %q (want %d), marker %q", meta[migplan.VersionKey], head, meta[forktrack.TransitionKey])
+	}
+	after := plannerSchemaObjects(t, d)
+	for name, text := range before {
+		if after[name] != text {
+			t.Errorf("transition changed %s", name)
+		}
 	}
 	fresh := ledgertest.OpenRaw(t)
 	if err := runMigrations(ctx, fresh); err != nil {
@@ -187,6 +244,12 @@ func TestForkTrackLaterUpstream(t *testing.T) {
 			}
 		}
 	}
+	// forkTrackBuild is a fork build from when the track landed (upstream
+	// through 261 plus the fork track); this build's real upstream 262 would
+	// take the number the synthetic later release uses.
+	forkTrackBuild := func(d *sql.DB) error {
+		return runMigrationsTracks(ctx, d, defaultMigrationLockWait, plannerUpstreamLineage(t, false), lateSteps, forkmigrations.Files)
+	}
 	for _, tc := range []struct {
 		name  string
 		stage func(t *testing.T) *sql.DB
@@ -202,7 +265,7 @@ func TestForkTrackLaterUpstream(t *testing.T) {
 		}},
 		{"on the fork track, then a plain upstream binary", func(t *testing.T) *sql.DB {
 			d := stagePlannerPreTrackStore(t)
-			if err := runMigrations(ctx, d); err != nil {
+			if err := forkTrackBuild(d); err != nil {
 				t.Fatal(err)
 			}
 			plain(t, d)
@@ -210,7 +273,7 @@ func TestForkTrackLaterUpstream(t *testing.T) {
 		}},
 		{"fresh, then a plain upstream binary", func(t *testing.T) *sql.DB {
 			d := ledgertest.OpenRaw(t)
-			if err := runMigrations(ctx, d); err != nil {
+			if err := forkTrackBuild(d); err != nil {
 				t.Fatal(err)
 			}
 			if _, ok := ledgertest.Meta(t, d)[forktrack.TransitionKey]; ok {

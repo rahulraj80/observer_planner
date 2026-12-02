@@ -33,6 +33,12 @@ var allowedObsImporters = map[string]bool{
 	"../../cmd/observer/obs_wire_appbudget.go": true,
 	// Lane C8 (R-B15): sets openObsPrompts for `observer obs prompts`.
 	"../../cmd/observer/obs_wire_prompts.go": true,
+	// fix/judged-admission: the governance-driven admission judge route (a
+	// managed node with no judge judges through the org relay) binds an
+	// obs.JudgeBinding resolver onto the shared admission service; only
+	// obs_wire.go's handle and start.go's BindJudgeRoute call reach it, under
+	// obs_wire.go's build tags. Same wiring point.
+	"../../cmd/observer/obs_wire_judgeroute.go": true,
 	// 2026-09-02 (G1-JUDGED-ADM, design §4.6 "sharing the admission engine as
 	// a library"): the two AI-Gateway BINARIES adapt internal/obs/admission.
 	// Evaluate to internal/orgserver/planebadmit's injected Evaluator seam.
@@ -44,6 +50,17 @@ var allowedObsImporters = map[string]bool{
 	// adapts internal/obs/admission.Evaluate to sdkapi's injected
 	// Evaluator seam. cmd-layer wiring only, like the two files above.
 	"../../cmd/observer-org/sdkapi_admission_wire.go": true,
+	// The standalone observer-aigateway binary's copy of that adapter, for
+	// the same app admission gate (orgserver.SingleOrgAppAdmission) the org
+	// server's single-org listener wires. cmd-layer wiring only.
+	"../../cmd/observer-aigateway/sdkapi_admission_wire.go": true,
+	// AI gateway wave 2, lane W2-EXTDET (the GW-3 / E-1 wiring line): each
+	// gateway binary binds an organization's external detectors to the app
+	// gate's per-org engine (admission.WithExternalDetectors). A separate
+	// file because it carries !sbo_omit_org_aigateway (the detector runtime
+	// is the gateway's); cmd-layer wiring only, like the files above.
+	"../../cmd/observer-org/aigateway_extdet.go":       true,
+	"../../cmd/observer-aigateway/aigateway_extdet.go": true,
 }
 
 // TestObsReverseImportBoundary enforces the separability spine (plan §2.3/§11,

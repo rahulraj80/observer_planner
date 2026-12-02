@@ -50,6 +50,9 @@ var noBareUSDAllow = map[string]noBareUSDEntry{
 		"Follow-up: route Briefing/LLM/benefit prose through costtext (docs/plans/CONTINUATION.md)."},
 	"internal/routing/benefit.go": {reason: "observer_planner fork: KNOWN GAP, not yet masked under the developer token display. " +
 		"Follow-up: route Briefing/LLM/benefit prose through costtext (docs/plans/CONTINUATION.md)."},
+	"internal/detectors/meter.go": {reason: "the external detector usage meter (lane W2-EXTDET) prices an organization's " +
+		"detector calls for the AI gateway's admin detectors page (GET /api/org/ai-gateway/detectors/usage, " +
+		"admin:aigateway): an admin surface, where admins always see dollars; no developer surface renders it."},
 	"cmd/observer/advise.go":          {cliRow: "advise"},
 	"cmd/observer/aggregate.go":       {cliRow: "aggregate"},
 	"cmd/observer/backfill.go":        {cliRow: "backfill"},
@@ -111,6 +114,10 @@ var noBareUSDAllow = map[string]noBareUSDEntry{
 		"to build it under the token display."},
 	"internal/oneshot/render.go": {reason: "the one-shot usage report runs only on a machine with no observer " +
 		"state (never enrolled, so dollars) and `observer usage` is a covered row."},
+	"internal/platformassistant/choice.go": {reason: "WorstCaseWords is the superbased staff console's line for a " +
+		"platform assistant model choice (the staff provider/model picker, mirrored by webcloud's staff app): one " +
+		"question's worst case against the org daily dollar cap the staff set. A staff surface, where staff see " +
+		"dollars; no developer surface renders it."},
 	"internal/policy/budget_display.go": {reason: "the ONE owner of the dollar budget and session-spend templates; " +
 		"BudgetReasonWithoutDollars / CostConditionReasonWithoutDollars render the token view."},
 	"internal/remoteauth/argon2.go": {reason: "not money: the PHC string format ($argon2id$...)."},

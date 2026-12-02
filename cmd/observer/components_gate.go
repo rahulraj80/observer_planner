@@ -76,6 +76,7 @@ var daemonLoopComponents = map[string][]string{
 	"codeintel":           {"codeintel"},
 	"cloud-auto-sync":     {"cloud.intelligence"},
 	"cloud-auto-enrich":   {"cloud.intelligence"},
+	"cloud-relay-pull":    {"cloud.intelligence"}, // lane CCP-C: spawns `observer cloud relay pull` while the relay is on
 	"pricing-auto-sync":   {"egress.pricing-feed"},
 	"attach-socket":       {"terminals"},
 	"tailnet-backend":     {"remote"},
@@ -468,7 +469,7 @@ var moduleGates = []moduleGate{
 		// a bad [security] value of an inactive module is set aside by
 		// config.Load (component_sections.go).
 		component: "security",
-		loops:     []string{"security.posture", "security.quickscan", "security.exceptions", "security.notify", "security.assessrelax"},
+		loops:     []string{"security.posture", "security.quickscan", "security.exceptions", "security.notify", "security.assessrelax", "security.assess.llmrt"},
 	},
 	{
 		// Secret detection (security Phase C): the post-write feed, which
