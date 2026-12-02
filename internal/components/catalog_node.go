@@ -1394,6 +1394,34 @@ func terminalRows() []Component {
 		hostedDriverRow("terminals.sandbox.daytona", "Daytona hosted sandboxes (beta)",
 			"Runs sandboxed terminal launches in a Daytona sandbox (a container) on Daytona's machines, through Daytona's REST API and SSH access. Your workspace files are uploaded after you consent once; hooks reach this machine through the capture relay. Beta: built from Daytona's documentation; only a client-level smoke has run with a real account.",
 			"internal/sandboxremote/daytona", []string{"golang.org/x/crypto"}),
+		// The AI Apps SDK's sandbox facility (SDK sandbox build, owner
+		// decision 2026-12-02): an app with a node-issued app token (scope
+		// sdk:sandbox, approved once by a person on the dashboard) creates
+		// boxes on the connected SandHold node through the node. Under the
+		// SandHold omit chain: it has no backend without it.
+		{
+			ID: "apps.sandbox", Class: ClassFeature, Binary: BinaryNode,
+			Title:    "Sandboxes for your AI apps (beta)",
+			About:    "Lets an AI app or chatbot you build run code in a sandbox through this machine: the SDK's sandbox API (create a box, write files, run a command or code with the output streamed back, read files, delete; or one-shot runCode) on the SandHold node this machine is connected to. The app asks the node for an app token and a person approves it once on Terminals > Sandboxes > Apps; the SandHold key or org token never leaves the daemon, and the app only sees box ids and output. A key connection asks the person to agree that the app's files and code leave the machine; an org connection runs on the org's own compute. Each app has a quota (boxes at once, runs per minute, box-minutes per day), its first box on each profile waits for a person, every run is booked (limits granted and clamped, usage recorded), the isolation floor and the org floor apply and a weaker box is deleted, the network is off unless the app asks, and every box is labelled with the app and run so a leftover is swept.",
+			Levels:   lv([]Level{L1, L3}, l1l2l3, "P2"),
+			Packages: []string{"internal/sdksandbox", "internal/sdkapptoken"},
+			Requires: []string{"terminals.sandbox.sandhold"},
+			Surface: Surface{
+				Egress: []Egress{
+					{Host: "<the SandHold node named by observer sandbox connect, or SANDHOLD_URL>", Purpose: "An app's sandbox on the node: create, read and delete its boxes (POST, GET and DELETE /v1/sandboxes), write and read files in them (PUT and GET /v1/sandboxes/{id}/files: only what the app sends), run commands in them (POST /v1/sandboxes/{id}/exec, streamed); the key (or an org member's DPoP-bound token) in a header from the daemon only, never sent to the app", Gate: "an app holding an approved app token with the sdk:sandbox scope, after the person allowed its profile (and, on a key connection, its data leaving the machine)", Trigger: TriggerUserTriggered},
+				},
+				FilesWritten: []string{
+					"~/.observer/sdk-apps/apps.json (owner only: each app's name, scopes, the SHA-256 of its token, its decision, quota, allowed profiles, consent record and box-minutes; never the token)",
+					"~/.observer/sandbox-hosted/ (the spend ledger and one teardown record per box, as for the other hosted rows)",
+				},
+			},
+			Routes:     []string{"/api/sdk/sandbox", "/api/sdk/apps", "/api/sdk/app-token"},
+			ConfigKeys: []string{"terminal", "components"},
+			Ledger:     []string{"SDKSBX-1", "SDKSBX-2", "SDKSBX-3", "SDKSBX-4", "SDKSBX-5", "SDKSBX-6"},
+			Stability:  StabilityPreview,
+			Reach:      ReachOf(StabilityPreview),
+			Distros:    dist(out, off, off, off),
+		},
 		// The org-hosted OpenShell row (tracker F-019, g1-design.md section
 		// 11.4, lane G4): the fourth hosted driver, whose "vendor" is the
 		// organization's own OpenShell gateway behind its validating front.

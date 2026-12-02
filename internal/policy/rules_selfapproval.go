@@ -966,6 +966,14 @@ var guardGrantRoutes = []guardGrantRoute{
 	// also refuses a write an agent's process sent). The GETs are reads, and
 	// choosing an existing profile for a launch is the launch route's.
 	{path: "/api/terminal/sandbox/sandhold/profiles", prefix: true, deletes: true, desc: "the SandHold profile routes, which create, change or delete the sandbox profiles of the person's SandHold account"},
+	// The Apps list of Terminals > Sandboxes (SDK sandbox, owner decision
+	// 2026-12-02, ledger row SDKSBX-2): approving an app's token, allowing
+	// it a sandbox profile, agreeing that its files and code leave this
+	// machine on a key connection, denying, revoking and removing it are the
+	// person's calls (the daemon also refuses a write an agent's process
+	// sent). The GET list is a read, and an app asking for a token
+	// (POST /api/sdk/app-token) only asks: a person approves it here.
+	{path: "/api/sdk/apps", prefix: true, deletes: true, desc: "the SDK app routes, which approve an app's sandbox token, allow its profiles and agree to its data leaving this machine"},
 	// The hosted consent (sandbox terminal gaps, decision SBXD-5's inline
 	// clone consent): its POST records the person's agreement to what a
 	// hosted run sends to the provider (the upload or the clone, the key
