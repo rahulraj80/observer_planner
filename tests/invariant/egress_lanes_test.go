@@ -365,7 +365,7 @@ var egressLanes = []egressLane{
 	},
 	{
 		ID: "proxy.upstream", Pkg: "internal/proxy", Kind: egressRemote,
-		Reaches:  "the AI providers' API hosts and the configured [proxy.upstreams]",
+		Reaches:  "the AI providers' API hosts and the configured [proxy.upstreams], and a CONNECT tunnel to OpenCode Zen's hosts only (opencode.ai and models.opencode.ai, internal/zenpass; ledger ZEN-PASS-1)",
 		Triggers: []egressTrigger{trigProxyRequest},
 		Gate:     "an AI client routed through the proxy (observer init, a launcher, or a managed node's maintained route), or an app pointed at an /up/<id> lane added by the user ([proxy.upstreams], `observer apps lane add`, or the dashboard; the local app lane, hosted AI gateway plan L7, loopback only and off until a lane is added); the proxy forwards what the client sent",
 	},
