@@ -109,6 +109,7 @@ func (c *launchControl) LaunchDetached(ctx context.Context, spec attachsock.Laun
 	n, err := agentlaunch.Normalize(agentlaunch.Request{
 		Tool: spec.Tool, Project: spec.Project, Sandbox: spec.Sandbox,
 		Workspace: spec.Workspace, Remote: spec.Remote, Branch: spec.Branch, Model: spec.Model,
+		Profile: spec.Profile,
 	})
 	if err != nil {
 		return attachsock.RunInfo{}, controlRefusal(agentlaunch.CodeOf(err), err)
@@ -156,6 +157,9 @@ func (c *launchControl) LaunchDetached(ctx context.Context, spec attachsock.Laun
 		WorkspaceRemote: n.Remote,
 		WorkspaceBranch: n.Branch,
 		Backend:         choice.Backend,
+		// The picker's sandbox_profile: the hosted SandHold run checks
+		// the name and applies it for this launch only.
+		SandboxProfile: n.Profile,
 		// A detached launch cannot answer the inline sign-in question:
 		// it starts with the remembered consent, else without the copy.
 	})

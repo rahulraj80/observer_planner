@@ -117,6 +117,10 @@ type LaunchSpec struct {
 	Remote    string `json:"remote,omitempty"`
 	Branch    string `json:"branch,omitempty"`
 	Model     string `json:"model,omitempty"`
+	// Profile is the SandHold sandbox profile for a --sandbox sandhold
+	// launch (the New Terminal picker's sandbox_profile); "" takes the
+	// configured default. Additive.
+	Profile string `json:"profile,omitempty"`
 	// AgentEnv and AgentEnvSession are the client's agent-session hint
 	// (lane cli-2): the client found an agent session's environment marker
 	// (procmodel.SessionTokenEnvKeys) in its own environment, and the

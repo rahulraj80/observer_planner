@@ -13,6 +13,7 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/agentlaunch"
 	"github.com/marmutapp/superbased-observer/internal/attachsock"
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
+	"github.com/marmutapp/superbased-observer/internal/sandboxremote"
 	"github.com/marmutapp/superbased-observer/internal/store"
 	"github.com/marmutapp/superbased-observer/internal/termcore"
 	"github.com/marmutapp/superbased-observer/internal/termrun"
@@ -135,6 +136,15 @@ func TestLaunchControlLaunch(t *testing.T) {
 			name: "explicit beta row passes the backend", spec: attachsock.LaunchSpec{Tool: "claude", Project: "/r", Sandbox: "oci-runc", Model: "opus"},
 			wantSpec: dashapi.FreshLaunchSpec{Tool: "claude-code", Subcommand: "claude", ProjectRoot: "/r", Sandbox: true, WorkspaceSource: "live", Backend: "oci-runc", Model: "opus"},
 		},
+		{
+			name: "sandhold profile goes as the picker's sandbox_profile", spec: attachsock.LaunchSpec{Tool: "claude", Project: "/r", Sandbox: "sandhold", Profile: "gpu"},
+			probe: func(p *dashapi.SandboxAvailability) {
+				p.Backends = append(p.Backends, dashapi.SandboxBackendAvail{ID: "sandhold", Maturity: "preview", Available: true, Verification: "live"})
+			},
+			wantSpec: dashapi.FreshLaunchSpec{Tool: "claude-code", Subcommand: "claude", ProjectRoot: "/r", Sandbox: true, WorkspaceSource: "live", Backend: "sandhold", SandboxProfile: "gpu"},
+		},
+		{name: "profile on another backend refuses", spec: attachsock.LaunchSpec{Tool: "claude", Project: "/r", Sandbox: "bwrap", Profile: "gpu"}, wantCode: agentlaunch.CodeInvalid},
+		{name: "profile without a sandbox refuses", spec: attachsock.LaunchSpec{Tool: "claude", Project: "/r", Profile: "gpu"}, wantCode: agentlaunch.CodeInvalid},
 		{name: "invalid request", spec: attachsock.LaunchSpec{Tool: "claude", Project: "relative"}, wantCode: agentlaunch.CodeInvalid},
 		{name: "unknown tool", spec: attachsock.LaunchSpec{Tool: "nope", Project: "/r"}, wantCode: agentlaunch.CodeNotLaunchable},
 		{name: "auto on a beta-only host refuses", spec: attachsock.LaunchSpec{Tool: "claude", Project: "/r", Sandbox: "auto"}, probe: func(p *dashapi.SandboxAvailability) {
@@ -176,6 +186,14 @@ func TestLaunchControlLaunch(t *testing.T) {
 				t.Fatalf("isolation not reported: %+v", ri)
 			}
 		})
+	}
+}
+
+// TestSandboxSandHoldMatchesVendor pins agentlaunch's SandHold backend id,
+// the one a --profile is read for, to the hosted vendor's id.
+func TestSandboxSandHoldMatchesVendor(t *testing.T) {
+	if agentlaunch.SandboxSandHold != sandboxremote.VendorSandHold {
+		t.Fatalf("agentlaunch.SandboxSandHold = %q, sandboxremote.VendorSandHold = %q", agentlaunch.SandboxSandHold, sandboxremote.VendorSandHold)
 	}
 }
 

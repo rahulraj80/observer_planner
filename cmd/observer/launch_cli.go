@@ -20,6 +20,8 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/agentlaunch"
 	"github.com/marmutapp/superbased-observer/internal/attachsock"
 	"github.com/marmutapp/superbased-observer/internal/config"
+	"github.com/marmutapp/superbased-observer/internal/sandboxbackend"
+	"github.com/marmutapp/superbased-observer/internal/sandboxvocab"
 	"github.com/marmutapp/superbased-observer/internal/termrun"
 )
 
@@ -162,6 +164,26 @@ func classifyControlErr(err error) (code, msg string) {
 	return attachsock.CodeControlFailed, err.Error()
 }
 
+// sessionWaitUnlinked reports whether a run on backend never gets a session
+// id while it runs, so a session wait on it could only end at the run's
+// end or the timeout. A hosted row's box (SandHold and the other vendors,
+// Location remote) sends no session announcement back the way the local
+// rows' launchers do, its transcripts reach this machine only on the
+// checkpoint pull and at teardown (re-keyed under the run), and the
+// discovery sweep matches a session by this machine's project folder,
+// which a box session does not carry. Nothing links such a run while it is
+// live.
+func sessionWaitUnlinked(backend string) bool {
+	c, ok := sandboxbackend.Get(strings.TrimSpace(backend))
+	return ok && c.Iso.Location == sandboxvocab.LocationRemote
+}
+
+// sessionWaitUnlinkedWords explains why a session wait is not offered for a
+// hosted box run (%s is the backend id).
+const sessionWaitUnlinkedWords = "a run in a hosted %s box gets no session id while it runs: " +
+	"the box sends none back, and its transcript reaches this machine only at checkpoints and when the box ends. " +
+	"Wait for its exit instead, or follow the run on the dashboard's Terminals page."
+
 // newLaunchCmd builds `observer launch <tool>`.
 func newLaunchCmd() *cobra.Command {
 	var (
@@ -182,9 +204,17 @@ func newLaunchCmd() *cobra.Command {
 			"its launcher verb (claude).\n\n" +
 			"--sandbox auto takes an offered, non-beta backend; --sandbox <id> names any\n" +
 			"offered backend (see `observer sandbox status`). A requested sandbox that\n" +
-			"cannot be built refuses the launch; nothing ever runs unsandboxed instead.\n\n" +
+			"cannot be built refuses the launch; nothing ever runs unsandboxed instead.\n" +
+			"--profile <name> starts a --sandbox sandhold run from that SandHold sandbox\n" +
+			"profile, the same choice as the New Terminal profile picker (see `observer\n" +
+			"sandbox profiles ls`); without it the run takes\n" +
+			"[terminal.sandbox.hosted.sandhold].template.\n\n" +
 			"With --detach it returns at once with the run id (and the session id once\n" +
-			"--wait session sees it). Without --detach it waits for the run to end; Ctrl-C\n" +
+			"--wait session sees it). A session id is linked once the agent has written its\n" +
+			"first session record, which for some tools (OpenCode) is only after the first\n" +
+			"prompt. A run in a hosted box (--sandbox sandhold and the other hosted rows) gets\n" +
+			"no session id while it runs, so --wait session is refused for it; use --wait\n" +
+			"exit. Without --detach it waits for the run to end; Ctrl-C\n" +
 			"stops the run. The tool's own exit code is printed (exit_code), and the\n" +
 			"command exits 5 when it was not 0. To type into the run,\n" +
 			"open it from the dashboard's Terminals page. For an interactive terminal in\n" +
@@ -219,10 +249,14 @@ func newLaunchCmd() *cobra.Command {
 			if waitFor != "" && waitFor != attachsock.WaitSession && waitFor != attachsock.WaitExit {
 				return out.fail(&agentlaunch.Error{Code: agentlaunch.CodeInvalid, Field: "wait", Message: "--wait takes session or exit"})
 			}
+			if detach && waitFor == attachsock.WaitSession && sessionWaitUnlinked(spec.Sandbox) {
+				return out.fail(&agentlaunch.Error{Code: agentlaunch.CodeInvalid, Field: "wait",
+					Message: "--wait session cannot be met: " + fmt.Sprintf(sessionWaitUnlinkedWords, strings.TrimSpace(spec.Sandbox))})
+			}
 			// The same rows the daemon walks, before dialing it.
 			if _, err := agentlaunch.Normalize(agentlaunch.Request{
 				Tool: spec.Tool, Project: spec.Project, Sandbox: spec.Sandbox, Workspace: spec.Workspace,
-				Remote: spec.Remote, Branch: spec.Branch, Model: spec.Model,
+				Remote: spec.Remote, Branch: spec.Branch, Model: spec.Model, Profile: spec.Profile,
 			}); err != nil {
 				return out.fail(err)
 			}
@@ -240,8 +274,9 @@ func newLaunchCmd() *cobra.Command {
 	f.StringVar(&spec.Branch, "branch", "", "branch to check out in a clone or worktree workspace")
 	f.StringVar(&spec.Project, "project", "", "project directory (default: the current directory)")
 	f.StringVar(&spec.Model, "model", "", "model id for the tool, when it takes one")
+	f.StringVar(&spec.Profile, "profile", "", "SandHold sandbox profile for a --sandbox sandhold launch (default: [terminal.sandbox.hosted.sandhold].template; list them with `observer sandbox profiles ls`)")
 	f.BoolVar(&detach, "detach", false, "return as soon as the run starts")
-	f.StringVar(&waitFor, "wait", "", "with --detach, wait for the run's session or exit before returning (session|exit)")
+	f.StringVar(&waitFor, "wait", "", "with --detach, wait for the run's session or exit before returning (session|exit); a session is linked once the agent writes its first session record (OpenCode: after the first prompt), never for a hosted box run")
 	f.DurationVar(&timeout, "timeout", 0, "bound --wait (and the wait without --detach); 0 waits up to the daemon's ceiling (24h)")
 	f.BoolVar(&asJSON, "json", false, "print the run as JSON")
 	f.StringVar(&configPath, "config", "", "path to config.toml (default ~/.observer/config.toml)")
@@ -269,6 +304,13 @@ func runLaunch(ctx context.Context, out launchOutput, configPath string, spec at
 	}
 	if detach && waitFor == "" {
 		printRun(out, awaitBoxWords(ctx, configPath, run), false)
+		return nil
+	}
+	// --sandbox auto chose a hosted row: the run started, but its session
+	// wait could only time out, so say why and return the run.
+	if detach && waitFor == attachsock.WaitSession && sessionWaitUnlinked(run.Backend) {
+		printRun(out, awaitBoxWords(ctx, configPath, run), false)
+		fmt.Fprintf(out.stderr, "observer launch: run %s started; not waiting for a session: %s\n", run.RunID, fmt.Sprintf(sessionWaitUnlinkedWords, run.Backend))
 		return nil
 	}
 	if !detach {
@@ -570,6 +612,15 @@ func newTerminalsCmd() *cobra.Command {
 			out := output(c)
 			if waitFor != attachsock.WaitSession && waitFor != attachsock.WaitExit {
 				return out.fail(&agentlaunch.Error{Code: agentlaunch.CodeInvalid, Field: "for", Message: "--for takes session or exit"})
+			}
+			// A live hosted box run never gets a session id: say so now
+			// rather than after the whole timeout.
+			if waitFor == attachsock.WaitSession {
+				if cur, err := controlCall(ctxOf(c), configPath, attachsock.ControlRequest{Op: "show", Run: args[0]}); err == nil && cur.Run != nil &&
+					cur.Run.SessionID == "" && cur.Run.Live() && sessionWaitUnlinked(cur.Run.Backend) {
+					return out.fail(&agentlaunch.Error{Code: agentlaunch.CodeInvalid, Field: "for",
+						Message: "--for session cannot be met: " + fmt.Sprintf(sessionWaitUnlinkedWords, cur.Run.Backend)})
+				}
 			}
 			res, err := controlCall(ctxOf(c), configPath, attachsock.ControlRequest{Op: "wait", Run: args[0], For: waitFor, Timeout: timeout})
 			if err != nil {
