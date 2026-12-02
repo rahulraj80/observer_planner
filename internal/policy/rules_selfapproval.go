@@ -389,6 +389,12 @@ var selfApprovalVerbs = []selfApprovalVerb{
 	{path: []string{"sandbox", "profiles", "edit"}, grant: true, desc: "changes a sandbox profile on the person's SandHold account"},
 	{path: []string{"sandbox", "profiles", "dup"}, grant: true, desc: "copies a sandbox profile into a new one on the person's SandHold account"},
 	{path: []string{"sandbox", "profiles", "rm"}, grant: true, desc: "deletes a sandbox profile on the person's SandHold account"},
+	// SandHold org secrets (decision 2026-12-02): setting one sends a value
+	// to the node and decides where it may go (its hosts join the network
+	// of every sandbox and profile that names it); deleting one breaks the
+	// profiles that link it. The person's call; ls and show only read.
+	{path: []string{"sandbox", "secrets", "set"}, grant: true, desc: "sets an org secret (its value and the hosts it is for) on the person's SandHold account"},
+	{path: []string{"sandbox", "secrets", "rm"}, grant: true, desc: "deletes an org secret on the person's SandHold account"},
 	// Dashboard CLI parity (docs/plans/dashboard-cli-parity-plan-2026-11-06.md,
 	// B-G2): the Hosted sandboxes panel's Connect route is pinned below, so its
 	// CLI twin is too: storing a hosted provider credential is the person's call.

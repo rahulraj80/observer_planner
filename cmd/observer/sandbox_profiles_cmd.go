@@ -79,7 +79,7 @@ func (p *profileFlags) register(cmd *cobra.Command) {
 	fl.BoolVar(&p.open, "open", false, "an open network, where the node and your org allow one")
 	fl.BoolVar(&p.noNetwork, "no-network", false, "no network at all")
 	fl.StringSliceVar(&p.packages, "package", nil, "a Debian package installed before hand-over (repeatable; the network must allow deb.debian.org)")
-	fl.StringSliceVar(&p.secrets, "secret", nil, "an org secret set as an environment variable, by name (repeatable)")
+	fl.StringSliceVar(&p.secrets, "secret", nil, "link an org secret by name (repeatable): a bound one is a placeholder in the sandbox and its hosts join the network ('observer sandbox secrets ls')")
 	fl.StringSliceVar(&p.env, "env", nil, "a plain NAME=value variable, not secret (repeatable)")
 	fl.StringVar(&p.workdir, "workdir", "", "where commands and terminals start, for example /workspace/app")
 	fl.StringVar(&p.init, "init", "", "a setup command run once as the sandbox's user")
@@ -253,6 +253,7 @@ func newProfilesShowCmd(f *profilesCLIFlags) *cobra.Command {
 			if p.Setup.Init != "" {
 				fmt.Fprintf(out, "  Setup command: %s\n", sandhold.PlainLine(p.Setup.Init))
 			}
+			profileLinksSaid(out, p)
 			fmt.Fprintf(out, "  Saved by %s\n", p.Owner)
 			return nil
 		},
@@ -264,6 +265,25 @@ func newProfilesShowCmd(f *profilesCLIFlags) *cobra.Command {
 // profileSaid prints a saved profile.
 func profileSaid(w io.Writer, verb string, p sandhold.Profile) {
 	fmt.Fprintf(w, "%s profile %s (%s, version %d)\n  %s\n", verb, p.Name, p.Scope, p.Version, p.Setup.Words())
+	profileLinksSaid(w, p)
+}
+
+// profileLinksSaid prints a profile's linked secrets with their hosts and
+// bound state, the network a sandbox from it gets, and the node's
+// warnings (a node from before 2026-12-02 sends none of them).
+func profileLinksSaid(w io.Writer, p sandhold.Profile) {
+	for _, l := range p.SecretLinks {
+		fmt.Fprintf(w, "  Secret %s: %s\n", l.Name, l.Words())
+	}
+	if p.Network != nil && (len(p.SecretLinks) > 0 || len(p.Network.FromSecrets) > 0) {
+		fmt.Fprintf(w, "  Network a sandbox gets: %s\n", p.Network.Words())
+	}
+	for _, x := range p.Warnings {
+		fmt.Fprintf(w, "  Warning: %s\n", x)
+	}
+	if p.StartNote != "" {
+		fmt.Fprintf(w, "  Start: %s\n", p.StartNote)
+	}
 }
 
 // profileConflict turns a refused conditional write into the words to act on.

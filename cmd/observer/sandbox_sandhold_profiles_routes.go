@@ -27,6 +27,9 @@ import (
 //   - PUT    /api/terminal/sandbox/sandhold/profiles/{name}   {setup, about, shared, etag}: etag "" creates
 //   - DELETE /api/terminal/sandbox/sandhold/profiles/{name}   {etag}
 //   - POST   /api/terminal/sandbox/sandhold/profiles/{name}/duplicate {to}
+//   - GET    /api/terminal/sandbox/sandhold/secrets           the org's secrets: names, hosts, bound
+//     (2026-12-02; the editor's secret picker; values never reach Observer,
+//     and setting one is the portal's or `observer sandbox secrets set`)
 //
 // The rules of the other SandHold routes hold: every route is owner-local, a
 // GET needs the confirm token's header and a write the token with a JSON
@@ -53,7 +56,31 @@ func sandholdProfilesRoutes(configPath string, caller sandholdCaller) []dashapi.
 		{Pattern: "PUT " + base + "/{name}", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdProfileSaveHandler(caller)},
 		{Pattern: "DELETE " + base + "/{name}", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdProfileDeleteHandler(caller)},
 		{Pattern: "POST " + base + "/{name}/duplicate", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdProfileDuplicateHandler(caller)},
+		{Pattern: "GET /api/terminal/sandbox/sandhold/secrets", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdSecretsListHandler},
 	}
+}
+
+// sandholdSecretsListHandler answers the org's secrets with their hosts and
+// bound state, for the profile editor's secret picker (never a value).
+func sandholdSecretsListHandler(w http.ResponseWriter, r *http.Request) {
+	if !sandholdGetConfirmed(w, r) {
+		return
+	}
+	c, key, ok := sandholdAdviseClient(w)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), sandholdAdviseTimeout)
+	defer cancel()
+	list, err := c.ListSecrets(ctx)
+	if err != nil {
+		sandholdWriteNodeError(w, err, key)
+		return
+	}
+	if list == nil {
+		list = []sandhold.Secret{}
+	}
+	sandholdDashJSON(w, http.StatusOK, map[string]any{"node": c.URL, "secrets": list}, key)
 }
 
 // sandholdDefaultProfile is [terminal.sandbox.hosted.sandhold].template
