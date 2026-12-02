@@ -250,8 +250,10 @@ func newLaunchCmd() *cobra.Command {
 				return out.fail(&agentlaunch.Error{Code: agentlaunch.CodeInvalid, Field: "wait", Message: "--wait takes session or exit"})
 			}
 			if detach && waitFor == attachsock.WaitSession && sessionWaitUnlinked(spec.Sandbox) {
-				return out.fail(&agentlaunch.Error{Code: agentlaunch.CodeInvalid, Field: "wait",
-					Message: "--wait session cannot be met: " + fmt.Sprintf(sessionWaitUnlinkedWords, strings.TrimSpace(spec.Sandbox))})
+				return out.fail(&agentlaunch.Error{
+					Code: agentlaunch.CodeInvalid, Field: "wait",
+					Message: "--wait session cannot be met: " + fmt.Sprintf(sessionWaitUnlinkedWords, strings.TrimSpace(spec.Sandbox)),
+				})
 			}
 			// The same rows the daemon walks, before dialing it.
 			if _, err := agentlaunch.Normalize(agentlaunch.Request{
@@ -618,8 +620,10 @@ func newTerminalsCmd() *cobra.Command {
 			if waitFor == attachsock.WaitSession {
 				if cur, err := controlCall(ctxOf(c), configPath, attachsock.ControlRequest{Op: "show", Run: args[0]}); err == nil && cur.Run != nil &&
 					cur.Run.SessionID == "" && cur.Run.Live() && sessionWaitUnlinked(cur.Run.Backend) {
-					return out.fail(&agentlaunch.Error{Code: agentlaunch.CodeInvalid, Field: "for",
-						Message: "--for session cannot be met: " + fmt.Sprintf(sessionWaitUnlinkedWords, cur.Run.Backend)})
+					return out.fail(&agentlaunch.Error{
+						Code: agentlaunch.CodeInvalid, Field: "for",
+						Message: "--for session cannot be met: " + fmt.Sprintf(sessionWaitUnlinkedWords, cur.Run.Backend),
+					})
 				}
 			}
 			res, err := controlCall(ctxOf(c), configPath, attachsock.ControlRequest{Op: "wait", Run: args[0], For: waitFor, Timeout: timeout})
