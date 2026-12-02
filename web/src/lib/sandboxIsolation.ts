@@ -273,9 +273,11 @@ export function isolationChoiceSummary(probe: SandboxAvailability | null, choice
 export function isolationSummary(b: SandboxBackendAvail | undefined, egress: string | undefined): string | null {
   if (!b) return null;
   const tier = egress || "internet";
-  const parts = [classLabel(b.class), `network ${tier.replaceAll("_", " ")}`];
+  // The row's real tiers when it has them (SandHold: the profile chooses),
+  // the same words as its picker option (W4b hurdle 5).
+  const parts = [rowIsolationLabel(b), `network ${tier.replaceAll("_", " ")}`];
   const cap = b.capture_by_tier?.[tier];
-  if (cap) parts.push(`capture ${cap}`);
+  if (cap) parts.push(`capture ${cap.replaceAll("_", " ")}`);
   const gw = gatewayModeLabel(b.gateway_mode);
   if (gw) parts.push(`gateway: ${gw}`);
   if (b.beta) parts.push("beta");

@@ -74,6 +74,9 @@ test("the summary chip says class, network, capture and beta", () => {
   assert.equal(isolationSummary(bwrap, "internet"), "process sandbox, network internet, capture full (gateway-guarded)");
   assert.equal(isolationSummary({ ...bwrap, beta: true }, "proxy_only"), "process sandbox, network proxy only, beta");
   assert.equal(isolationSummary(undefined, "internet"), null);
+  // SandHold names its tiers, not the floor class (W4b hurdle 5).
+  const sandhold = { ...bwrap, id: "sandhold", tiers: [{ tier: "shielded", title: "Shielded" }, { tier: "sealed", title: "Sealed" }] } as typeof bwrap;
+  assert.match(isolationSummary(sandhold, "internet") ?? "", /^Shielded or Sealed \(the profile chooses\), network internet/);
 });
 
 test("the run pill reads the run's recorded evidence", () => {
