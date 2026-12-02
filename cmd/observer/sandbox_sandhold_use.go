@@ -299,7 +299,10 @@ func sandholdUndoPlan(st sandholdUseState, rec *sandholdUseRecord) (steps []sand
 func sandholdUndoChanges(steps []sandholdUndoStep, component string) []sandholdUseChange {
 	var out []sandholdUseChange
 	if component != "" {
-		out = append(out, sandholdUseChange{Setting: sandholdUseKeyComponent, Label: "Turn SandHold sandboxes (the component) back off", From: "on", To: "off"})
+		// The SDK's sandboxes for AI apps (apps.sandbox) require this
+		// component, so they go off with it; a removal also writes them to
+		// the remove list (componentsvc's cascade), and the label says so.
+		out = append(out, sandholdUseChange{Setting: sandholdUseKeyComponent, Label: "Turn SandHold sandboxes (the component) back off; sandboxes for your AI apps, which run on it, go off too", From: "on", To: "off"})
 	}
 	for _, s := range steps {
 		out = append(out, s.change)

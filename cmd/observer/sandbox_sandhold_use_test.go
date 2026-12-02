@@ -282,7 +282,9 @@ func TestSandholdUseUndoPutsARemovalBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.selected || !slices.Equal(st.cfg.Components.Remove, []string{sandholdComponent}) || len(st.cfg.Components.Add) != 0 {
+	// apps.sandbox requires the component, so the removal cascades to it
+	// (componentsvc) and the undo's label says so.
+	if st.selected || !slices.Equal(st.cfg.Components.Remove, []string{"apps.sandbox", sandholdComponent}) || len(st.cfg.Components.Add) != 0 {
 		t.Fatalf("after undo: %+v", st.cfg.Components)
 	}
 }
