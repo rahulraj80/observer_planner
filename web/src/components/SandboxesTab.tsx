@@ -36,6 +36,7 @@ import { fmtRelative, fmtShortId } from "@/lib/format";
 import { backendState } from "@/lib/sandboxIsolation";
 import type { SandholdFlow } from "@/lib/sandholdConnect";
 import { SandholdProfiles } from "@/components/SandholdProfiles";
+import { SandholdApps } from "@/components/SandholdApps";
 import { SandholdConnect } from "@/components/SandholdConnect";
 import { SandholdUse } from "@/components/SandholdUse";
 import type { SandholdUseView } from "@/lib/sandholdUse";
@@ -1056,6 +1057,11 @@ export function SandboxesTab() {
       {!placeMissing && place.data?.connected && place.data.confirm_token && (
         <ChartShell title="Profiles" sub="Sandbox setups the connected SandHold node keeps under a name">
           <SandholdProfiles confirmToken={place.data.confirm_token} />
+        </ChartShell>
+      )}
+      {!placeMissing && place.data?.connected && (
+        <ChartShell title="Apps" sub="Apps on this machine that run code in a sandbox through the SDK; a person approves each">
+          <SandholdApps />
         </ChartShell>
       )}
       <ChartShell
