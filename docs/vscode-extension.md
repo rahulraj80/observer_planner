@@ -286,7 +286,7 @@ executable or read a secret off disk.
   leaves without your consent. The `observer` it runs sends
   content-free usage telemetry by default (counts, sizes and timings;
   never text, code or file paths) to cloud.superbased.app about every 15
-  minutes, which `observer telemetry consent off` turns off;
+  minutes, so you can see and compare your linked machines there, and `observer telemetry consent off` turns it off;
   [PRIVACY.md](../PRIVACY.md) lists what it sends.
 - **No outbound network calls** except to GitHub Releases on first
   install (for the binary, when none is found locally). **Sign in and

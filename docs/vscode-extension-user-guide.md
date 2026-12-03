@@ -584,7 +584,7 @@ The extension is **strictly local-first**:
   `observer` it runs sends
   content-free usage telemetry by default (counts, sizes and timings;
   never text, code or file paths) to cloud.superbased.app about every 15
-  minutes, which `observer telemetry consent off` turns off;
+  minutes, so you can see and compare your linked machines there, and `observer telemetry consent off` turns it off;
   [PRIVACY.md](../PRIVACY.md) lists what it sends.
 - **No outbound network calls** at runtime. The only network
   traffic the extension ever generates is the first-install
@@ -607,7 +607,7 @@ The extension is **strictly local-first**:
   sends nothing else. By default the `observer` it runs sends
   content-free usage telemetry (counts, sizes and timings; never text,
   code or file paths) to cloud.superbased.app about every 15 minutes,
-  which `observer telemetry consent off` turns off; PRIVACY.md lists
+  so you can see and compare your linked machines there, and `observer telemetry consent off` turns it off; PRIVACY.md lists
   every network call.
 - **Line counts on save are counts, not content.** The one thing the
   extension sends rather than reads is the per-save line count described

@@ -36,8 +36,8 @@ commands themselves make no network calls. (Shipping captured events off the
 machine is a separate, opt-in Teams/org configuration this plugin does not
 touch. The Observer daemon itself sends content-free usage telemetry by
 default (counts, sizes and timings; never text, code or file paths) to
-cloud.superbased.app about every 15 minutes, which
-`observer telemetry consent off` turns off.)
+cloud.superbased.app about every 15 minutes, so you can see and compare your linked machines there, and
+`observer telemetry consent off` turns it off.)
 
 ## Cloud sessions
 
