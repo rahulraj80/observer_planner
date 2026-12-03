@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/marmutapp/superbased-observer/internal/config"
+	"github.com/marmutapp/superbased-observer/internal/costtext"
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
 	"github.com/marmutapp/superbased-observer/internal/intelligence/cost"
 	"github.com/marmutapp/superbased-observer/internal/scrub"
@@ -291,7 +292,7 @@ func (s *Server) securityAssessBoxPlan(w http.ResponseWriter, r *http.Request, o
 	block.Available, block.Connected, block.Node = true, facts.Connected, facts.Node
 	block.Scan, block.Run = boxProfileView(secassess.BoxProfileScan, facts.Scan), boxProfileView(secassess.BoxProfileRun, facts.Run)
 	block.Fetch = boxProfileView(secassess.BoxProfileFetch, facts.Fetch)
-	block.Review = s.boxReviewBlock(req, facts)
+	block.Review = s.boxReviewBlock(req, facts, s.boxShowUSD(r.Context()))
 	block.CanOfferProfiles = facts.Connected && s.opts.Box.OfferProfiles != nil && (!facts.Scan.Exists || !facts.Run.Exists || !facts.Fetch.Exists)
 	block.SealedOffered, block.PlanMemoryMiB, block.DailyMinutes, block.UsedMinutes = facts.SealedOffered, facts.PlanMemoryMiB, facts.DailyMinutes, facts.UsedMinutes
 	block.Upload = securityAssessBoxUploadJS{Files: facts.ManifestCount, Bytes: facts.ManifestBytes, Excluded: facts.ManifestExcl, Refused: facts.ManifestRefused}
@@ -343,9 +344,16 @@ func boxMeasures() []string {
 	return append(out, secassess.BoxReviewLimits...)
 }
 
+// boxShowUSD says whether the developer's cost display shows dollars (T-204): the
+// review's cost sentences and its dollar ceiling carry a dollar figure only then. A
+// display this node cannot establish is token usage, never dollars.
+func (s *Server) boxShowUSD(ctx context.Context) bool {
+	return !costtext.Tokens(s.statuslineCostDisplay(ctx))
+}
+
 // boxReviewBlock builds the plan's review block from the request and the node's
-// facts.
-func (s *Server) boxReviewBlock(req secassess.BoxRequest, facts secassess.BoxFacts) securityAssessBoxReviewJS {
+// facts; usd says dollars may be shown.
+func (s *Server) boxReviewBlock(req secassess.BoxRequest, facts secassess.BoxFacts, usd bool) securityAssessBoxReviewJS {
 	js := securityAssessBoxReviewJS{Model: req.ReviewModel, Providers: []securityAssessBoxProviderJS{}, Limits: append([]string(nil), secassess.BoxReviewLimits...)}
 	for _, p := range secassess.BoxReviewProviders() {
 		pj := securityAssessBoxProviderJS{ID: p.ID, Title: p.Title, Host: p.Host, Secret: p.Secret, Free: p.Free, Models: []securityAssessBoxModelJS{}, Key: "ready"}
@@ -380,8 +388,8 @@ func (s *Server) boxReviewBlock(req secassess.BoxRequest, facts secassess.BoxFac
 	in, out, priced := s.boxModelPrice(choice.Model)
 	js.Priced = priced
 	bytes := min(facts.ManifestBytes, int64(secassess.BoxReviewMaxBytes))
-	js.CostWords = secassess.BoxReviewPlanCost(choice, bytes, priced, in, out)
-	if priced && !choice.Free() {
+	js.CostWords = secassess.BoxReviewPlanCost(choice, bytes, priced, in, out, usd)
+	if usd && priced && !choice.Free() {
 		js.MaxUSD = float64(bytes/3+800)/1e6*in + float64(secassess.BoxReviewMaxReplyTokens)/1e6*out
 	}
 	js.Words = "Up to " + strconv.Itoa(secassess.BoxReviewMaxFiles) + " files, at most " + strconv.Itoa(secassess.BoxReviewMaxBytes>>10) + " KiB of text, go to " + choice.Provider.Host +
@@ -499,7 +507,7 @@ func (s *Server) securityAssessBoxLaunch(w http.ResponseWriter, r *http.Request,
 	}
 	run, err := secassesssvc.StartBox(s.llmrtJobContext(), secassesssvc.BoxLaunch{
 		RunID: body.RunID, ProjectRoot: ref.Root, ProjectRootHash: body.ProjectRootHash, ProjectName: securityProjectName(ref),
-		Request: gate.Request, Steps: gate.Run, Skipped: gate.Skipped, ScanProfile: scanProfile, RunProfile: runProfile, ReviewProfile: reviewProfile,
+		Request: gate.Request, Steps: gate.Run, Skipped: gate.Skipped, ScanProfile: scanProfile, RunProfile: runProfile, ReviewProfile: reviewProfile, ShowUSD: s.boxShowUSD(r.Context()),
 		Reported: reported, Tenancy: string(relax.Tenancy), Now: time.Now(),
 	}, s.boxDeps(cfg, reported))
 	switch {
@@ -602,7 +610,7 @@ func (s *Server) securityAssessBoxHeld(r *http.Request, b securityAssessLaunchRe
 		rows = append(rows,
 			dashapi.PendingLaunchDetail{Label: "Model review", Value: heldWords(g.Review.Choice.Provider.Title+": "+g.Review.Choice.Model, 160), Warn: true},
 			dashapi.PendingLaunchDetail{Label: "Files go to", Value: g.Review.Choice.Provider.Host, Warn: true},
-			dashapi.PendingLaunchDetail{Label: "Model cost", Value: secassess.BoxReviewPlanCost(g.Review.Choice, min(chk.facts.ManifestBytes, int64(secassess.BoxReviewMaxBytes)), priced, in, out)})
+			dashapi.PendingLaunchDetail{Label: "Model cost", Value: secassess.BoxReviewPlanCost(g.Review.Choice, min(chk.facts.ManifestBytes, int64(secassess.BoxReviewMaxBytes)), priced, in, out, s.boxShowUSD(r.Context()))})
 	}
 	rows = append(rows, dashapi.PendingLaunchDetail{Label: "Box minutes at most", Value: strconv.Itoa(g.Minutes)})
 	what := "Observer would copy the project's files into a SandHold sandbox box and scan them there. It starts no agent and uses no model key."
@@ -829,7 +837,7 @@ type securityAssessBoxJS struct {
 
 // securityAssessBoxView is the box part of a run's row, nil for a run that is not
 // a box job. reg supplies the live count while the job is going.
-func securityAssessBoxView(r secassesssvc.Run, reg *secassesssvc.Runners) *securityAssessBoxJS {
+func securityAssessBoxView(r secassesssvc.Run, reg *secassesssvc.Runners, usd bool) *securityAssessBoxJS {
 	bx := r.Box
 	if bx == nil {
 		return nil
@@ -855,7 +863,7 @@ func securityAssessBoxView(r secassesssvc.Run, reg *secassesssvc.Runners) *secur
 			row.Model, row.Comments = x.Model, x.Comments
 			row.Words = secassess.BoxStatusWordsCount(secassess.BoxStatus(x.Status), x.Reason, x.Comments)
 			if x.Cost != nil {
-				row.CostWords = secassess.BoxReviewCostWords(boxProviderTitle(bx.ReviewModel), *x.Cost)
+				row.CostWords = secassess.BoxReviewCostWords(boxProviderTitle(bx.ReviewModel), *x.Cost, usd)
 			}
 		}
 		js.Results = append(js.Results, row)

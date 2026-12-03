@@ -79,6 +79,9 @@ type BoxRecord struct {
 	// the review step ("provider:model"); both empty when the run has no review.
 	ReviewProfile string `json:"review_profile,omitempty"`
 	ReviewModel   string `json:"review_model,omitempty"`
+	// ShowUSD says the developer's cost display showed dollars when the run was
+	// launched (T-204); the report's review cost sentence carries a dollar figure only then.
+	ShowUSD bool `json:"show_usd,omitempty"`
 	// Isolation and Network are the node's words for the scan box.
 	Isolation string `json:"isolation,omitempty"`
 	// Nonce names this run's samples; it is the daemon's own and never leaves the

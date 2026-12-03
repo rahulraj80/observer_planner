@@ -787,6 +787,104 @@ func TestSecurityAssessBoxReviewHeldLaunchCard(t *testing.T) {
 	}
 }
 
+// Under the token-usage developer cost display (T-204, D-013) the review writes no dollar
+// figure anywhere a person reads: not in the plan, not on the held card, not in a run's
+// row, not in report.md (the display is carried on the run's record, so a report written
+// later does not change its mind). The ceiling in dollars is not sent either.
+func TestSecurityAssessBoxReviewWritesNoDollarUnderTheTokenDisplay(t *testing.T) {
+	h, f := boxHarness(t, "")
+	reviewReady(f)
+	h.s.opts.OrgClient = enrolledService()
+	if err := store.New(h.s.opts.DB).UpsertOrgDisplayPolicy(context.Background(), store.OrgDisplayPolicyRow{
+		OrgID: "org-1", Version: 1, DeveloperCostDisplay: "tokens", Body: "{}", BodyHash: "h", Signature: "sig", ServerPubkey: "pk", ReceivedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	noDollar := func(what, s string) {
+		t.Helper()
+		if strings.Contains(s, "$") {
+			t.Errorf("%s carries a dollar figure under the token display: %q", what, s)
+		}
+	}
+	p := h.planFor("box_assessment", "&steps=review&review_model="+reviewModel)
+	if !p.OK || p.Box == nil {
+		t.Fatalf("plan: ok=%v code=%s", p.OK, p.Code)
+	}
+	r := p.Box.Review
+	if !r.Paid || !r.Priced || !strings.HasPrefix(r.CostWords, "Paid: NVIDIA API catalog bills your key") || !strings.Contains(r.CostWords, "prompt tokens") || r.MaxUSD != 0 {
+		t.Errorf("the plan's review block: %+v", r)
+	}
+	noDollar("the plan's cost words", r.CostWords)
+	var raw struct {
+		Box struct {
+			Review map[string]json.RawMessage `json:"review"`
+		} `json:"box"`
+	}
+	if code := getAssessJSON(t, h.s.handleSecurityAssessPlan, "/api/security/assessments/plan?kind=box_assessment&project="+h.hash+"&steps=review&review_model="+reviewModel, &raw); code != http.StatusOK {
+		t.Fatalf("raw plan: %d", code)
+	}
+	if v, ok := raw.Box.Review["max_usd"]; ok {
+		t.Errorf("the plan sends a dollar ceiling under the token display: %s", v)
+	}
+	body := map[string]any{"assessment": "box_assessment", "project_root_hash": h.hash, "run_id": boxRun, "box": map[string]any{
+		"steps": []string{"review"}, "review_model": reviewModel, "review_confirm": true, "confirm": "scope-aaaa",
+	}}
+	rec, hp := newLLMRTHold(t, h).post(body)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("held = %d %s", rec.Code, rec.Body)
+	}
+	for _, d := range hp.Details {
+		noDollar("the held card row "+d.Label, d.Value)
+		if d.Label == "Model cost" && !strings.HasPrefix(d.Value, "Paid:") {
+			t.Errorf("model cost row: %q", d.Value)
+		}
+	}
+	f.script = func(ctx context.Context, in dashapi.BoxRunIn, hk dashapi.BoxRunHooks) dashapi.BoxRunOut {
+		hk.Upload(3, 900, 0)
+		hk.Boxes("hw_vm")
+		for _, st := range in.Steps {
+			hk.Start(st)
+			hk.Done(dashapi.BoxStepRaw{Step: st, Ran: true, Review: &dashapi.BoxReview{
+				Provider: "nvidia", Host: "integrate.api.nvidia.com", Model: "nvidia/nemotron-3.5-lightning-30b-a3b", Summary: "The page evals its input.",
+				Seen: []dashapi.BoxReviewSeen{{Path: "app.py", Lines: 2}}, Bytes: 40, Paid: true, PromptTokens: 1000, CompletionTokens: 100, HTTP: 200, KeyIsPlaceholder: true,
+				Comments: []dashapi.BoxReviewComment{{Path: "app.py", Line: 2, Severity: "high", Text: "eval of request data."}},
+			}})
+		}
+		return dashapi.BoxRunOut{BoxesGone: true}
+	}
+	if code, out := h.boxLaunch(boxRun, map[string]any{"steps": []string{"review"}, "review_model": reviewModel, "review_confirm": true, "confirm": "scope-aaaa"}); code != http.StatusOK {
+		t.Fatalf("launch: %d %v", code, out)
+	}
+	h.boxWait()
+	row := h.runRow(boxRun)
+	if row.Box == nil || len(row.Box.Results) != 1 {
+		t.Fatalf("row: %+v", row)
+	}
+	cw := row.Box.Results[0].CostWords
+	if !strings.HasPrefix(cw, "Paid: NVIDIA API catalog bills your key") || !strings.Contains(cw, "1000 prompt and 100 reply tokens") {
+		t.Errorf("the row still says paid and the tokens: %q", cw)
+	}
+	noDollar("the run row's cost words", cw)
+	rw := httptest.NewRecorder()
+	h.s.handleSecurityAssessReport(rw, httptest.NewRequest(http.MethodGet, "/api/security/assessments/report?run="+boxRun, nil))
+	rep := rw.Body.String()
+	if i := strings.Index(rep, "Cost:"); i < 0 {
+		t.Fatalf("the report has no cost line:\n%s", rep)
+	} else {
+		noDollar("the report's cost line", rep[i:i+strings.Index(rep[i:], "\n")])
+	}
+	// The display changes after the run: the written report and the stored record keep the
+	// display the run was launched under, while the live row follows the display now.
+	if err := store.New(h.s.opts.DB).UpsertOrgDisplayPolicy(context.Background(), store.OrgDisplayPolicyRow{
+		OrgID: "org-1", Version: 2, DeveloperCostDisplay: "usd", Body: "{}", BodyHash: "h", Signature: "sig", ServerPubkey: "pk", ReceivedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if cw := h.runRow(boxRun).Box.Results[0].CostWords; !strings.Contains(cw, "$") {
+		t.Errorf("the dollar view lost its figure: %q", cw)
+	}
+}
+
 func TestSecurityAssessBoxReviewProfileRoute(t *testing.T) {
 	h, f := boxHarness(t, "")
 	url := "/api/security/assessments/box-profiles"

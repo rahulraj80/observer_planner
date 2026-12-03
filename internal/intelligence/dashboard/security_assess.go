@@ -486,7 +486,11 @@ func (s *Server) securityAssessRunViewFull(ctx context.Context, r secassesssvc.R
 	if js.Runner != nil && js.Runner.Live {
 		js.CanStop = true // an Observer-run job has no terminal; Stop cancels the job
 	}
-	if js.Box = securityAssessBoxView(r, s.llmrtRunners()); js.Box != nil && js.Box.Live {
+	usd := false
+	if r.Box != nil {
+		usd = s.boxShowUSD(ctx) // the display is read only for a box run's row
+	}
+	if js.Box = securityAssessBoxView(r, s.llmrtRunners(), usd); js.Box != nil && js.Box.Live {
 		js.CanStop = true
 	}
 	side := secassesssvc.Shared(secassesssvc.Path(s.opts.DBPath)).Side()

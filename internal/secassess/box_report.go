@@ -272,6 +272,10 @@ type BoxDoc struct {
 	Interrupted    bool
 	// BoxesDeleted says every box the run made is confirmed gone.
 	BoxesDeleted bool
+	// ShowUSD says the developer's cost display showed dollars when the run was
+	// launched (T-204): the model review's cost sentence carries a dollar figure only
+	// then, and never under the token display.
+	ShowUSD bool
 }
 
 // BoxReasonWords is the sentence of a closed reason code.
@@ -697,7 +701,7 @@ func boxWriteReview(b *strings.Builder, d BoxDoc, redact func(string) string) {
 	if len(r.Seen) > 0 {
 		b.WriteString("\n")
 	}
-	b.WriteString("Cost: " + boxCell(BoxReviewCostWords(prov, r.Cost)) + "\n")
+	b.WriteString("Cost: " + boxCell(BoxReviewCostWords(prov, r.Cost, d.ShowUSD)) + "\n")
 }
 
 // boxWriteWitness writes the node's own word on each box, and that every box was

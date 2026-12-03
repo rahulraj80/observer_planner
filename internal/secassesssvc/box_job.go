@@ -43,6 +43,9 @@ type BoxLaunch struct {
 	ScanProfile, RunProfile string
 	// ReviewProfile names the review box's profile ("" when the run has no review).
 	ReviewProfile string
+	// ShowUSD says the developer's cost display shows dollars (T-204); false is token
+	// usage, the safe default.
+	ShowUSD bool
 	// Reported and Tenancy are the audit routing the run record keeps.
 	Reported bool
 	Tenancy  string
@@ -169,7 +172,7 @@ func StartBox(parent context.Context, l BoxLaunch, d BoxDeps) (Run, error) {
 	now = now.UTC()
 	rec := &BoxRecord{
 		Phase: string(secassess.RunnerRunning), Source: "folder", Sealed: l.Request.Sealed, Nonce: d.nonce(),
-		ScanProfile: l.ScanProfile, RunProfile: l.RunProfile, ReviewProfile: l.ReviewProfile, StartedAt: now,
+		ScanProfile: l.ScanProfile, RunProfile: l.RunProfile, ReviewProfile: l.ReviewProfile, ShowUSD: l.ShowUSD, StartedAt: now,
 	}
 	if l.ReviewProfile != "" {
 		rec.ReviewModel = l.Request.ReviewModel
@@ -347,7 +350,7 @@ func FinishBox(ctx context.Context, d BoxDeps, projectRoot string, run Run, raw 
 	doc := secassess.BoxDoc{
 		RunID: run.ID, Project: run.ProjectName, Source: b.Source, Repo: b.Repo, Commit: b.Commit,
 		Files: b.Files, Bytes: b.Bytes, Excluded: b.Excluded, Sealed: b.Sealed, Steps: steps, Witness: out.Witness,
-		Started: b.StartedAt, Ended: now, StopWhy: stopWhy, Interrupted: interrupted, BoxesDeleted: out.BoxesGone,
+		Started: b.StartedAt, Ended: now, StopWhy: stopWhy, Interrupted: interrupted, BoxesDeleted: out.BoxesGone, ShowUSD: b.ShowUSD,
 	}
 	md := secassess.BoxReportMarkdown(doc, redact)
 	sarif, _ := secassess.BoxSARIF(steps)

@@ -485,7 +485,7 @@ func TestBoxAssembleReviewStatuses(t *testing.T) {
 
 func reviewDoc(raw BoxStepRaw, scan bool) BoxDoc {
 	steps := BoxAssemble(BoxAssembleIn{Raw: []BoxStepRaw{raw}, Nonce: "0123456789abcdef"})
-	d := BoxDoc{RunID: "3fa9c2d17b0e4a56", Project: "proj", Source: "folder", Files: 3, Bytes: 120, Steps: steps, BoxesDeleted: true}
+	d := BoxDoc{RunID: "3fa9c2d17b0e4a56", Project: "proj", Source: "folder", Files: 3, Bytes: 120, Steps: steps, BoxesDeleted: true, ShowUSD: true}
 	if scan {
 		d.Steps = append([]BoxStepResult{{Step: BoxSAST, Status: BoxStatusFound, Engine: "Opengrep", Findings: []BoxFinding{{Step: BoxSAST, RuleID: "r1", Path: "app.py", Line: 7, Level: "error"}}}}, d.Steps...)
 	}
@@ -626,7 +626,7 @@ func TestBoxReviewCostIsCountedAsItIs(t *testing.T) {
 		{"cents", BoxReviewCost{Paid: true, Priced: true, USD: 1.5}, []string{"$1.50"}, nil},
 	}
 	for _, c := range cases {
-		got := BoxReviewCostWords("NVIDIA", c.c)
+		got := BoxReviewCostWords("NVIDIA", c.c, true)
 		for _, w := range c.has {
 			if !strings.Contains(got, w) {
 				t.Errorf("%s: %q lacks %q", c.name, got, w)
@@ -644,14 +644,52 @@ func TestBoxReviewCostIsCountedAsItIs(t *testing.T) {
 	if !routed.Free() || routed.Provider.Free || nv.Free() {
 		t.Errorf("free: routed %v/%v nvidia %v", routed.Free(), routed.Provider.Free, nv.Free())
 	}
-	if w := BoxReviewPlanCost(nv, 100<<10, false, 0, 0); !strings.Contains(w, "Paid") || strings.Contains(w, "$") {
+	if w := BoxReviewPlanCost(nv, 100<<10, false, 0, 0, true); !strings.Contains(w, "Paid") || strings.Contains(w, "$") {
 		t.Errorf("a plan for a model with no price: %q", w)
 	}
-	if w := BoxReviewPlanCost(nv, 100<<10, true, 1, 2); !strings.Contains(w, "Paid") || !strings.Contains(w, "$0.0") {
+	if w := BoxReviewPlanCost(nv, 100<<10, true, 1, 2, true); !strings.Contains(w, "Paid") || !strings.Contains(w, "$0.0") {
 		t.Errorf("a plan for a priced model: %q", w)
 	}
-	if w := BoxReviewPlanCost(free, 100<<10, false, 0, 0); !strings.HasPrefix(w, "Free:") {
+	if w := BoxReviewPlanCost(free, 100<<10, false, 0, 0, true); !strings.HasPrefix(w, "Free:") {
 		t.Errorf("a plan for a free model: %q", w)
+	}
+}
+
+// Under the token-usage developer cost display (T-204) no sentence of the review's
+// cost carries a dollar figure, in the plan, in a run's row or in report.md; a dollar
+// figure is written only when the caller says the display shows dollars.
+func TestBoxReviewCostWritesNoDollarUnderTheTokenDisplay(t *testing.T) {
+	nv, _ := BoxParseReviewModel("nvidia:nvidia/x")
+	for name, c := range map[string]BoxReviewCost{
+		"priced":    {Paid: true, Priced: true, USD: 0.0023, PromptTokens: 1000, CompletionTokens: 100},
+		"unpriced":  {Paid: true, PromptTokens: 1000, CompletionTokens: 100},
+		"no tokens": {Paid: true},
+		"free":      {Free: true, PromptTokens: 5, CompletionTokens: 5},
+		"none":      {},
+	} {
+		if w := BoxReviewCostWords("NVIDIA", c, false); strings.Contains(w, "$") || strings.Contains(strings.ToLower(w), "dollar") {
+			t.Errorf("%s: a dollar in %q", name, w)
+		}
+	}
+	if w := BoxReviewCostWords("NVIDIA", BoxReviewCost{Paid: true, Priced: true, USD: 0.0023, PromptTokens: 1000, CompletionTokens: 100}, false); !strings.Contains(w, "Paid: NVIDIA bills your key") || !strings.Contains(w, "1000 prompt and 100 reply tokens") {
+		t.Errorf("the token view still says paid and the tokens: %q", w)
+	}
+	for _, priced := range []bool{true, false} {
+		w := BoxReviewPlanCost(nv, 100<<10, priced, 1, 2, false)
+		if strings.Contains(w, "$") || strings.Contains(strings.ToLower(w), "dollar") || !strings.Contains(w, "Paid") || !strings.Contains(w, "prompt tokens") {
+			t.Errorf("plan (priced %v): %q", priced, w)
+		}
+	}
+	d := reviewDoc(reviewRaw(), false)
+	d.ShowUSD = false
+	d.Steps[0].Review.Cost = BoxReviewCost{Paid: true, Priced: true, USD: 0.0023, PromptTokens: 1200, CompletionTokens: 150}
+	md := BoxReportMarkdown(d, nil)
+	if i := strings.Index(md, "Cost:"); i < 0 || strings.Contains(md[i:i+strings.Index(md[i:], "\n")], "$") {
+		t.Errorf("a dollar in the report's cost line under the token display:\n%s", md)
+	}
+	d.ShowUSD = true
+	if md := BoxReportMarkdown(d, nil); !strings.Contains(md, "$0.0023") {
+		t.Errorf("the dollar view lost its figure:\n%s", md)
 	}
 }
 
@@ -675,10 +713,10 @@ func TestBoxReviewWordsAreNotAClearance(t *testing.T) {
 	}
 	check("status", BoxStatusWords(BoxStepResult{Status: BoxStatusReviewed, Review: &BoxReviewResult{}}))
 	for _, c := range []BoxReviewCost{{Paid: true}, {Paid: true, Priced: true, USD: 1}, {Free: true}, {}, {Paid: true, PromptTokens: 3, CompletionTokens: 4}} {
-		check("cost", BoxReviewCostWords("Provider", c))
+		check("cost", BoxReviewCostWords("Provider", c, true))
 	}
 	nv, _ := BoxParseReviewModel("nvidia:nvidia/x")
-	check("plan cost", BoxReviewPlanCost(nv, 1000, false, 0, 0))
+	check("plan cost", BoxReviewPlanCost(nv, 1000, false, 0, 0, true))
 	for name, mut := range map[string]func(*BoxFacts, *BoxRequest){
 		"no model":    func(f *BoxFacts, r *BoxRequest) { r.ReviewModel = "" },
 		"bad model":   func(f *BoxFacts, r *BoxRequest) { r.ReviewModel = "x:y z" },

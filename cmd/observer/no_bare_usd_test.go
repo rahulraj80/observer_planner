@@ -78,6 +78,10 @@ var noBareUSDAllow = map[string]noBareUSDEntry{
 		"off (every caller checks !tokens first); the token view prints tokens or a share instead."},
 	"cmd/observer/advisor_digest.go": {reason: "the session-start digest is masked with costtext.MaskDollars under " +
 		"the resolved display before it is injected."},
+	"internal/secassess/box_review.go": {reason: "the model review's cost sentences (BoxReviewCostWords, BoxReviewPlanCost) write a " +
+		"dollar figure only when the caller passes usd, which the dashboard takes from the developer cost display " +
+		"(statuslineCostDisplay: tokens unless the display is established as dollars) at the plan, the held card, the run's row " +
+		"and, persisted on the run's record at launch (BoxDoc.ShowUSD), the report; under token usage they say paid or free and the tokens."},
 	"internal/sandboxremote/sandhold/offer.go": {reason: "SandHold's own plan terms (first month free up to a dollar allowance, " +
 		"a refundable card check), the node's price list, not a developer's coding spend."},
 	"cmd/observer/admission.go": {reason: "Plane A admission caps (observer obs admission): an admin-hosted app's " +

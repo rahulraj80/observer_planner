@@ -306,8 +306,10 @@ type BoxReviewCost struct {
 	USD    float64 `json:"usd,omitempty"`
 }
 
-// BoxReviewCostWords says the cost in one sentence.
-func BoxReviewCostWords(provider string, c BoxReviewCost) string {
+// BoxReviewCostWords says the cost in one sentence. A dollar figure is written only
+// when usd says the developer's cost display shows dollars (T-204): under the
+// token display the sentence says paid or free and the tokens, and no dollar.
+func BoxReviewCostWords(provider string, c BoxReviewCost, usd bool) string {
 	tokens := ""
 	if c.PromptTokens > 0 || c.CompletionTokens > 0 {
 		tokens = " " + strconv.FormatInt(c.PromptTokens, 10) + " prompt and " + strconv.FormatInt(c.CompletionTokens, 10) + " reply tokens."
@@ -317,15 +319,19 @@ func BoxReviewCostWords(provider string, c BoxReviewCost) string {
 		return "Free: " + provider + " charges nothing for this model." + tokens
 	case !c.Paid:
 		return "No charge is known: no model call was billed that Observer can tell."
-	case c.Priced:
+	case c.Priced && usd:
 		return "Paid: " + provider + " bills your key for this model." + tokens + " About " + boxUSD(c.USD) + " by Observer's price table."
 	case c.PromptTokens == 0 && c.CompletionTokens == 0:
 		return "Paid model: " + provider + " bills your key for the calls it answers. No token count came back, so no figure is counted."
+	case c.Priced || !usd:
+		return "Paid: " + provider + " bills your key for this model." + tokens
 	}
 	return "Paid: " + provider + " bills your key for this model." + tokens + " Observer's price table does not know the model, so it shows no dollar figure."
 }
 
-func boxUSD(v float64) string {
+// boxUSD writes a dollar figure. It is reached only from the cost sentences above
+// and below, and only when the caller says the developer display shows dollars.
+func boxUSD(v float64) string { // no-bare-usd:allow
 	switch {
 	case v >= 0.01:
 		return "$" + strconv.FormatFloat(v, 'f', 2, 64)
@@ -338,16 +344,19 @@ func boxUSD(v float64) string {
 // BoxReviewPlanCost says what a plan expects a review to cost, before it runs: the
 // model's kind (paid or free), the most input it sends, and a dollar ceiling only
 // when a price is known (priced, perMillionIn, perMillionOut).
-func BoxReviewPlanCost(c BoxReviewChoice, inputBytes int64, priced bool, perMillionIn, perMillionOut float64) string {
+func BoxReviewPlanCost(c BoxReviewChoice, inputBytes int64, priced bool, perMillionIn, perMillionOut float64, usd bool) string {
 	inTok := inputBytes/3 + 800
+	upTo := "Up to about " + strconv.FormatInt(inTok, 10) + " prompt tokens and " + strconv.Itoa(BoxReviewMaxReplyTokens) + " reply tokens"
 	switch {
 	case c.Free():
 		return "Free: " + c.Provider.Title + " charges nothing for this model."
+	case !usd:
+		return "Paid: " + c.Provider.Title + " bills your key. " + upTo + "."
 	case priced:
-		usd := float64(inTok)/1e6*perMillionIn + float64(BoxReviewMaxReplyTokens)/1e6*perMillionOut
-		return "Paid: " + c.Provider.Title + " bills your key. Up to about " + strconv.FormatInt(inTok, 10) + " prompt tokens and " + strconv.Itoa(BoxReviewMaxReplyTokens) + " reply tokens, at most about " + boxUSD(usd) + " by Observer's price table."
+		cost := float64(inTok)/1e6*perMillionIn + float64(BoxReviewMaxReplyTokens)/1e6*perMillionOut
+		return "Paid: " + c.Provider.Title + " bills your key. " + upTo + ", at most about " + boxUSD(cost) + " by Observer's price table."
 	}
-	return "Paid: " + c.Provider.Title + " bills your key. Up to about " + strconv.FormatInt(inTok, 10) + " prompt tokens and " + strconv.Itoa(BoxReviewMaxReplyTokens) + " reply tokens. Observer's price table does not know this model, so it shows no dollar figure."
+	return "Paid: " + c.Provider.Title + " bills your key. " + upTo + ". Observer's price table does not know this model, so it shows no dollar figure."
 }
 
 // ---- the plan's facts and rules ----
