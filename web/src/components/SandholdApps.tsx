@@ -6,10 +6,11 @@
 // own key. An AI agent cannot do these (the daemon and guard rule R-165
 // refuse it). The page never sees a token or the node's key.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, confirmDialog } from "@/components/primitives";
 import { ApiError, fetchJSON } from "@/lib/api";
 import { fmtRelative } from "@/lib/format";
+import { useLivePoll } from "@/lib/useLivePoll";
 import {
   ACTION_LABEL,
   actionRequest,
@@ -108,6 +109,11 @@ export function SandholdApps() {
   useEffect(() => {
     void load();
   }, [load]);
+  // Apps ask for a token while this card is open: read again every few seconds
+  // while the tab is visible (lib/livePoll), but never under an action in flight.
+  const busyRef = useRef(false);
+  busyRef.current = busy;
+  useLivePoll(load, () => busyRef.current);
 
   const act = async (a: SdkApp, action: SdkAppAction, profile = "") => {
     if (!reply) return;
@@ -130,7 +136,9 @@ export function SandholdApps() {
     }
   };
 
-  if (loadErr) return <p className="text-[11px] text-fg-3">{loadErr}</p>;
+  // A failed read keeps the list that is on screen (a poll must not blank the card);
+  // only a card that never read anything says why.
+  if (loadErr && !reply) return <p className="text-[11px] text-fg-3">{loadErr}</p>;
   if (!reply) return <p className="text-[11px] text-fg-3">Loading…</p>;
-  return <SandholdAppsView reply={reply} busy={busy} err={err} onAct={(a, x, p) => void act(a, x, p)} />;
+  return <SandholdAppsView reply={reply} busy={busy} err={err || (loadErr ? `Could not refresh the list: ${loadErr}` : "")} onAct={(a, x, p) => void act(a, x, p)} />;
 }

@@ -9,9 +9,10 @@
 // it" with Reload, never a silent overwrite. An AI agent cannot make these
 // changes (the daemon and guard rule R-165 refuse it); a person can.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, confirmDialog } from "@/components/primitives";
 import { fetchJSON } from "@/lib/api";
+import { useLivePoll } from "@/lib/useLivePoll";
 import {
   copyName,
   derivedOf,
@@ -94,6 +95,12 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
   useEffect(() => {
     void load();
   }, [load]);
+  // The org's admins and the portal change this list too: read again every few
+  // seconds while the tab is visible (lib/livePoll), but not under an action in
+  // flight or an open editor (the person's draft and the form they are filling stay as they are).
+  const quietRef = useRef(false);
+  quietRef.current = busy || editing != null;
+  useLivePoll(load, () => quietRef.current);
 
   const write = async (method: string, path: string, body: string): Promise<{ profile?: Profile } | null> => {
     setBusy(true);
@@ -157,7 +164,8 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
   const profiles = reply?.profiles ?? [];
   const set = (patch: Partial<ProfileForm>) => editing && setEditing({ ...editing, form: { ...editing.form, ...patch } });
 
-  if (loadErr) return <RefusalNote r={loadErr} />;
+  // A failed read keeps the list that is on screen (a poll must not blank the card).
+  if (loadErr && !reply) return <RefusalNote r={loadErr} />;
   if (!reply) return <p className="text-[11px] text-fg-3">Reading the node&apos;s profiles</p>;
 
   return (
@@ -168,6 +176,7 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
         portal shows the same list. Pick one for a launch in the New Terminal dialog
         {reply.default ? `; ${reply.default} is this machine's default` : ""}.
       </p>
+      {loadErr && <RefusalNote r={loadErr} />}
       {err && !editing && <RefusalNote r={err} onReload={() => void load()} />}
       {profiles.length === 0 ? (
         <p className="text-[11px] text-fg-2">No profiles yet.</p>
