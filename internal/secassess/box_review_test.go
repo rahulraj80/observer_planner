@@ -196,8 +196,8 @@ func TestBoxReviewProvidersNameTheirHostAndKey(t *testing.T) {
 			t.Errorf("provider %s twice", p.ID)
 		}
 		seen[p.ID] = true
-		if !boxHostName.MatchString(p.Host) || !boxURLPath.MatchString(p.Path) {
-			t.Errorf("%s: host %q path %q", p.ID, p.Host, p.Path)
+		if !boxHostName.MatchString(p.Host) || !boxURLPath.MatchString(p.Base) {
+			t.Errorf("%s: host %q base %q", p.ID, p.Host, p.Base)
 		}
 		if p.Free {
 			if p.Secret != "" {

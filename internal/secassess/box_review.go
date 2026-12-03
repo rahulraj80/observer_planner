@@ -86,7 +86,10 @@ type BoxReviewProvider struct {
 	ID    string
 	Title string
 	Host  string
-	Path  string
+	// Base is the provider's API prefix on Host ("/v1"). The chat route is internal/llmwire's
+	// (llmwire.Endpoint), joined by the caller that builds the review script, so this table
+	// names no chat route of its own (tests/invariant TestOneOpenAICompatibleClient).
+	Base string
 	// Secret is the name of the org secret that holds the provider's key; it is also
 	// the environment variable the review box reads.
 	Secret string
@@ -99,7 +102,7 @@ type BoxReviewProvider struct {
 
 var boxReviewProviders = []BoxReviewProvider{
 	{ //nolint:gosec // G101: the name of a secret, not a value
-		ID: "nvidia", Title: "NVIDIA API catalog", Host: "integrate.api.nvidia.com", Path: "/v1/chat/completions", Secret: "NVIDIA_API_KEY",
+		ID: "nvidia", Title: "NVIDIA API catalog", Host: "integrate.api.nvidia.com", Base: "/v1", Secret: "NVIDIA_API_KEY",
 		Models: []BoxReviewModel{
 			{ID: "nvidia/nemotron-3-ultra-550b-a55b", Label: "Nemotron 3 Ultra"},
 			{ID: "nvidia/nemotron-3.5-super-vl-120b-a12b", Label: "Nemotron 3.5 Super"},
@@ -107,20 +110,20 @@ var boxReviewProviders = []BoxReviewProvider{
 		},
 	},
 	{ //nolint:gosec // G101: the name of a secret, not a value
-		ID: "mistral", Title: "Mistral", Host: "api.mistral.ai", Path: "/v1/chat/completions", Secret: "MISTRAL_API_KEY",
+		ID: "mistral", Title: "Mistral", Host: "api.mistral.ai", Base: "/v1", Secret: "MISTRAL_API_KEY",
 		Models: []BoxReviewModel{{ID: "mistral-large-latest", Label: "Mistral Large"}, {ID: "mistral-small-latest", Label: "Mistral Small"}},
 	},
 	{ //nolint:gosec // G101: the name of a secret, not a value
-		ID: "openai", Title: "OpenAI", Host: "api.openai.com", Path: "/v1/chat/completions", Secret: "OPENAI_API_KEY",
+		ID: "openai", Title: "OpenAI", Host: "api.openai.com", Base: "/v1", Secret: "OPENAI_API_KEY",
 	},
 	{ //nolint:gosec // G101: the name of a secret, not a value
-		ID: "openrouter", Title: "OpenRouter", Host: "openrouter.ai", Path: "/api/v1/chat/completions", Secret: "OPENROUTER_API_KEY",
+		ID: "openrouter", Title: "OpenRouter", Host: "openrouter.ai", Base: "/api/v1", Secret: "OPENROUTER_API_KEY",
 	},
 	{ //nolint:gosec // G101: the name of a secret, not a value
-		ID: "zen", Title: "OpenCode Zen (your key)", Host: "opencode.ai", Path: "/zen/v1/chat/completions", Secret: "OPENCODE_API_KEY",
+		ID: "zen", Title: "OpenCode Zen (your key)", Host: "opencode.ai", Base: "/zen/v1", Secret: "OPENCODE_API_KEY",
 	},
 	{
-		ID: "zen-free", Title: "OpenCode Zen free models", Host: "opencode.ai", Path: "/zen/v1/chat/completions", Free: true,
+		ID: "zen-free", Title: "OpenCode Zen free models", Host: "opencode.ai", Base: "/zen/v1", Free: true,
 		Models: []BoxReviewModel{
 			{ID: "big-pickle", Label: "Big Pickle"},
 			{ID: "nemotron-3.5-lightning-free", Label: "Nemotron 3.5 Lightning"},

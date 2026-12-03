@@ -124,7 +124,7 @@ func (r *assessBoxRun) runReview(ctx context.Context) dashapi.BoxStepRaw {
 	}
 	raw.Review = rv
 	dir := path.Join(sess.L.Root, "review")
-	script, ok := secassess.BoxReviewScript(choice.Provider.Host, choice.Provider.Path, choice.Provider.Secret)
+	script, ok := secassess.BoxReviewScript(choice.Provider.Host, boxReviewRoute(choice.Provider), choice.Provider.Secret)
 	if !ok {
 		return boxNotRun(step, "review_no_model")
 	}
@@ -346,4 +346,11 @@ func (r *assessBoxRun) reviewSession(ctx context.Context, choice secassess.BoxRe
 	}
 	r.review.sess = sess
 	return sess
+}
+
+// boxReviewRoute is the chat route on the provider's host: the provider table's API prefix
+// joined by llmwire, which owns the chat path (the table names no chat route of its own).
+func boxReviewRoute(p secassess.BoxReviewProvider) string {
+	origin := "https://" + p.Host
+	return strings.TrimPrefix(llmwire.Endpoint(origin+p.Base), origin)
 }

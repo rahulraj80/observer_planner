@@ -20,6 +20,7 @@ import (
 
 	"github.com/marmutapp/superbased-observer/internal/config"
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
+	"github.com/marmutapp/superbased-observer/internal/llmwire"
 	"github.com/marmutapp/superbased-observer/internal/sandboxremote"
 	"github.com/marmutapp/superbased-observer/internal/sandboxremote/sandhold"
 	"github.com/marmutapp/superbased-observer/internal/secassess"
@@ -544,5 +545,26 @@ func TestBoxReviewFactsReadKeysAndProfiles(t *testing.T) {
 	}
 	if _, free := got["zen-free"]; free {
 		t.Error("a provider whose models a box cannot call has facts")
+	}
+}
+
+// The review script posts to llmwire's chat route under each provider's API prefix.
+func TestBoxReviewRouteIsLLMWiresChatPath(t *testing.T) {
+	want := map[string]string{
+		"nvidia": "/v1" + llmwire.ChatPath, "mistral": "/v1" + llmwire.ChatPath, "openai": "/v1" + llmwire.ChatPath,
+		"openrouter": "/api/v1" + llmwire.ChatPath, "zen": "/zen/v1" + llmwire.ChatPath, "zen-free": "/zen/v1" + llmwire.ChatPath,
+	}
+	for _, p := range secassess.BoxReviewProviders() {
+		if got := boxReviewRoute(p); got != want[p.ID] {
+			t.Errorf("%s: route %q, want %q", p.ID, got, want[p.ID])
+		}
+		if !p.Free {
+			if script, ok := secassess.BoxReviewScript(p.Host, boxReviewRoute(p), p.Secret); !ok || !strings.Contains(script, "https://"+p.Host+want[p.ID]) {
+				t.Errorf("%s: the script does not post to the route: %v", p.ID, ok)
+			}
+		}
+	}
+	if len(want) != len(secassess.BoxReviewProviders()) {
+		t.Errorf("a provider has no expected route: %d vs %d", len(want), len(secassess.BoxReviewProviders()))
 	}
 }
