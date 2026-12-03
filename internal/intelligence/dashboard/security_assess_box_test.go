@@ -189,6 +189,10 @@ func TestSecurityAssessBoxLaunchRunsAndWritesTheFiles(t *testing.T) {
 	if bx.Results[0].Step != "sast" || bx.Results[0].Status != "found" || bx.Results[0].Findings != 1 {
 		t.Errorf("sast row: %+v", bx.Results[0])
 	}
+	// The row's words carry the count the record keeps (a found step read "0 reported" once).
+	if bx.Results[0].Words != "1 reported" {
+		t.Errorf("sast words: %q", bx.Results[0].Words)
+	}
 	// The secrets step has no daemon engine in this fake: planned, reported as not run.
 	if len(f.runs) != 1 || f.runs[0].Nonce == "" || strings.Join(f.runs[0].Steps, ",") != "sast,secrets" {
 		t.Fatalf("seam runs: %+v", f.runs)
@@ -354,6 +358,11 @@ func TestSecurityAssessBoxProfilesRoute(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &out)
 	if w.Code != http.StatusOK || len(out.Results) != 2 || !out.Results[1].Created || f.offered != 1 {
 		t.Fatalf("%d %s offers %d", w.Code, w.Body, f.offered)
+	}
+	// The page reads lowercase members under "profiles" (the web model's type).
+	var raw map[string][]map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil || len(raw["profiles"]) != 2 || raw["profiles"][1]["name"] != "assess-run" || raw["profiles"][1]["created"] != true || raw["profiles"][0]["existed"] != true {
+		t.Errorf("the answer's shape: %s", w.Body)
 	}
 	h.s.opts.Box = nil
 	if w = postAssess(t, h.s.handleSecurityAssessBoxProfiles, "/api/security/assessments/box-profiles", map[string]any{}, true); w.Code != http.StatusServiceUnavailable {

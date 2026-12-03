@@ -18,10 +18,12 @@ import {
   boxMiB,
   boxMissingProfiles,
   boxPlanPath,
+  boxProfileOfferWords,
   boxRunReachWords,
   boxRunsCode,
   boxStepNotInBox,
   type BoxForm,
+  type BoxProfileOffer,
 } from "@/lib/secAssessBox";
 import { SubHeading } from "./modelParts";
 
@@ -118,16 +120,12 @@ export function AssessBoxPlan({
     setOffering(true);
     setOfferWords("");
     try {
-      const out = await fetchJSON<{ profiles: { name: string; created?: boolean; existed?: boolean; problem?: string }[] }>(BOX_PROFILES_PATH, undefined, {
+      const out = await fetchJSON<{ profiles: BoxProfileOffer[] }>(BOX_PROFILES_PATH, undefined, {
         method: "POST",
         headers: await localConfirmHeaders(),
         body: JSON.stringify({}),
       });
-      setOfferWords(
-        out.profiles
-          .map((p) => (p.problem ? `${p.name}: ${p.problem}` : p.created ? `${p.name}: created.` : `${p.name}: was already there.`))
-          .join(" "),
-      );
+      setOfferWords(boxProfileOfferWords(out.profiles));
       read.reload();
     } catch (e) {
       setOfferWords(apiReason(e));

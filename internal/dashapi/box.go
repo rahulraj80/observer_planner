@@ -161,10 +161,13 @@ type BoxRunOut struct {
 
 // BoxProfileResult is the outcome of offering one profile.
 type BoxProfileResult struct {
-	Name string
+	Name string `json:"name"`
 	// Created is true when it was made now; Existed when it was there already;
 	// Problem is a sentence when it could not be made (a plan limit, for one).
-	Created bool
-	Existed bool
-	Problem string
+	Created bool   `json:"created"`
+	Existed bool   `json:"existed"`
+	Problem string `json:"problem,omitempty"`
+	// Left are the hosts the profile does not reach because the organization's
+	// network list does not allow them (the profile was made without them).
+	Left []string `json:"left,omitempty"`
 }

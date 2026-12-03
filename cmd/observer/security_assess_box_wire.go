@@ -277,14 +277,28 @@ func (w *boxWire) offerProfiles(ctx context.Context) ([]dashapi.BoxProfileResult
 			out = append(out, r)
 			continue
 		}
-		setup := sandhold.ProfileSetup{
-			Isolation: iso, TimeoutSeconds: spec.TimeoutSeconds, Packages: spec.Packages,
-			Size: &sandhold.ProfileSize{CPU: spec.CPU, Memory: spec.Memory},
+		save := func(allow []string) error {
+			setup := sandhold.ProfileSetup{
+				Isolation: iso, TimeoutSeconds: spec.TimeoutSeconds, Packages: spec.Packages,
+				Size: &sandhold.ProfileSize{CPU: spec.CPU, Memory: spec.Memory},
+			}
+			if len(allow) > 0 {
+				setup.Network = &sandhold.CreateNetwork{Allow: allow}
+			}
+			_, err := c.SaveProfile(nctx, spec.Name, sandhold.ProfileSave{Setup: setup, About: spec.About}, "")
+			return err
 		}
-		if len(spec.Allow) > 0 {
-			setup.Network = &sandhold.CreateNetwork{Allow: spec.Allow}
+		serr := save(spec.Allow)
+		// An organization's network list is the node operator's: a host it does not
+		// allow is left out of the profile (once, with the hosts named), so the box
+		// reaches what the organization allows and the plan shows exactly that.
+		if left := orgRefusedHosts(serr); len(left) > 0 && len(spec.Allow) > 0 {
+			if kept := boxWithoutHosts(spec.Allow, left); len(kept) > 0 {
+				if serr = save(kept); serr == nil {
+					r.Left = left
+				}
+			}
 		}
-		_, serr := c.SaveProfile(nctx, spec.Name, sandhold.ProfileSave{Setup: setup, About: spec.About}, "")
 		switch {
 		case serr == nil:
 			r.Created = true
@@ -296,6 +310,47 @@ func (w *boxWire) offerProfiles(ctx context.Context) ([]dashapi.BoxProfileResult
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// orgRefusedHosts reads the hosts a node refused for the organization's network
+// list ("network targets not allowed for this organisation: a, b"); nil for any
+// other refusal, including the platform's own floor, which nobody can allow.
+func orgRefusedHosts(err error) []string {
+	var ae *sandhold.APIError
+	if err == nil || !errors.As(err, &ae) || ae.Status < 400 || ae.Status >= 500 {
+		return nil
+	}
+	const marker = "network targets not allowed for this organisation:"
+	i := strings.Index(ae.Msg, marker)
+	if i < 0 {
+		return nil
+	}
+	rest := ae.Msg[i+len(marker):]
+	if j := strings.Index(rest, " ("); j >= 0 {
+		rest = rest[:j]
+	}
+	var out []string
+	for _, h := range strings.Split(rest, ",") {
+		if h = strings.TrimSpace(h); h != "" && len(h) <= 253 && strings.Trim(h, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-*") == "" {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// boxWithoutHosts is the list without the named hosts.
+func boxWithoutHosts(list, drop []string) []string {
+	skip := map[string]bool{}
+	for _, h := range drop {
+		skip[strings.ToLower(h)] = true
+	}
+	var out []string
+	for _, h := range list {
+		if !skip[strings.ToLower(h)] {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 func isProfileExists(err error) bool { return errors.Is(err, sandhold.ErrProfileExists) }

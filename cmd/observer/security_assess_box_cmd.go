@@ -20,6 +20,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/marmutapp/superbased-observer/internal/dashapi"
 	"github.com/marmutapp/superbased-observer/internal/git"
 	"github.com/marmutapp/superbased-observer/internal/secassess"
 	"github.com/marmutapp/superbased-observer/internal/secengine"
@@ -263,10 +264,10 @@ func runSecurityAssessBox(ctx context.Context, out io.Writer, f boxCLIFlags) err
 		return err
 	}
 	if status == http.StatusAccepted {
-		return fmt.Errorf("the launch was held for a person to confirm (it was started from an agent's shell): %s", strings.TrimSpace(string(lraw)))
+		return errors.New(boxHeldWords(lraw))
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("the launch was refused (%d): %s", status, strings.TrimSpace(string(lraw)))
+		return fmt.Errorf("the launch was refused (%d): %s", status, boxRefusedWords(lraw))
 	}
 	if !f.asJSON {
 		fmt.Fprintf(out, "Started run %s. It copies the files into a box and deletes the box when it is done.\n", plan.RunID)
@@ -382,6 +383,61 @@ func printBoxResult(ctx context.Context, out io.Writer, c *boxCLIClient, runID s
 	return nil
 }
 
+// boxHeldWords says a held launch in a sentence: it started from an agent's shell,
+// nothing started, and a person confirms it. The daemon's own answer is read for the
+// hold's id and its time; an answer that cannot be read is shown as it came.
+func boxHeldWords(raw []byte) string {
+	var h struct {
+		Pending struct {
+			ID        string `json:"id"`
+			ExpiresAt string `json:"expires_at"`
+		} `json:"pending"`
+	}
+	if json.Unmarshal(raw, &h) != nil || h.Pending.ID == "" {
+		return "the launch was held for a person to confirm (it was started from an agent's shell): " + strings.TrimSpace(string(raw))
+	}
+	w := "The launch was held for a person to confirm, because it was started from an agent's shell. Nothing started and no box was made. A person confirms it on the Terminals page, or runs: observer terminals confirm " + h.Pending.ID
+	if h.Pending.ExpiresAt != "" {
+		w += " (it waits until " + h.Pending.ExpiresAt + ")"
+	}
+	return w + "."
+}
+
+// boxRefusedWords reads a refusal's own sentence out of the daemon's answer.
+func boxRefusedWords(raw []byte) string {
+	var r struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &r) == nil {
+		if r.Error != "" {
+			return r.Error
+		}
+		if r.Message != "" {
+			return r.Message
+		}
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// boxProfileLines is what creating the profiles did, one plain line each.
+func boxProfileLines(res []dashapi.BoxProfileResult) []string {
+	out := make([]string, 0, len(res))
+	for _, r := range res {
+		switch {
+		case r.Problem != "":
+			out = append(out, r.Name+": could not be made. "+r.Problem)
+		case r.Created && len(r.Left) > 0:
+			out = append(out, r.Name+": created without "+strings.Join(r.Left, ", ")+", which your organization's network list does not allow. A box from it reaches only the other hosts; the plan shows them.")
+		case r.Created:
+			out = append(out, r.Name+": created.")
+		default:
+			out = append(out, r.Name+": was already there.")
+		}
+	}
+	return out
+}
+
 func newSecurityAssessBoxProfilesCmd() *cobra.Command {
 	var configPath string
 	var create bool
@@ -414,7 +470,15 @@ func newSecurityAssessBoxProfilesCmd() *cobra.Command {
 			if status != http.StatusOK {
 				return fmt.Errorf("the daemon refused (%d): %s", status, strings.TrimSpace(string(raw)))
 			}
-			_, _ = cmd.OutOrStdout().Write(append(raw, '\n'))
+			var res struct {
+				Profiles []dashapi.BoxProfileResult `json:"profiles"`
+			}
+			if err := json.Unmarshal(raw, &res); err != nil {
+				return fmt.Errorf("the daemon's answer could not be read: %w", err)
+			}
+			for _, l := range boxProfileLines(res.Profiles) {
+				fmt.Fprintln(cmd.OutOrStdout(), l)
+			}
 			return nil
 		},
 	}

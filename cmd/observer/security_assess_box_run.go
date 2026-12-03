@@ -161,7 +161,9 @@ func (r *assessBoxRun) runSteps(ctx context.Context) {
 			raw = boxNotRun(step, "not_installed")
 		}
 		raw.Step = step
-		if raw.Seconds == 0 {
+		// A step that ran the project's code says how long that code took (the box's
+		// own making and filling are not part of it); the others, the step's time.
+		if raw.Seconds == 0 && step != string(secassess.BoxTests) && step != string(secassess.BoxDAST) {
 			raw.Seconds = int(r.now().Sub(started).Seconds())
 		}
 		if r.h.Done != nil {

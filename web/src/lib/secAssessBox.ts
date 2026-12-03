@@ -194,6 +194,20 @@ export function boxMissingProfiles(box: BoxPlan, form: BoxForm): BoxProfile[] {
   return out;
 }
 
+/** One profile the daemon made, found or could not make (the answer of the profile offer). */
+export type BoxProfileOffer = { name: string; created?: boolean; existed?: boolean; problem?: string; left?: string[] };
+
+/** What creating the profiles did, in one paragraph: a profile made without the hosts the organization's network list does not allow says which, so the plan's hosts are no surprise. */
+export function boxProfileOfferWords(profiles: BoxProfileOffer[] | null | undefined): string {
+  return (profiles ?? [])
+    .map((p) => {
+      if (p.problem) return `${p.name}: ${p.problem}`;
+      if (p.created && p.left && p.left.length > 0) return `${p.name}: created without ${p.left.join(", ")}, which your organization's network list does not allow. A box from it reaches only the other hosts.`;
+      return p.created ? `${p.name}: created.` : `${p.name}: was already there.`;
+    })
+    .join(" ");
+}
+
 /** Whether a step is one this version does not run in a box (it is shown, not offered). */
 export function boxStepNotInBox(s: Pick<BoxStep, "phase">): boolean {
   return s.phase === BOX_NOT_IN_BOX_PHASE;

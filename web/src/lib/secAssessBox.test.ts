@@ -17,6 +17,7 @@ import {
   boxLaunchBody,
   boxMissingProfiles,
   boxPlanPath,
+  boxProfileOfferWords,
   boxRunLine,
   boxRunReachWords,
   boxRunsCode,
@@ -218,4 +219,20 @@ test("the run box's reach is the network its profile derives, said plainly", () 
   assert.equal(boxRunReachWords(withHosts(["pypi.org", "registry.npmjs.org"])), "The run box reaches only pypi.org, registry.npmjs.org.");
   assert.equal(boxRunReachWords(withHosts([], "none")), "The run box reaches no host.");
   assert.match(boxRunReachWords(withHosts([], "open")), /whole internet/);
+});
+
+test("the profile offer says what was made, what was there, what could not be made, and which hosts the organization's list left out", () => {
+  const banned = clearanceRegExp(parseClearanceList(readFileSync(new URL("../../../internal/secassess/testdata/clearance_words.json", import.meta.url), "utf8")));
+  const words = boxProfileOfferWords([
+    { name: "assess-scan", existed: true },
+    { name: "assess-run", created: true, left: ["proxy.golang.org", "sum.golang.org"] },
+    { name: "assess-fetch", problem: "The node refused." },
+    { name: "assess-extra", created: true },
+  ]);
+  assert.match(words, /assess-scan: was already there\./);
+  assert.match(words, /assess-run: created without proxy\.golang\.org, sum\.golang\.org, which your organization's network list does not allow\./);
+  assert.match(words, /assess-fetch: The node refused\./);
+  assert.match(words, /assess-extra: created\./);
+  assert.doesNotMatch(words, banned);
+  assert.equal(boxProfileOfferWords(undefined), "");
 });

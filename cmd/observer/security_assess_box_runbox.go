@@ -94,10 +94,12 @@ func (r *assessBoxRun) runRunBoxStep(ctx context.Context, step string) dashapi.B
 // it printed and its exit status.
 func (r *assessBoxRun) runTests(ctx context.Context, s *boxSession) dashapi.BoxStepRaw {
 	raw := dashapi.BoxStepRaw{Step: "tests", Ran: true}
+	began := r.now()
 	facts := s.Ex.Exec(ctx, extrun.Plan{
 		Component: "security.assess.box", Path: "/bin/sh", Args: []string{"-c", r.in.TestCommand}, Dir: s.L.Src, Env: runBoxEnv(s),
 		Limits: extrun.Limits{Wall: boxTestWall, StdoutBytes: boxStepOutBytes, StderrBytes: boxStepOutBytes},
 	})
+	raw.Seconds = int(r.now().Sub(began).Seconds())
 	switch {
 	case facts.StartErr != "":
 		raw.Ran, raw.NotRunReason = false, "box_failed"

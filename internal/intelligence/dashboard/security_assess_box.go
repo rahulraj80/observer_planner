@@ -661,7 +661,7 @@ func securityAssessBoxView(r secassesssvc.Run, reg *secassesssvc.Runners) *secur
 	}
 	for _, x := range bx.Results {
 		js.Results = append(js.Results, securityAssessBoxStepRowJS{
-			Step: x.Step, Status: x.Status, Reason: x.Reason, Words: secassess.BoxStatusWords(secassess.BoxStepResult{Step: secassess.BoxStep(x.Step), Status: secassess.BoxStatus(x.Status), Reason: x.Reason}),
+			Step: x.Step, Status: x.Status, Reason: x.Reason, Words: secassess.BoxStatusWordsCount(secassess.BoxStatus(x.Status), x.Reason, x.Findings),
 			Findings: x.Findings, Ignored: x.Ignored, Engine: x.Engine, Version: x.Version,
 		})
 	}
@@ -691,7 +691,7 @@ func (s *Server) securityAssessBoxDeleteData(w http.ResponseWriter, ctx context.
 // ---- the profile offer ----
 
 type securityAssessBoxProfilesJS struct {
-	Results []dashapi.BoxProfileResult `json:"results"`
+	Results []dashapi.BoxProfileResult `json:"profiles"`
 }
 
 // handleSecurityAssessBoxProfiles serves POST /api/security/assessments/box-profiles:
@@ -714,7 +714,7 @@ func (s *Server) handleSecurityAssessBoxProfiles(w http.ResponseWriter, r *http.
 	}
 	res, err := seam.OfferProfiles(r.Context())
 	if err != nil {
-		writeJSONStatus(w, http.StatusConflict, map[string]any{"error": secassess.CleanText(err.Error(), 300), "code": codeBoxUnavailable, "results": res})
+		writeJSONStatus(w, http.StatusConflict, map[string]any{"error": secassess.CleanText(err.Error(), 300), "code": codeBoxUnavailable, "profiles": res})
 		return
 	}
 	writeJSON(w, securityAssessBoxProfilesJS{Results: res})

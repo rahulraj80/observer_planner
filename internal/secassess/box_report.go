@@ -318,19 +318,25 @@ func BoxReasonWords(code string) string {
 
 // BoxStatusWords is the sentence of a status.
 func BoxStatusWords(r BoxStepResult) string {
-	switch r.Status {
+	return BoxStatusWordsCount(r.Status, r.Reason, len(r.Findings))
+}
+
+// BoxStatusWordsCount is BoxStatusWords for a step known by its status, reason and
+// how many findings it kept (the run record keeps the count, not the findings).
+func BoxStatusWordsCount(status BoxStatus, reason string, findings int) string {
+	switch status {
 	case BoxStatusFound:
-		return strconv.Itoa(len(r.Findings)) + " reported"
+		return strconv.Itoa(findings) + " reported"
 	case BoxStatusNoneReported:
 		return "no findings reported"
 	case BoxStatusUnknown:
-		return "unknown: " + BoxReasonWords(r.Reason)
+		return "unknown: " + BoxReasonWords(reason)
 	case BoxStatusNotRun:
-		return "not run: " + BoxReasonWords(r.Reason)
+		return "not run: " + BoxReasonWords(reason)
 	case BoxStatusObserved:
 		return "observed in the box"
 	}
-	return string(r.Status)
+	return string(status)
 }
 
 // BoxScanLimits are the sentences every report carries about what a static scan
