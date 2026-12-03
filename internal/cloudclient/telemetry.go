@@ -85,6 +85,19 @@ type TelemetryServerConfig struct {
 	MaxTier         string `json:"max_tier"`
 	Paused          bool   `json:"paused"`
 	DefaultTier     string `json:"default_tier"`
+	// Features names optional lane capabilities ("link": linked machines).
+	// A server that predates them sends none.
+	Features []string `json:"features,omitempty"`
+}
+
+// Has reports whether the server lists feature.
+func (c TelemetryServerConfig) Has(feature string) bool {
+	for _, f := range c.Features {
+		if f == feature {
+			return true
+		}
+	}
+	return false
 }
 
 // NewTelemetry builds the telemetry lane client, loading (or creating) the

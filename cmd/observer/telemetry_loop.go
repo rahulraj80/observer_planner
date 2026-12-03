@@ -95,6 +95,11 @@ func runTelemetryLoop(ctx context.Context, collector *telemetry.Collector, cfg c
 		return nil
 	}
 	backoff := telemetryInitialBackoff
+	// lastDisk is the consent the config file last said (tier, or off while
+	// [telemetry] enabled = false). A change on disk — `observer telemetry
+	// consent`, the dashboard switch, `enable`/`disable` — applies on the
+	// next cycle in either direction, with no restart.
+	lastDisk := collector.Tier()
 
 	for {
 		select {
@@ -109,21 +114,13 @@ func runTelemetryLoop(ctx context.Context, collector *telemetry.Collector, cfg c
 			telemetryMarkNotPermitted(cfg, time.Now())
 			continue
 		}
-		// Consent lowered on disk since this daemon started (`observer
-		// telemetry consent off|error|usage`): apply it BEFORE anything is
-		// derived or staged, and drop staged rows the lower tier may not
-		// emit (the same semantics as the CLI downgrade and the server
-		// ceiling below). Only a lowering is applied here; a raise still
-		// takes a restart ([telemetry] is restart-required).
-		if disk, lerr := config.Load(config.LoadOptions{GlobalPath: configPath}); lerr == nil {
-			if lowered := disk.Telemetry.EffectiveTier(); tierRank(lowered) < tierRank(collector.Tier()) {
-				logger.Warn("telemetry: consent lowered while running", "from", collector.Tier(), "to", lowered)
-				collector.SetTier(lowered)
-				if _, err := collector.PurgeAboveTier(ctx, lowered); err != nil {
-					logger.Warn("telemetry: purge on consent downgrade failed", "err", err)
-				}
-			}
-		}
+		// Consent changed on disk since the last cycle (`observer telemetry
+		// consent`, the dashboard switch, `enable`/`disable`): apply it
+		// BEFORE anything is derived or staged. A lowering also drops staged
+		// rows the lower tier may not emit (the same semantics as the CLI
+		// downgrade and the server ceiling below). A raise needed no server
+		// step here: the consent act already recorded it with the server.
+		lastDisk = applyDiskTelemetryConsent(ctx, collector, configPath, lastDisk, logger)
 		if collector.Tier() == contract.TierOff {
 			telemetryMarkNotPermitted(cfg, time.Now())
 			continue // nothing may be derived, staged or sent
@@ -312,4 +309,32 @@ func tierRank(t string) int {
 	default:
 		return 0
 	}
+}
+
+// applyDiskTelemetryConsent applies the consent the config file says (the
+// tier, or off while [telemetry] enabled = false) when it changed since
+// lastDisk, and returns what the file says now. A lowering also drops staged
+// rows the lower tier may not emit. A server ceiling that lowered the
+// collector is kept until the file itself changes again.
+func applyDiskTelemetryConsent(ctx context.Context, collector *telemetry.Collector, configPath, lastDisk string, logger *slog.Logger) string {
+	disk, err := config.Load(config.LoadOptions{GlobalPath: configPath})
+	if err != nil {
+		return lastDisk
+	}
+	want := disk.Telemetry.EffectiveTier()
+	if !disk.Telemetry.Enabled {
+		want = contract.TierOff
+	}
+	if want == lastDisk || want == collector.Tier() {
+		return want
+	}
+	lowered := tierRank(want) < tierRank(collector.Tier())
+	logger.Info("telemetry: consent changed while running", "from", collector.Tier(), "to", want)
+	collector.SetTier(want)
+	if lowered {
+		if _, err := collector.PurgeAboveTier(ctx, want); err != nil {
+			logger.Warn("telemetry: purge on consent downgrade failed", "err", err)
+		}
+	}
+	return want
 }

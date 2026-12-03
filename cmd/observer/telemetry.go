@@ -47,16 +47,19 @@ WHERE:  SuperBased cloud (the telemetry lane at the [telemetry] endpoint,
         cloud.superbased.app by default), or your self-hosted reporter if you
         ran 'observer telemetry register'. A batch about every 15 minutes,
         size-capped.
+YOURS:  see your machines' usage on that server's web page, and link your
+        other machines with one code ('observer telemetry link') to compare
+        them from any device. The code shows only these counts.
 WHO:    an install id derived from this machine's cloud device key (generated
         here and kept in the OS keychain; no account, nothing hardware-derived).
         'observer telemetry data' shows what the server holds;
         'observer telemetry delete --yes' removes it;
         'observer telemetry reset-id --yes' revokes it and starts a new key
         (this also signs the machine out of cloud intelligence).
-OFF:    'observer telemetry consent off' stops it at once; the
-        OBSERVER_TELEMETRY=off env var stops collection and sending at any time;
-        [telemetry] enabled = false ('observer telemetry disable') stops the
-        sending loop from the next start. An organization's policy cannot turn
+OFF:    'observer telemetry consent off' or the dashboard switch (Settings,
+        Account) stops it at once; the OBSERVER_TELEMETRY=off env var stops
+        collection and sending at any time; [telemetry] enabled = false
+        ('observer telemetry disable') stops the sending loop. An organization's policy cannot turn
         it on or change it.
 `
 
@@ -68,9 +71,10 @@ func newTelemetryCmd() *cobra.Command {
 		Short: "Show and control usage telemetry (content-free baseline, on by default)",
 		Long: "Inspect and control the usage telemetry collector. Usage telemetry is on by\n" +
 			"default: about every 15 minutes it sends content-free counts, sizes and timings\n" +
-			"(never text, code or file paths) to cloud.superbased.app. `consent off` or\n" +
-			"OBSERVER_TELEMETRY=off stops it; [telemetry] enabled = false stops it from the\n" +
-			"next start. OBSERVER_TELEMETRY_ENDPOINT=<https URL> replaces the default endpoint\n" +
+			"(never text, code or file paths) to cloud.superbased.app, where you can see and\n" +
+			"compare your linked machines (`link`). `consent off`, the dashboard switch\n" +
+			"(Settings, Account) or OBSERVER_TELEMETRY=off stops it; [telemetry] enabled =\n" +
+			"false stops the sending loop. OBSERVER_TELEMETRY_ENDPOINT=<https URL> replaces the default endpoint\n" +
 			"(a configured [telemetry] endpoint still wins).\n" +
 			"`show` reports the current posture; `consent` sets the tier after full\n" +
 			"disclosure; `enable`/`disable` gate the daemon batcher; `data` and `delete`\n" +
@@ -88,6 +92,7 @@ func newTelemetryCmd() *cobra.Command {
 	cmd.AddCommand(newTelemetryResetIDCmd())
 	cmd.AddCommand(newTelemetryDataCmd())
 	cmd.AddCommand(newTelemetryDeleteCmd())
+	cmd.AddCommand(newTelemetryLinkCmd())
 	cmd.AddCommand(newTelemetryNudgeScanCmd())
 	return cmd
 }
@@ -118,12 +123,27 @@ func newTelemetryShowCmd() *cobra.Command {
 			if killed := config.TelemetryKillSwitchActive(); killed {
 				fmt.Fprintln(out, "kill switch:   ENGAGED (OBSERVER_TELEMETRY is set): nothing is emitted or sent")
 			}
-			if tc.Tier == "" {
-				fmt.Fprintln(out, "\nTelemetry is off. `observer telemetry consent baseline` turns the content-free default back on.")
+			if hint := telemetryOffHint(tc); hint != "" {
+				fmt.Fprintln(out, "\n"+hint)
 			}
 			return nil
 		},
 	}
+}
+
+// telemetryOffHint is the line `telemetry show` ends with when nothing is
+// sent: which of the three keys is off, and the one step that turns the
+// content-free default back on. Empty while telemetry is on.
+func telemetryOffHint(tc config.TelemetryConfig) string {
+	switch {
+	case config.TelemetryKillSwitchActive():
+		return "Telemetry is off: OBSERVER_TELEMETRY is set. Unset it and restart Observer to turn the content-free default back on."
+	case tc.EffectiveTier() == contract.TierOff:
+		return "Telemetry is off. `observer telemetry consent baseline` turns the content-free default back on."
+	case !tc.Enabled:
+		return "Telemetry is off: the sending loop is disabled. `observer telemetry enable` turns it back on."
+	}
+	return ""
 }
 
 func enabledWord(b bool) string {
@@ -143,14 +163,6 @@ func newTelemetryConsentCmd() *cobra.Command {
 			if !contract.ValidTier(tier) {
 				return fmt.Errorf("unknown tier %q; valid: off, baseline, enrichment, deep (legacy: usage, error)", tier)
 			}
-			resolved, err := config.ResolveGlobalPath("")
-			if err != nil {
-				return fmt.Errorf("resolve config path: %w", err)
-			}
-			cfg, err := config.Load(config.LoadOptions{GlobalPath: resolved})
-			if err != nil {
-				return fmt.Errorf("load config: %w", err)
-			}
 			// Deep-tier disclosure is explicit at consent time (plan §D2):
 			// the CANONICAL contract text is shown verbatim and the consent
 			// request is bound to its sha256 — the server records the
@@ -160,68 +172,105 @@ func newTelemetryConsentCmd() *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), "---")
 			}
 			fmt.Fprint(cmd.OutOrStdout(), telemetryDisclosure)
-			// The tier the config carried BEFORE this consent — the downgrade-
-			// from-deep detection below needs the pre-change value.
-			prevTier := cfg.Telemetry.EffectiveTier()
-			// Downgrades take effect immediately AND purge staged rows the
-			// new tier may not emit (plan §D2), even with the loop off.
-			if err := applyTelemetryConsent(tier); err != nil {
-				return err
+			res, err := applyTelemetryConsentChange(tier)
+			for _, n := range res.Notes {
+				fmt.Fprintln(cmd.OutOrStdout(), n)
 			}
-			// Deep consent must reach the server in the same act: the
-			// receipt is the grant. Offline deep consent would create a
-			// local tier the server refuses deep events for — fail loudly
-			// instead, and roll the local tier back so config and server
-			// agree.
-			if tier == contract.TierDeep {
-				if err := postDeepConsent(&cfg, http.MethodPost, ""); err != nil {
-					_ = applyTelemetryConsent(prevTier)
-					return fmt.Errorf("deep consent needs the telemetry endpoint to record the receipt: %w", err)
-				}
+			for _, w := range res.Warnings {
+				fmt.Fprintln(os.Stderr, "WARN: "+w)
 			}
-			// A downgrade FROM deep must also reach the server in the same
-			// act: otherwise the server keeps a live receipt and admits deep
-			// events the user just withdrawn consent for (live-caught in the
-			// BR-10.7 wave). POST /v1/consent routes through RevokeDeep
-			// server-side, purging deep raw; the explicit DELETE stays for
-			// belt-and-braces only when the new tier is not a base tier.
-			if prevTier == contract.TierDeep && tier != contract.TierDeep {
-				if err := postDeepConsent(&cfg, http.MethodDelete, ""); err != nil {
-					// Downgrade still stands locally (durable act), but the
-					// user must know the server-side revocation failed.
-					fmt.Fprintf(os.Stderr, "WARN: server-side deep revoke failed (%v); deep data may remain until the 90-day sweep; retry with the telemetry endpoint reachable\n", err)
-				} else {
-					fmt.Fprintln(cmd.OutOrStdout(), "server-side deep consent revoked; deep raw purged.")
-				}
-			}
-			// Base-tier changes reach the server in the same act too (the
-			// BR-10.7 lesson generalized): the consent act must reach the
-			// holder. A raise ABOVE baseline fails loudly (rollback local):
-			// the server must hold that consent before anything more is
-			// sent. Baseline is the default rung, which every install holds
-			// without ever asking the server, so a move to baseline (and any
-			// downgrade) stands locally with a loud WARN on server failure;
-			// the loop makes the server hold the local tier on its next cycle.
-			if tier != contract.TierDeep {
-				if err := postBaseConsent(&cfg, tier); err != nil {
-					if consentNeedsServer(prevTier, tier) {
-						_ = applyTelemetryConsent(prevTier)
-						return fmt.Errorf("consent needs the telemetry endpoint to reach the server: %w", err)
-					}
-					fmt.Fprintf(os.Stderr, "WARN: server-side consent update failed (%v): local tier stands; the server ceiling check re-syncs on the next cycle\n", err)
-				}
-			}
-			// The "collected from" watermark: any consent change through
-			// off restarts collection from now. Turning it off records the
-			// off moment; turning it on from off records the on moment, so
-			// the off period is never counted (telemetry_watermark.go).
-			if tier == contract.TierOff || prevTier == contract.TierOff {
-				telemetryMarkNotPermitted(cfg, time.Now())
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "consent tier set to %s.\n", tier)
-			return nil
+			return err
 		},
 	}
+}
+
+// telemetryConsentChange reports what applyTelemetryConsentChange did:
+// the tier before and after, and the lines the person should see (Notes) or
+// be warned about (Warnings, already without the "WARN: " prefix).
+type telemetryConsentChange struct {
+	Previous string   `json:"previous"`
+	Tier     string   `json:"tier"`
+	Notes    []string `json:"notes,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// applyTelemetryConsentChange is the ONE consent act, shared by
+// `observer telemetry consent` and the dashboard's usage telemetry switch:
+// it writes the tier, purges staged rows a lower tier may not send, makes
+// the telemetry server hold the change in the same act (a raise above
+// baseline fails and rolls back when the server cannot record it), and
+// moves the "collected from" watermark when the change passes through off.
+// The caller shows the disclosure first.
+func applyTelemetryConsentChange(tier string) (telemetryConsentChange, error) {
+	res := telemetryConsentChange{Tier: tier}
+	if !contract.ValidTier(tier) {
+		return res, fmt.Errorf("unknown tier %q; valid: off, baseline, enrichment, deep (legacy: usage, error)", tier)
+	}
+	resolved, err := config.ResolveGlobalPath("")
+	if err != nil {
+		return res, fmt.Errorf("resolve config path: %w", err)
+	}
+	cfg, err := config.Load(config.LoadOptions{GlobalPath: resolved})
+	if err != nil {
+		return res, fmt.Errorf("load config: %w", err)
+	}
+	// The tier the config carried BEFORE this consent — the downgrade-
+	// from-deep detection below needs the pre-change value.
+	prevTier := cfg.Telemetry.EffectiveTier()
+	res.Previous = prevTier
+	// Downgrades take effect immediately AND purge staged rows the new tier
+	// may not emit (plan §D2), even with the loop off.
+	if err := applyTelemetryConsent(tier); err != nil {
+		return res, err
+	}
+	// Deep consent must reach the server in the same act: the receipt is the
+	// grant. Offline deep consent would create a local tier the server
+	// refuses deep events for — fail loudly instead, and roll the local tier
+	// back so config and server agree.
+	if tier == contract.TierDeep {
+		if err := postDeepConsent(&cfg, http.MethodPost, ""); err != nil {
+			_ = applyTelemetryConsent(prevTier)
+			return res, fmt.Errorf("deep consent needs the telemetry endpoint to record the receipt: %w", err)
+		}
+	}
+	// A downgrade FROM deep must also reach the server in the same act:
+	// otherwise the server keeps a live receipt and admits deep events the
+	// user just withdrew consent for (live-caught in the BR-10.7 wave). POST
+	// /v1/consent routes through RevokeDeep server-side, purging deep raw.
+	if prevTier == contract.TierDeep && tier != contract.TierDeep {
+		if err := postDeepConsent(&cfg, http.MethodDelete, ""); err != nil {
+			// Downgrade still stands locally (durable act), but the user
+			// must know the server-side revocation failed.
+			res.Warnings = append(res.Warnings, fmt.Sprintf("server-side deep revoke failed (%v); deep data may remain until the 90-day sweep; retry with the telemetry endpoint reachable", err))
+		} else {
+			res.Notes = append(res.Notes, "server-side deep consent revoked; deep raw purged.")
+		}
+	}
+	// Base-tier changes reach the server in the same act too (the BR-10.7
+	// lesson generalized). A raise ABOVE baseline fails loudly (rollback
+	// local): the server must hold that consent before anything more is
+	// sent. Baseline is the default rung, which every install holds without
+	// ever asking the server, so a move to baseline (and any downgrade)
+	// stands locally with a warning on server failure; the loop makes the
+	// server hold the local tier on its next cycle.
+	if tier != contract.TierDeep {
+		if err := postBaseConsent(&cfg, tier); err != nil {
+			if consentNeedsServer(prevTier, tier) {
+				_ = applyTelemetryConsent(prevTier)
+				return res, fmt.Errorf("consent needs the telemetry endpoint to reach the server: %w", err)
+			}
+			res.Warnings = append(res.Warnings, fmt.Sprintf("server-side consent update failed (%v): local tier stands; the server ceiling check re-syncs on the next cycle", err))
+		}
+	}
+	// The "collected from" watermark: any consent change through off
+	// restarts collection from now. Turning it off records the off moment;
+	// turning it on from off records the on moment, so the off period is
+	// never counted (telemetry_watermark.go).
+	if tier == contract.TierOff || prevTier == contract.TierOff {
+		telemetryMarkNotPermitted(cfg, time.Now())
+	}
+	res.Notes = append(res.Notes, fmt.Sprintf("consent tier set to %s.", tier))
+	return res, nil
 }
 
 // consentNeedsServer reports whether a consent change from prev to next must
@@ -457,6 +506,19 @@ func newTelemetryResetIDCmd() *cobra.Command {
 }
 
 // --- shared plumbing -------------------------------------------------------
+
+// loadTelemetryConfig loads the config the telemetry verbs act on.
+func loadTelemetryConfig() (config.Config, error) {
+	resolved, err := config.ResolveGlobalPath("")
+	if err != nil {
+		return config.Config{}, fmt.Errorf("resolve config path: %w", err)
+	}
+	cfg, err := config.Load(config.LoadOptions{GlobalPath: resolved})
+	if err != nil {
+		return config.Config{}, fmt.Errorf("load config: %w", err)
+	}
+	return cfg, nil
+}
 
 func httpClient() *http.Client { return &http.Client{Timeout: 30 * time.Second} }
 

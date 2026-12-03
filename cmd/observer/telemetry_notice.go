@@ -15,19 +15,21 @@ import (
 // (telemetry plan Step 5.7: baseline telemetry is on by default for every
 // install, Rahul's ruling 2026-10-18, with a notice before the first batch).
 // Bump the version to show a changed notice once more.
-const telemetryNoticeMarker = "telemetry_notice_v1"
+const telemetryNoticeMarker = "telemetry_notice_v2"
 
 // telemetryNotice is printed once by the daemon and logged. It states what
 // is sent, where, and how to see, delete or stop it.
 const telemetryNotice = `Usage telemetry is on (baseline tier).
+  Your machines: see this machine's usage at %[1]s/machines, and link your other
+  machines (observer telemetry link) to compare them from any device.
   What is sent: content-free counters only: daily activity, session counts and
   durations, tool-use counts, token totals, error classes, and per prompt the
   model and provider family, token sizes, cache share, end-to-end time and a
   label (your prompt, system nudge or tool call) classified on this machine.
   Never prompt or output text, code, file contents, file paths, project names
   or commands.
-  Where: %s, identified by an install id derived from this machine's device
-  key (no account). First batch in about %s, then about every 15 minutes.
+  Where: %[1]s, identified by an install id derived from this machine's device
+  key (no account). First batch in about %[2]s, then about every 15 minutes.
   See it:   observer telemetry data
   Delete:   observer telemetry delete --yes
   Turn off: observer telemetry consent off   (or OBSERVER_TELEMETRY=off)
@@ -40,14 +42,16 @@ const telemetryNotice = `Usage telemetry is on (baseline tier).
 // what it holds is read and deleted through that reporter, not through
 // 'observer telemetry data' and 'delete' (which serve the cloud lane only).
 const telemetryNoticeReporter = `Usage telemetry is on (baseline tier).
+  Your machines: see this machine's usage at %[1]s/machines, and link your other
+  machines (observer telemetry link) to compare them from any device.
   What is sent: content-free counters only: daily activity, session counts and
   durations, tool-use counts, token totals, error classes, and per prompt the
   model and provider family, token sizes, cache share, end-to-end time and a
   label (your prompt, system nudge or tool call) classified on this machine.
   Never prompt or output text, code, file contents, file paths, project names
   or commands.
-  Where: %s, the telemetry server this machine was registered with
-  ('observer telemetry register'). First batch in about %s, then about every
+  Where: %[1]s, the telemetry server this machine was registered with
+  ('observer telemetry register'). First batch in about %[2]s, then about every
   15 minutes.
   See or delete it: through that server (its operator, or its /v1/me routes).
   Turn off: observer telemetry consent off   (or OBSERVER_TELEMETRY=off)

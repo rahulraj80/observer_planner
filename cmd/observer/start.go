@@ -1084,6 +1084,9 @@ func newStartCmd() *cobra.Command {
 				// hot-enable gate (obs_wire_apps.go): every pattern is
 				// registered now, served once AI Apps is on.
 				opts.ExtraRoutes = append(apps.gatedRoutes(obsDashboardRoutes(ctx, cfg, configPath, database, admissionHandle, slog.Default())), append(append(hostedDashboardRoutes(configPath, surfaces.launchCaller), gatesSandboxDashboardRoutes(configPath)...), append(sandholdDashboardRoutes(configPath, surfaces.launchCaller), sdkSandboxRoutes(configPath, surfaces.launchCaller)...)...)...)
+				// Usage telemetry card: switch, tier and linked machines
+				// (telemetry_dashboard.go).
+				opts.ExtraRoutes = append(opts.ExtraRoutes, telemetryDashboardRoutes(surfaces.launchCaller)...)
 				// The first-start install's version picker (lane LEFT-SBX): nil in
 				// a build without the container driver.
 				opts.SandboxInstallVersions = sandboxInstallVersionsSeam(resolvedConfigPath)
@@ -2108,14 +2111,17 @@ func newStartCmd() *cobra.Command {
 				d.run(gctx)
 				return nil
 			})
-			if telemetryCollector != nil {
+			if lockErr == nil {
 				// The telemetry loop never propagates an error (P1, same as the
 				// OTel sibling): consent tiers, transport failures, and kill
-				// switches are all handled inside; gctx-cancel ends it.
+				// switches are all handled inside; gctx-cancel ends it. With
+				// telemetry off at start, the supervisor waits (no network)
+				// and starts the loop when it is turned on, so the dashboard
+				// switch and `observer telemetry consent` need no restart.
 				tcollector := telemetryCollector
 				tcfg := cfgForLock
 				g.Go(func() error {
-					if err := runTelemetryLoop(gctx, tcollector, tcfg, configPath, slog.Default()); err != nil {
+					if err := superviseTelemetry(gctx, tcollector, tcfg, configPath, cmd.OutOrStdout(), slog.Default()); err != nil {
 						fmt.Fprintf(cmd.ErrOrStderr(), "telemetry loop stopped: %v\n", err)
 					}
 					return nil

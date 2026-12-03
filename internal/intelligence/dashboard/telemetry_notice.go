@@ -27,7 +27,9 @@ func (s *Server) handleTelemetryNotice(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "GET only", http.StatusMethodNotAllowed)
 		return
 	}
-	res := TelemetryNoticeResult{Version: 1}
+	// Version 2 (2026-12-03): the notice leads with what telemetry gives the
+	// person (their machines on the web, linking, analytics).
+	res := TelemetryNoticeResult{Version: 2}
 	if s.opts.ConfigPath == "" {
 		writeJSON(w, res)
 		return

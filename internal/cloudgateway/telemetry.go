@@ -140,3 +140,60 @@ func (l *TelemetryLane) OwnWithdraw(ctx context.Context) error {
 func TelemetryErrorCode(err error) (status int, code string, ok bool) {
 	return cloudclient.TelemetryErrorCode(err)
 }
+
+// Linked machines. Making a code and joining a group create server state for
+// this install, so they need the live telemetry consent like a send; reading
+// the group, leaving it and removing another machine are the user's own
+// actions on their own data and pass without it (Own*).
+
+// LinkSupported reports whether the server serves linking (its config lists
+// the "link" feature). Gated: reading the config is a request.
+func (l *TelemetryLane) LinkSupported(ctx context.Context) (bool, error) {
+	cfg, err := l.Config(ctx)
+	if err != nil {
+		// A server with no telemetry lane at all answers 404: that is "does
+		// not offer linking", not a failure to report.
+		if status, _, ok := TelemetryErrorCode(err); ok && status == 404 {
+			return false, nil
+		}
+		return false, err
+	}
+	return cfg.Has(cloudclient.TelemetryLinkFeature), nil
+}
+
+// LinkIssue makes a new link code for this install's group (consent-gated).
+func (l *TelemetryLane) LinkIssue(ctx context.Context) (cloudclient.TelemetryLinkState, error) {
+	if err := l.gate(); err != nil {
+		return cloudclient.TelemetryLinkState{}, err
+	}
+	return l.client.LinkIssue(ctx)
+}
+
+// LinkJoin joins the group of code (consent-gated).
+func (l *TelemetryLane) LinkJoin(ctx context.Context, code string) (cloudclient.TelemetryLinkState, error) {
+	if err := l.gate(); err != nil {
+		return cloudclient.TelemetryLinkState{}, err
+	}
+	return l.client.LinkJoin(ctx, code)
+}
+
+// OwnLinkState reads this install's link group (ungated).
+func (l *TelemetryLane) OwnLinkState(ctx context.Context) (cloudclient.TelemetryLinkState, error) {
+	return l.client.LinkState(ctx)
+}
+
+// OwnLinkLeave takes this install out of its group (ungated).
+func (l *TelemetryLane) OwnLinkLeave(ctx context.Context) (cloudclient.TelemetryLinkState, error) {
+	return l.client.LinkLeave(ctx)
+}
+
+// OwnLinkRemove removes another machine from this install's group (ungated).
+func (l *TelemetryLane) OwnLinkRemove(ctx context.Context, installID string) (cloudclient.TelemetryLinkState, error) {
+	return l.client.LinkRemove(ctx, installID)
+}
+
+// OwnConfig reads the server's telemetry posture without the consent gate,
+// for status screens shown while telemetry is off. It sends no install data.
+func (l *TelemetryLane) OwnConfig(ctx context.Context) (cloudclient.TelemetryServerConfig, error) {
+	return l.client.Config(ctx)
+}

@@ -64,6 +64,8 @@ import { ConnectedToolsSection } from "./settings/ConnectedToolsSection";
 import { OrgIntelSection } from "./settings/OrgIntelSection";
 import { OrgDigestsCard } from "@/components/OrgDigestsCard";
 import { AccountSection } from "./settings/AccountSection";
+import { UsageTelemetryCard } from "./settings/UsageTelemetryCard";
+import { TELEMETRY_SWITCH_FIELDS } from "@/lib/telemetryApi";
 import { HealthSection } from "./settings/HealthSection";
 import { StorageSection } from "./settings/StorageSection";
 import { ChartState } from "@/components/ChartState";
@@ -915,6 +917,9 @@ export function SettingsPage() {
                   aiSummariesReadOnly={isSettingsReadOnly(gov.data, "cloud")}
                 />
               )}
+              {/* Usage telemetry: the person's own switch and linked machines.
+                  Not governed: an organization's policy cannot change it. */}
+              {active === "enrolment" && <UsageTelemetryCard />}
               {active === "intel" && <OrgIntelSection icon={sectionIcon("intel")} readOnly={readOnly} />}
               {active === "intel" && <OrgDigestsCard icon={sectionIcon("intel")} />}
               {active === "intelligence" && (
@@ -2510,7 +2515,7 @@ function SectionView({
                     : section === "dashboard"
                       ? withFields(specFieldPaths(spec), [LIVE_RIBBON_FIELD])
                       : section === "observability"
-                      ? withFields(specFieldPaths(spec), SDK_DESTINATION_FIELDS)
+                      ? withFields(specFieldPaths(spec), [...SDK_DESTINATION_FIELDS, ...TELEMETRY_SWITCH_FIELDS])
                       : showCodeSecurity
                       ? withFields(specFieldPaths(spec), codeSecurityFieldPaths())
                       : specFieldPaths(spec)

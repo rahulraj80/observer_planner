@@ -82,7 +82,7 @@ export function PrivacyPage() {
           <div className="space-y-1.5">
             <p className="font-medium text-fg-1">Network posture</p>
             <ul className="list-disc space-y-1 pl-4 text-fg-2">
-              <li>Your prompts, code and files stay on this machine. By default the daemon sends content-free usage telemetry (counts, sizes and timings; never text, code or file paths) to cloud.superbased.app about every 15 minutes, which <span className="font-mono">observer telemetry consent off</span> turns off, and fetches the public price table; <span className="font-mono">observer privacy</span> lists every outbound call</li>
+              <li>Your prompts, code and files stay on this machine. By default the daemon sends content-free usage telemetry (counts, sizes and timings; never text, code or file paths) to cloud.superbased.app about every 15 minutes, so you can see and compare your linked machines there, and <span className="font-mono">observer telemetry consent off</span> turns it off. It also fetches the public price table; <span className="font-mono">observer privacy</span> lists every outbound call</li>
               <li>The proxy only forwards your AI tool's own traffic to its provider</li>
               {managed ? (
                 <li>

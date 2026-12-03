@@ -21,18 +21,6 @@ import (
 // key) and need no consent: withdrawing consent must never take away the
 // ability to see or delete what was sent.
 
-func loadTelemetryConfig() (config.Config, error) {
-	resolved, err := config.ResolveGlobalPath("")
-	if err != nil {
-		return config.Config{}, fmt.Errorf("resolve config path: %w", err)
-	}
-	cfg, err := config.Load(config.LoadOptions{GlobalPath: resolved})
-	if err != nil {
-		return config.Config{}, fmt.Errorf("load config: %w", err)
-	}
-	return cfg, nil
-}
-
 // ownTelemetryLane opens the lane for an own-data action. A node registered
 // with a self-hosted reporter is refused: its data lives on that reporter.
 func ownTelemetryLane(cfg config.Config) (*cloudgateway.TelemetryLane, error) {
