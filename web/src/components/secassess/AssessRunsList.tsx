@@ -45,6 +45,7 @@ import {
 } from "@/lib/secAssess";
 import { llmrtCount, llmrtProgress, llmrtRunnerNext, llmrtRunnerWhere } from "@/lib/secAssessLLMRT";
 import { AssessRunExtras } from "./AssessRunExtras";
+import { AssessBoxRunDetail } from "./AssessBoxRunDetail";
 
 // AssessRunsList is the recent assessment runs, newest first: the agent, the
 // project, where it ran, its state (read live from the result files), the
@@ -217,9 +218,12 @@ function RunRow({
           ? `${run.target ? `${run.target} · ` : ""}not started`
           : run.runner
             ? llmrtRunnerWhere(run.runner)
-            : `${toolMeta(run.tool).label} · ${assessRunWhere(run)}${run.seeded ? "" : " · task pasted by hand"}`}
+            : run.box
+              ? `SandHold box, ${run.box.isolation || run.box.tier}${run.box.repo ? ` · ${run.box.repo}` : ""}`
+              : `${toolMeta(run.tool).label} · ${assessRunWhere(run)}${run.seeded ? "" : " · task pasted by hand"}`}
       </div>
       {run.runner && <RunnerProgress run={run} />}
+      {run.box && <AssessBoxRunDetail box={run.box} />}
       {(scopeLines.scope || scopeLines.previous) && (
         <div className="break-words text-[11.5px] text-fg-3" data-testid="assess-run-scope">
           {scopeLines.scope}

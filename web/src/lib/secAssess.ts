@@ -6,11 +6,11 @@
 //
 // Nothing here decides a rule. The server's own rules (E1 to E10) say whether
 // a launch may start; this file only carries the answer and the sentences.
-
 import type { NewTerminalTask, TaskLaunchResponse } from "./terminalTask.ts";
 import type { Tone } from "../../../shared/lib/tone.ts";
 import { CODE_SECURITY_SETTINGS } from "./codeSecuritySettings.ts";
 import type { LLMRTPlan, LLMRTRunner } from "./secAssessLLMRT.ts";
+import type { AssessBoxRun, BoxPlan } from "./secAssessBox.ts";
 
 export const ASSESS_LIST_PATH = "/api/security/assessments";
 export const ASSESS_PLAN_PATH = "/api/security/assessments/plan";
@@ -105,6 +105,8 @@ export type AssessKind = {
   runner?: boolean;
   /** Why a runner kind cannot be planned now ("" or absent when it can). */
   disabled?: string;
+  /** The box assessment: Observer copies the project into SandHold sandbox boxes and scans it there. It has its own card, not a row of the generic one. */
+  box?: boolean;
 };
 
 /** What the derivation of a model's findings did: how many candidates it
@@ -309,6 +311,8 @@ export type AssessRun = {
   retest_findings?: string[];
   /** An Observer-run job (the LLM red team): the target in closed words, the plan's size and the live count. */
   runner?: LLMRTRunner;
+  /** A box assessment: the steps, what each came to, and whether the boxes are confirmed deleted. */
+  box?: AssessBoxRun;
 };
 
 /** What the sandbox's workspace secret mask covered for a run: counts and closed reasons, never a path.
@@ -566,6 +570,8 @@ export type AssessPlan = {
   retest?: AssessRetestPlan;
   /** The LLM red team: the target facts, the L-table verdict's context, the bound and the settings in force. */
   llmrt?: LLMRTPlan;
+  /** The box assessment: the steps and their engines, the profiles, the upload's size, the limits and the scope key a launch confirms. */
+  box?: BoxPlan;
 };
 
 /** The red team's objective block of the plan: `text` is the objective in force, cleaned (no line breaks, no backticks), `max` its bound in characters. */
@@ -1200,6 +1206,7 @@ export function assessPolling(l: Pick<AssessList, "runs"> | null | undefined): b
       assessRelaxOpen(r) ||
       r.can_stop === true ||
       r.runner?.phase === "running" ||
+      r.box?.live === true ||
       r.audit === "pending",
   );
 }
@@ -2386,6 +2393,31 @@ export const ASSESS_REFUSALS: Readonly<Record<string, AssessRefusal>> = {
   not_running: { words: "The run is not going, so there is nothing to stop." },
   run_in_another_process: { words: "The run is going in another superbased process (the daemon or another dashboard), so it cannot be stopped from here. Stop it from there." },
   not_a_runner_run: { words: "This export is for an LLM red team run." },
+  // The box assessment (W2): Observer-run in SandHold boxes. The rules B1 to B13 each
+  // name their own sentence, which is shown when the server sends it; these are the
+  // fallback words.
+  box_unavailable: { words: "This dashboard cannot run a box assessment, because the box runner is not part of this process. Start the daemon with observer start and open the dashboard it serves." },
+  box_bad_request: { words: "The launch names no box settings. Fill in the plan and read it again." },
+  box_not_connected: { words: "This machine is not connected to a SandHold node. Connect first, then plan again.", own: true },
+  box_no_steps: { words: "Pick at least one step.", own: true },
+  box_bad_step: { words: "That is not a step of this assessment.", own: true },
+  box_project_not_on_disk: { words: "This project's folder is not on this machine, so there are no files to copy into a box.", own: true },
+  box_upload_refused: { words: "The upload rules refused this folder.", own: true },
+  box_run_in_progress: { words: "An Observer-run assessment is already going on this node. Wait for it to end, or stop it, then start another.", own: true },
+  box_no_engine: { words: "The program this step needs is not installed on this machine.", own: true },
+  box_profile_missing: { words: "A sandbox profile this plan needs is not on the node yet. Create it from the plan, then plan again.", own: true },
+  box_profile_secrets: { words: "A sandbox profile this plan uses links a secret. An assessment box carries none: unlink it or use another profile, then plan again.", own: true },
+  box_memory_too_small: { words: "The scan box would have too little memory for the code-rules step. Raise the profile's memory, or leave the step out.", own: true },
+  box_sealed_unavailable: { words: "This node does not offer the Sealed isolation class. Untick Sealed to use Vault.", own: true },
+  box_daily_cap: { words: "Today's box-minute cap leaves too little room for this assessment.", own: true },
+  box_needs_input: { words: "A step that runs the project's code needs its command, and the app scan its port. Fill them in, then plan again.", own: true },
+  box_needs_confirm: { words: "Tick that the project's code will run in a box, and for the app scan that you accept an active scan inside it.", own: true },
+  box_repo_not_allowed: { words: "Cloning a repository into a box is off. Turn on Allow remote clone and list the git host under Terminals, Settings, Sandbox isolation, then plan again.", own: true },
+  box_bad_repo: { words: "A repository needs an https address and a full 40-character commit. A branch name moves; a commit does not.", own: true },
+  box_repo_host: { words: "The git host is not one the sandbox settings list, or the fetch profile does not reach it.", own: true },
+  box_stale_scope: { words: "The files this plan listed have changed or the plan is out of date. Read the plan again.", own: true },
+  box_step_unavailable: { words: "A step does not apply to this source.", own: true },
+  not_in_box: { words: "This step does not run in a box in this version.", own: true },
   no_selection: { words: "Tick at least one candidate to export." },
 };
 

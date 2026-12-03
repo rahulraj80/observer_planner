@@ -1,0 +1,295 @@
+// secAssessBox is the box assessment's model (W2 of the sandbox build): the shapes
+// of the plan's "box" block and of a run row's "box" part, the plan's address, the
+// launch body, and the words of a step's result. Pure: no fetch, no React.
+//
+// Nothing here decides a rule. The server's rules (B1 to B13) say whether a plan
+// can start; this file carries the answer and the closed words. A static scan that
+// found nothing reads "none reported", never "clean", and a step that ran the
+// project's own code reads "observed": evidence from code that could have lied.
+import type { Tone } from "../../../shared/lib/tone.ts";
+
+export const BOX_KIND = "box_assessment";
+export const BOX_PROFILES_PATH = "/api/security/assessments/box-profiles";
+
+export type BoxStep = {
+  id: string;
+  title: string;
+  engine?: string;
+  where: string;
+  trust: string;
+  words: string;
+  selected: boolean;
+  runs: boolean;
+  skip?: string;
+  skip_why?: string;
+  available: boolean;
+  phase: number;
+};
+
+export type BoxProfile = { name: string; exists: boolean; network?: string; memory_mib?: number; hosts?: string[]; words: string };
+
+export type BoxRequest = {
+  steps?: string[];
+  sealed?: boolean;
+  test_command?: string;
+  app_start?: string;
+  app_port?: number;
+  app_path?: string;
+  run_confirm?: boolean;
+  dast_accept?: boolean;
+  repo_url?: string;
+  commit?: string;
+  confirm?: string;
+};
+
+/** The plan's "box" block. */
+export type BoxPlan = {
+  available: boolean;
+  connected: boolean;
+  node?: string;
+  request: BoxRequest;
+  steps: BoxStep[];
+  scan: BoxProfile;
+  run: BoxProfile;
+  fetch: BoxProfile;
+  can_offer_profiles: boolean;
+  sealed_offered: boolean;
+  upload: { files: number; bytes: number; excluded: number; refused?: string };
+  scope_key?: string;
+  plan_memory_mib?: number;
+  minutes: number;
+  daily_minutes: number;
+  used_minutes: number;
+  scan_box: boolean;
+  run_box: boolean;
+  fetch_box: boolean;
+  tier: string;
+  measures: string[];
+  remote_clone_allowed: boolean;
+};
+
+export type BoxStepRow = {
+  step: string;
+  status: string;
+  reason?: string;
+  words: string;
+  findings: number;
+  ignored?: number;
+  engine?: string;
+  version?: string;
+};
+
+/** A box run's part of the runs list. */
+export type AssessBoxRun = {
+  phase: string;
+  planned: string[];
+  done: number;
+  current?: string;
+  live: boolean;
+  source: string;
+  repo?: string;
+  commit?: string;
+  tier: string;
+  isolation?: string;
+  files: number;
+  bytes: number;
+  excluded: number;
+  results: BoxStepRow[];
+  stop_why?: string;
+  stop_words?: string;
+  boxes_gone: boolean;
+  started_at: string;
+  ended_at?: string;
+};
+
+/** What the dialog's form holds. source says whether the files come from the project's folder or from a repository at one commit. */
+export type BoxForm = {
+  source: "folder" | "repo";
+  steps: string[];
+  sealed: boolean;
+  testCommand: string;
+  appStart: string;
+  appPort: string;
+  appPath: string;
+  runConfirm: boolean;
+  dastAccept: boolean;
+  repoUrl: string;
+  commit: string;
+};
+
+/** The steps a plan with no choice runs (the server's default steps). Dependencies and Infrastructure code do not run in a box in this version. */
+export const BOX_DEFAULT_STEPS: readonly string[] = ["sast", "secrets"];
+
+/** The build phase that marks a step this version does not run in a box (the server's Phase 5). */
+export const BOX_NOT_IN_BOX_PHASE = 5;
+
+export const BOX_FORM_EMPTY: BoxForm = {
+  source: "folder",
+  steps: [...BOX_DEFAULT_STEPS],
+  sealed: false,
+  testCommand: "",
+  appStart: "",
+  appPort: "",
+  appPath: "",
+  runConfirm: false,
+  dastAccept: false,
+  repoUrl: "",
+  commit: "",
+};
+
+/** The steps that start the project's own code (they need a run box and a tick). */
+export const BOX_RUN_STEPS: readonly string[] = ["tests", "dast"];
+
+export function boxRunsCode(steps: readonly string[]): boolean {
+  return steps.some((s) => BOX_RUN_STEPS.includes(s));
+}
+
+/** The plan's address: one GET of the kind's plan with the choices as typed. A field a chosen step does not use is not sent. */
+export function boxPlanPath(base: string, projectHash: string, form: BoxForm, nonce: string): string {
+  const q = new URLSearchParams({ kind: BOX_KIND, project: projectHash });
+  q.set("steps", form.steps.join(","));
+  if (form.sealed) q.set("sealed", "1");
+  if (form.steps.includes("tests") && form.testCommand.trim()) q.set("test_command", form.testCommand.trim());
+  if (form.steps.includes("dast")) {
+    if (form.appStart.trim()) q.set("app_start", form.appStart.trim());
+    if (form.appPort.trim()) q.set("app_port", form.appPort.trim());
+    if (form.appPath.trim()) q.set("app_path", form.appPath.trim());
+  }
+  if (boxRunsCode(form.steps) && form.runConfirm) q.set("run_confirm", "1");
+  if (form.steps.includes("dast") && form.dastAccept) q.set("dast_accept", "1");
+  if (form.source === "repo") {
+    if (form.repoUrl.trim()) q.set("repo_url", form.repoUrl.trim());
+    if (form.commit.trim()) q.set("commit", form.commit.trim());
+  }
+  q.set("n", nonce);
+  return `${base}?${q.toString()}`;
+}
+
+/** The launch body: the same choices, confirmed by the upload scope key the plan showed. */
+export function boxLaunchBody(projectHash: string, runId: string, form: BoxForm, scopeKey: string): Record<string, unknown> {
+  const box: BoxRequest = { steps: form.steps, confirm: scopeKey };
+  if (form.sealed) box.sealed = true;
+  if (form.steps.includes("tests") && form.testCommand.trim()) box.test_command = form.testCommand.trim();
+  if (form.steps.includes("dast")) {
+    if (form.appStart.trim()) box.app_start = form.appStart.trim();
+    const port = Number.parseInt(form.appPort.trim(), 10);
+    if (Number.isFinite(port)) box.app_port = port;
+    if (form.appPath.trim()) box.app_path = form.appPath.trim();
+  }
+  if (boxRunsCode(form.steps) && form.runConfirm) box.run_confirm = true;
+  if (form.steps.includes("dast") && form.dastAccept) box.dast_accept = true;
+  if (form.source === "repo") {
+    if (form.repoUrl.trim()) box.repo_url = form.repoUrl.trim();
+    if (form.commit.trim()) box.commit = form.commit.trim();
+  }
+  return { assessment: BOX_KIND, project_root_hash: projectHash, run_id: runId, box };
+}
+
+/** The profiles this plan's boxes are made from that are not on the node yet, in the order the page lists them. The fetch profile counts only for a repository. */
+export function boxMissingProfiles(box: BoxPlan, form: BoxForm): BoxProfile[] {
+  const out: BoxProfile[] = [];
+  if (!box.scan.exists) out.push(box.scan);
+  if (!box.run.exists) out.push(box.run);
+  if (form.source === "repo" && !box.fetch.exists) out.push(box.fetch);
+  return out;
+}
+
+/** Whether a step is one this version does not run in a box (it is shown, not offered). */
+export function boxStepNotInBox(s: Pick<BoxStep, "phase">): boolean {
+  return s.phase === BOX_NOT_IN_BOX_PHASE;
+}
+
+/** The sentence under the repository inputs: what the fetch does and which hosts it reaches. */
+export function boxFetchWords(box: BoxPlan): string {
+  const hosts = box.fetch.hosts ?? [];
+  const reach = hosts.length > 0 ? `a box that reaches only ${hosts.join(", ")}` : "a box that reaches only the git hosts you listed";
+  return `Observer fetches that commit in ${reach}, brings the files back, deletes that box, then copies them into the scan box, which has no network. None of the repository's code runs in the fetch box.`;
+}
+
+/** The sentence about what the run box can reach: the network the node derives for its profile, so a host added to the profile is a host the box reaches. */
+export function boxRunReachWords(box: BoxPlan): string {
+  const hosts = box.run.hosts ?? [];
+  if (box.run.network === "open") return "The run box reaches the whole internet, because its profile allows it.";
+  if (hosts.length === 0) return "The run box reaches no host.";
+  return `The run box reaches only ${hosts.join(", ")}.`;
+}
+
+/** A launch an agent asked for is held until a person confirms it. */
+export function boxHeld(answer: unknown): boolean {
+  return typeof answer === "object" && answer !== null && (answer as { code?: unknown }).code === "confirm_required";
+}
+
+export const BOX_HELD_WORDS = "An agent asked for this launch, so it is held. Nothing started. Confirm it on the Terminals page, or start it yourself here.";
+
+/** Whether a kind row is the box assessment. */
+export function isBoxKind(k: { box?: boolean } | undefined): boolean {
+  return k?.box === true;
+}
+
+// ---- words ----
+
+/** The tone of a step's status. There is no "clean" and no "passed": the strongest word is that nothing was reported. */
+export function boxStatusTone(status: string): Tone {
+  switch (status) {
+    case "found":
+      return "warn";
+    case "none_reported":
+      return "info";
+    case "observed":
+      return "neutral";
+    case "unknown":
+      return "warn";
+    default:
+      return "neutral";
+  }
+}
+
+export const BOX_STATUS_LABEL: Readonly<Record<string, string>> = {
+  found: "Findings",
+  none_reported: "None reported",
+  unknown: "Unknown",
+  not_run: "Not run",
+  observed: "Observed",
+};
+
+export function boxStatusLabel(status: string): string {
+  return BOX_STATUS_LABEL[status] ?? status.replaceAll("_", " ");
+}
+
+/** One line for the card's run row: where the run is, in closed words. */
+export function boxRunLine(b: AssessBoxRun): string {
+  if (b.live) {
+    const total = b.planned.length;
+    return b.current ? `Running ${b.current} (${b.done} of ${total} steps done)` : `Running (${b.done} of ${total} steps done)`;
+  }
+  const found = b.results.reduce((n, r) => n + (r.status === "found" ? r.findings : 0), 0);
+  const unknown = b.results.filter((r) => r.status === "unknown" || r.status === "not_run").length;
+  const parts = [`${b.results.length} ${b.results.length === 1 ? "step" : "steps"}`];
+  if (found > 0) parts.push(`${found} ${found === 1 ? "finding" : "findings"}`);
+  if (unknown > 0) parts.push(`${unknown} not counted`);
+  return parts.join(", ");
+}
+
+/** Where a run's files came from: the project's folder, or a repository at one commit (the commit shown in short form; the full one is in the report). */
+export function boxSourceLine(b: Pick<AssessBoxRun, "source" | "repo" | "commit">): string {
+  if (b.source !== "repository") return "Files from the project's folder.";
+  const commit = (b.commit ?? "").slice(0, 12);
+  return `Files from ${b.repo || "a repository"}${commit ? ` at commit ${commit}` : ""}.`;
+}
+
+/** The sentence under a box run that is over: the boxes are gone, or the page says what to look at. */
+export function boxGoneWords(b: AssessBoxRun): string {
+  if (b.live) return "";
+  return b.boxes_gone ? "Every box this run made was deleted." : "A box is not confirmed deleted. See Terminals, Sandboxes, leftovers.";
+}
+
+export function boxMiB(n: number | undefined): string {
+  if (!n) return "";
+  return n % 1024 === 0 ? `${n / 1024} GiB` : `${n} MiB`;
+}
+
+export function boxBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MiB`;
+}
