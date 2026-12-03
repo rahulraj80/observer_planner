@@ -12,6 +12,7 @@ import {
   BOX_FORM_EMPTY,
   BOX_KIND,
   boxFetchWords,
+  boxFilesLine,
   boxGoneWords,
   boxHeld,
   boxLaunchBody,
@@ -28,6 +29,7 @@ import {
   boxRunsCode,
   boxSourceLine,
   boxStatusLabel,
+  boxStepFilesWords,
   boxStatusTone,
   boxStepNotInBox,
   type AssessBoxRun,
@@ -336,4 +338,36 @@ test("the review block's members are the ones the Go plan sends: every json key 
   // The step row's review members and the request's two.
   for (const k of ["model", "comments", "cost_words"]) assert.match(go.match(/type securityAssessBoxStepRowJS struct \{([\s\S]*?)\n\}/)![1], new RegExp(`json:"${k}[,"]`));
   for (const k of ["review_model", "review_confirm"]) assert.match(readFileSync(new URL("../../../internal/secassess/box.go", import.meta.url), "utf8"), new RegExp(`json:"${k}[,"]`));
+});
+
+// Q6c / Q6a: the files line and the host's words.
+test("the files line says the upload when there was one, else the true count the scanners read and that none were copied", () => {
+  const base = { live: false, files: 0, bytes: 0, excluded: 0 };
+  assert.equal(boxFilesLine({ ...base, files: 3, bytes: 900, excluded: 1 }), "3 files (900 B) were copied, 1 kept out.");
+  assert.equal(boxFilesLine({ ...base, scanned: 2179 }), "2179 files were read on this machine. None were copied.");
+  assert.equal(boxFilesLine({ ...base, scanned: 1 }), "1 file was read on this machine. None were copied.");
+  // Never "0 files were copied": a run that knows neither says nothing.
+  assert.equal(boxFilesLine({ ...base }), "");
+  assert.doesNotMatch(boxFilesLine({ ...base, scanned: 2179 }), /\b0 files\b/);
+  assert.equal(boxFilesLine({ ...base, live: true, files: 3, scanned: 5 }), "");
+});
+
+test("a step says how many files it read, the review how many it showed the model", () => {
+  assert.equal(boxStepFilesWords({ step: "sast", files: 120 }), "120 files read");
+  assert.equal(boxStepFilesWords({ step: "secrets", files: 1 }), "1 file read");
+  assert.equal(boxStepFilesWords({ step: "review", files: 40 }), "40 files shown to the model");
+  assert.equal(boxStepFilesWords({ step: "review" }), "");
+  assert.equal(boxStepFilesWords({ step: "sast", files: 0 }), "");
+});
+
+test("the step row's host_words, files and the run's scanned are members of the Go row the page reads", () => {
+  const go = readFileSync(new URL("../../../internal/intelligence/dashboard/security_assess_box.go", import.meta.url), "utf8");
+  const ts = readFileSync(new URL("./secAssessBox.ts", import.meta.url), "utf8");
+  const row = go.match(/type securityAssessBoxStepRowJS struct \{([\s\S]*?)\n\}/)![1];
+  for (const k of ["host_words", "files"]) {
+    assert.match(row, new RegExp(`json:"${k}[,"]`));
+    assert.match(ts, new RegExp(`\\b${k}\\??:`));
+  }
+  assert.match(go.match(/type securityAssessBoxJS struct \{([\s\S]*?)\n\}/)![1], /json:"scanned[,"]/);
+  assert.match(ts, /\bscanned\??:/);
 });

@@ -394,3 +394,29 @@ test("no sentence the review prints reads as a clearance", async () => {
   ].map((h) => h.replace(/<[^>]+>/g, " "));
   for (const t of texts) assert.doesNotMatch(t, banned);
 });
+
+test("a refused review shows the host's own words, and a run read on this machine says its true file count", () => {
+  const html = renderToStaticMarkup(
+    <AssessBoxRunDetail
+      box={boxRun({
+        files: 0,
+        bytes: 0,
+        excluded: 0,
+        scanned: 2179,
+        results: [
+          { step: "secrets", status: "none_reported", words: "Nothing was reported.", findings: 0, files: 2179 },
+          { step: "review", status: "unknown", reason: "model_key_refused", words: "The model's host refused the key.", findings: 0, model: "m", files: 40, host_words: "The host answered HTTP 401 and said: Incorrect API key provided. (invalid_api_key)" },
+        ],
+      })}
+    />,
+  );
+  assert.match(html, /data-testid="assess-run-box-host"[^>]*>The host answered HTTP 401 and said: Incorrect API key provided\. \(invalid_api_key\)</);
+  assert.match(html, /2179 files read/);
+  assert.match(html, /40 files shown to the model/);
+  assert.match(html, /2179 files were read on this machine\. None were copied\./);
+  assert.doesNotMatch(html, /\b0 files were copied/);
+  // A run with an upload still says what was copied.
+  const up = renderToStaticMarkup(<AssessBoxRunDetail box={boxRun({})} />);
+  assert.match(up, /3 files \(900 B\) were copied, 1 kept out\./);
+  assert.doesNotMatch(up, /assess-run-box-host/);
+});

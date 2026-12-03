@@ -1,5 +1,5 @@
 import { Pill } from "@/components/primitives";
-import { boxBytes, boxGoneWords, boxRunLine, boxSourceLine, boxStatusLabel, boxStatusTone, type AssessBoxRun } from "@/lib/secAssessBox";
+import { boxFilesLine, boxGoneWords, boxRunLine, boxSourceLine, boxStatusLabel, boxStatusTone, boxStepFilesWords, type AssessBoxRun } from "@/lib/secAssessBox";
 
 // AssessBoxRunDetail is a box assessment run's part of a row of the runs list: the
 // plan's steps while the job goes, and once it ended each step with its status in
@@ -47,6 +47,8 @@ export function AssessBoxRunDetail({ box }: { box: AssessBoxRun }) {
               {r.model && <span className="break-all text-fg-3">{r.model}</span>}
               {r.findings > 0 && <span className="text-fg-3">{`${r.findings} ${r.findings === 1 ? "finding" : "findings"}`}</span>}
               {r.engine && <span className="text-fg-3">{`${r.engine}${r.version ? ` ${r.version}` : ""}`}</span>}
+              {boxStepFilesWords(r) && <span className="text-fg-3" data-testid="assess-run-box-files">{boxStepFilesWords(r)}</span>}
+              {r.host_words && <span className="basis-full break-words text-fg-2" data-testid="assess-run-box-host">{r.host_words}</span>}
               {r.cost_words && <span className="basis-full break-words text-fg-3" data-testid="assess-run-box-cost">{r.cost_words}</span>}
             </li>
           ))}
@@ -57,8 +59,8 @@ export function AssessBoxRunDetail({ box }: { box: AssessBoxRun }) {
           {box.stop_words}
         </div>
       )}
-      {!box.live && box.files > 0 && (
-        <div className="text-[11.5px] text-fg-3">{`${box.files} files (${boxBytes(box.bytes)}) were copied, ${box.excluded} kept out. ${boxGoneWords(box)}`}</div>
+      {!box.live && boxFilesLine(box) && (
+        <div className="text-[11.5px] text-fg-3" data-testid="assess-run-box-filesline">{`${boxFilesLine(box)} ${boxGoneWords(box)}`}</div>
       )}
     </div>
   );

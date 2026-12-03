@@ -121,6 +121,10 @@ export type BoxStepRow = {
   model?: string;
   comments?: number;
   cost_words?: string;
+  /** What the model's host said when it refused the request: its status and a short excerpt of its error (never the key). */
+  host_words?: string;
+  /** How many files the step read, or for the review how many it showed the model. */
+  files?: number;
 };
 
 /** A box run's part of the runs list. */
@@ -138,6 +142,8 @@ export type AssessBoxRun = {
   files: number;
   bytes: number;
   excluded: number;
+  /** The most files any scanning step read: the true count of a run whose steps ran on this machine (files, the upload into a box, is then 0). */
+  scanned?: number;
   results: BoxStepRow[];
   stop_why?: string;
   stop_words?: string;
@@ -395,6 +401,22 @@ export function boxRunLine(b: AssessBoxRun): string {
   if (comments > 0) parts.push(`${comments} model ${comments === 1 ? "comment" : "comments"}, not findings`);
   if (unknown > 0) parts.push(`${unknown} not counted`);
   return parts.join(", ");
+}
+
+/** boxFilesLine is the sentence under a box run that is over about its files: the upload when one was made, else how many files the scanners read on this machine and that none were copied; "" when neither is known. */
+export function boxFilesLine(b: Pick<AssessBoxRun, "live" | "files" | "bytes" | "excluded" | "scanned">): string {
+  if (b.live) return "";
+  if (b.files > 0) return `${b.files} files (${boxBytes(b.bytes)}) were copied, ${b.excluded} kept out.`;
+  const n = b.scanned ?? 0;
+  return n > 0 ? `${n} ${n === 1 ? "file was" : "files were"} read on this machine. None were copied.` : "";
+}
+
+/** boxStepFilesWords says how many files a step read; for the review, how many it showed the model. "" when unknown. */
+export function boxStepFilesWords(r: Pick<BoxStepRow, "step" | "files">): string {
+  const n = r.files ?? 0;
+  if (n <= 0) return "";
+  const noun = n === 1 ? "file" : "files";
+  return r.step === "review" ? `${n} ${noun} shown to the model` : `${n} ${noun} read`;
 }
 
 /** Where a run's files came from: the project's folder, or a repository at one commit (the commit shown in short form; the full one is in the report). */

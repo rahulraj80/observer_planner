@@ -242,6 +242,9 @@ func liveFactsOf(root string, f dashapi.BoxFacts) secassess.BoxFacts {
 //
 //	OBSERVER_LIVE_HOME=... SANDHOLD_URL=... SANDHOLD_API_KEY=... OBSERVER_LIVE_JOB=1 OBSERVER_LIVE_ROOT=... \
 //	  go test ./cmd/observer -run TestLiveBoxJob -v
+//
+// OBSERVER_LIVE_SUBDIR names a folder inside the project to assess as its own root.
+// OBSERVER_LIVE_KEEP_TREE=1 leaves the folder as it is.
 func TestLiveBoxJob(t *testing.T) {
 	if os.Getenv("OBSERVER_LIVE_JOB") == "" || os.Getenv("SANDHOLD_API_KEY") == "" {
 		t.Skip("set OBSERVER_LIVE_JOB=1, SANDHOLD_URL and SANDHOLD_API_KEY (and HOME to a scratch home) to run against a live node")
@@ -254,7 +257,9 @@ func TestLiveBoxJob(t *testing.T) {
 	if root == "" {
 		t.Fatal("OBSERVER_LIVE_ROOT names the project folder")
 	}
-	if _, err := os.Stat(root + "/app.py"); err != nil {
+	// OBSERVER_LIVE_KEEP_TREE=1 assesses the folder exactly as it is (a real repository, say); without
+	// it a folder with no app.py gets the planted files.
+	if _, err := os.Stat(root + "/app.py"); err != nil && os.Getenv("OBSERVER_LIVE_KEEP_TREE") == "" {
 		for n, c := range map[string]string{"app.py": string(plantedTree["app.py"]), "README.md": "live job check\n", "test_ok.sh": "#!/bin/sh\necho tests-ran-in-the-box\nexit 0\n"} {
 			if err := os.WriteFile(root+"/"+n, []byte(c), 0o755); err != nil {
 				t.Fatal(err)
@@ -285,7 +290,7 @@ func TestLiveBoxJob(t *testing.T) {
 		Runs: runs, Runners: secassesssvc.SharedRunners(runs.RecordPath()),
 		Execute: func(ctx context.Context, in secassesssvc.BoxExecIn, h secassesssvc.BoxHooks) secassesssvc.BoxExecOut {
 			out := w.runBoxAssessment(ctx, dashapi.BoxRunIn{
-				RunID: in.RunID, Root: in.ProjectRoot, Steps: stepStrings(in.Steps), Sealed: in.Request.Sealed, TestCommand: in.Request.TestCommand,
+				RunID: in.RunID, Root: in.ProjectRoot, Subdir: in.Request.Subdir, Steps: stepStrings(in.Steps), Sealed: in.Request.Sealed, TestCommand: in.Request.TestCommand,
 				AppStart: in.Request.AppStart, AppPort: in.Request.AppPort, AppPath: in.Request.AppPath, RepoURL: in.Request.RepoURL, Commit: in.Request.Commit,
 				ReviewModel: in.Request.ReviewModel, Nonce: in.Nonce,
 			}, dashapi.BoxRunHooks{
@@ -296,6 +301,11 @@ func TestLiveBoxJob(t *testing.T) {
 						// What the box saw and what the call came to: never the key, never a comment's text.
 						t.Logf("review: provider=%s host=%s model=%s key_is_placeholder=%v http=%d comments=%d skipped=%d redacted=%d bytes=%d paid=%v free=%v tokens=%d/%d",
 							rv.Provider, rv.Host, rv.Model, rv.KeyIsPlaceholder, rv.HTTP, len(rv.Comments), len(rv.Skipped), rv.Redacted, rv.Bytes, rv.Paid, rv.Free, rv.PromptTokens, rv.CompletionTokens)
+						// The files the model was shown, in the order they were chosen (paths of a throwaway or public tree only).
+						for i, f := range rv.Seen {
+							t.Logf("  review file %d: %s (%d lines)", i+1, f.Path, f.Lines)
+						}
+						t.Logf("  host message: %q", rv.HostMessage)
 					}
 					if h.Done != nil {
 						h.Done(liveRawOf(raw))
@@ -324,7 +334,9 @@ func TestLiveBoxJob(t *testing.T) {
 		liveReadRun(t, runs, root, os.Getenv("OBSERVER_LIVE_RUN"))
 		return
 	}
-	req := secassess.BoxRequest{TestCommand: os.Getenv("OBSERVER_LIVE_TEST_COMMAND"), RepoURL: repo, Commit: commit}
+	// OBSERVER_LIVE_SUBDIR is a folder inside the project that is the scan root (Q6d).
+	subdir := os.Getenv("OBSERVER_LIVE_SUBDIR")
+	req := secassess.BoxRequest{TestCommand: os.Getenv("OBSERVER_LIVE_TEST_COMMAND"), RepoURL: repo, Commit: commit, Subdir: subdir}
 	if v := os.Getenv("OBSERVER_LIVE_STEPS"); v != "" {
 		req.Steps = strings.Split(v, ",")
 	}
@@ -334,7 +346,7 @@ func TestLiveBoxJob(t *testing.T) {
 		req.ReviewModel, req.ReviewConfirm = v, true
 	}
 	req.RunConfirm = req.TestCommand != ""
-	q := dashapi.BoxQuery{Root: root, RepoURL: repo}
+	q := dashapi.BoxQuery{Root: root, RepoURL: repo, Subdir: subdir}
 	raw := w.facts(ctx, q)
 	facts := liveFactsOf(root, raw)
 	req.Confirm = facts.ScopeKey
@@ -401,7 +413,7 @@ func liveRawOf(r dashapi.BoxStepRaw) secassess.BoxStepRaw {
 	if rv := r.Review; rv != nil {
 		rr := &secassess.BoxReviewRaw{
 			Provider: rv.Provider, Host: rv.Host, Model: rv.Model, Served: rv.Served, Summary: rv.Summary, Unstructured: rv.Unstructured,
-			Skipped: rv.Skipped, Bytes: rv.Bytes, Redacted: rv.Redacted, Truncated: rv.Truncated, HTTP: rv.HTTP, KeyIsPlaceholder: rv.KeyIsPlaceholder,
+			Skipped: rv.Skipped, Bytes: rv.Bytes, Redacted: rv.Redacted, Truncated: rv.Truncated, HTTP: rv.HTTP, KeyIsPlaceholder: rv.KeyIsPlaceholder, HostMessage: rv.HostMessage,
 			Cost: secassess.BoxReviewCost{Paid: rv.Paid, Free: rv.Free, PromptTokens: rv.PromptTokens, CompletionTokens: rv.CompletionTokens},
 		}
 		for _, c := range rv.Comments {
