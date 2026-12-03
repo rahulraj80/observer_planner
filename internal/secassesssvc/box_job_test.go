@@ -375,3 +375,59 @@ func TestBoxJobSaysARepositoryRunWasNotCheckedWhenItHasNoTree(t *testing.T) {
 		t.Fatalf("%v\n%s", r.Box.Results, rep)
 	}
 }
+
+func TestBoxJobKeepsAModelReviewApartFromTheFindings(t *testing.T) {
+	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
+		h.Start(secassess.BoxReview)
+		h.Done(secassess.BoxStepRaw{Step: secassess.BoxReview, Ran: true, Review: &secassess.BoxReviewRaw{
+			Provider: "nvidia", Host: "integrate.api.nvidia.com", Model: "nvidia/x", Summary: "eval of input", KeyIsPlaceholder: true,
+			Seen:  []secassess.BoxReviewSeen{{Path: "app.py", Lines: 8}},
+			Cost:  secassess.BoxReviewCost{Paid: true, PromptTokens: 700, CompletionTokens: 90},
+			Bytes: 16,
+			Comments: []secassess.BoxReviewComment{
+				{Path: "app.py", Line: 3, Severity: "high", Text: "eval runs request data."},
+				{Path: "ghost.py", Line: 1, Severity: "high", Text: "a file the model was never shown"},
+			},
+		}})
+		return BoxExecOut{BoxesGone: true}
+	})
+	l := e.launch(secassess.BoxReview)
+	l.Request.ReviewModel, l.ReviewProfile = "nvidia:nvidia/x", "assess-review-nvidia"
+	run, err := StartBox(context.Background(), l, e.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Box.ReviewModel != "nvidia:nvidia/x" || run.Box.ReviewProfile != "assess-review-nvidia" {
+		t.Fatalf("the record does not name the model and profile: %+v", run.Box)
+	}
+	r := waitEnded(t, e)
+	if len(r.Box.Results) != 1 {
+		t.Fatalf("%+v", r.Box.Results)
+	}
+	s := r.Box.Results[0]
+	if s.Status != string(secassess.BoxStatusReviewed) || s.Comments != 1 || s.Findings != 0 || s.Model != "nvidia/x" || s.Cost == nil || !s.Cost.Paid || s.Cost.PromptTokens != 700 {
+		t.Fatalf("%+v", s)
+	}
+	paths := secassess.ResultPaths(boxRunID)
+	rep, err := ReadResult(e.root, paths.Report, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"## Model-generated review (not a scanner result)", "`app.py:3` (high, the model's rating)", "1 model comments were dropped", "Paid: nvidia bills your key"} {
+		if !strings.Contains(string(rep), want) {
+			t.Errorf("the report lacks %q:\n%s", want, rep)
+		}
+	}
+	if strings.Contains(string(rep), "ghost.py") {
+		t.Errorf("a comment on a file the model was not shown is in the report:\n%s", rep)
+	}
+	// A model's comments are not findings: no SARIF is written for a review alone.
+	if _, err := ReadResult(e.root, paths.SARIF, 1<<20); err == nil {
+		t.Fatal("a findings file was written for a review")
+	}
+	// The record carries counts and words only, never a comment's text.
+	data, _ := json.Marshal(r.Box)
+	if strings.Contains(string(data), "eval runs request data") || strings.Contains(string(data), "eval of input") {
+		t.Errorf("the record holds the model's words: %s", data)
+	}
+}

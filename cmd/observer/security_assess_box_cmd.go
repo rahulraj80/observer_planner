@@ -49,6 +49,10 @@ type boxCLIFlags struct {
 	testCommand, appStart, appPath                      string
 	appPort                                             int
 	timeout                                             time.Duration
+	// reviewModel names the model of the review step ("provider:model"); reviewConfirm
+	// is the tick that the selected files go to that provider.
+	reviewModel   string
+	reviewConfirm bool
 }
 
 func newSecurityAssessBoxCmd() *cobra.Command {
@@ -58,10 +62,15 @@ func newSecurityAssessBoxCmd() *cobra.Command {
 		Short: "Assess a project inside SandHold sandbox boxes: scan it there, and with your ticks run its tests and app",
 		Long: "Copies the project's files (the upload rules: no .git folder, no credential-shaped file) into a SandHold\n" +
 			"sandbox box with no network, scans them there with the pinned scanners and Observer's own detectors, reads the\n" +
-			"results back, and deletes the box. It starts no agent and uses no model key. A static scan counts only when the\n" +
+			"results back, and deletes the box. It starts no agent and uses no model key unless you ask for the model review (below). A static scan counts only when the\n" +
 			"scanner's own self-test AND Observer's per-run sample both come back flagged; otherwise the step reads unknown or\n" +
 			"not run, never clean. Steps that run the project's own code (tests, app scan) use a second box that reaches only\n" +
 			"the package hosts, and their output is evidence from code that could have lied, not a result.\n\n" +
+			"With --review-model PROVIDER:MODEL a model reads a bounded selection of the files and writes a review, in a separate Vault box\n" +
+			"from a profile that links the provider's key as a SandHold secret bound to the provider's host: the box sees only a placeholder\n" +
+			"and the node puts the real key in for requests to that host. The selected files go to that provider, which needs --review-confirm.\n" +
+			"The review is labelled as the model's opinion, kept apart from the scanners' findings, and the cost is counted as it is\n" +
+			"(a keyed model is paid, a free model is free). Make the review profile first with `profiles --review PROVIDER --create`.\n\n" +
 			"The daemon must be running (observer start) and this machine connected to a SandHold node. The command prints\n" +
 			"the plan, then launches it with the plan's upload scope key as the confirmation. Use --plan to stop at the plan.",
 		Args:          cobra.NoArgs,
@@ -82,6 +91,8 @@ func newSecurityAssessBoxCmd() *cobra.Command {
 	fl.StringVar(&f.appPath, "app-path", "", "the path the app scan starts from (default /)")
 	fl.BoolVar(&f.runCode, "run-code", false, "confirm that the project's own code will run in a box (needed for tests and dast)")
 	fl.BoolVar(&f.dastAccept, "accept-dast", false, "accept an active scan of the app inside the box (needed for dast)")
+	fl.StringVar(&f.reviewModel, "review-model", "", "add the model review step with this model, as provider:model (providers: nvidia, mistral, openai, openrouter, zen)")
+	fl.BoolVar(&f.reviewConfirm, "review-confirm", false, "confirm that the selected files go to the review model's provider (needed for the review)")
 	fl.StringVar(&f.repo, "repo", "", "assess a repository (https address) at a pinned commit instead of the folder")
 	fl.StringVar(&f.commit, "commit", "", "the full 40-character commit of --repo")
 	fl.BoolVar(&f.planOnly, "plan", false, "print the plan and stop")
@@ -179,7 +190,14 @@ type boxPlanAnswer struct {
 		RunBox           bool   `json:"run_box"`
 		Tier             string `json:"tier"`
 		CanOfferProfiles bool   `json:"can_offer_profiles"`
-		Upload           struct {
+		ReviewBox        bool   `json:"review_box"`
+		Review           struct {
+			Model     string `json:"model"`
+			Host      string `json:"host"`
+			Words     string `json:"words"`
+			CostWords string `json:"cost_words"`
+		} `json:"review"`
+		Upload struct {
 			Files    int    `json:"files"`
 			Bytes    int64  `json:"bytes"`
 			Excluded int    `json:"excluded"`
@@ -204,10 +222,17 @@ func runSecurityAssessBox(ctx context.Context, out io.Writer, f boxCLIFlags) err
 	if err != nil {
 		return err
 	}
+	f.steps = boxCLISteps(f)
 	q := url.Values{"kind": {boxCLIKind}, "project": {hash}}
 	if len(f.steps) > 0 {
 		q.Set("steps", strings.Join(f.steps, ","))
 	}
+	setReview := func() {
+		if f.reviewModel != "" {
+			q.Set("review_model", f.reviewModel)
+		}
+	}
+	setReview()
 	setIf := func(k, v string) {
 		if v != "" {
 			q.Set(k, v)
@@ -221,7 +246,7 @@ func runSecurityAssessBox(ctx context.Context, out io.Writer, f boxCLIFlags) err
 	if f.appPort > 0 {
 		q.Set("app_port", strconv.Itoa(f.appPort))
 	}
-	for k, v := range map[string]bool{"sealed": f.sealed, "run_confirm": f.runCode, "dast_accept": f.dastAccept} {
+	for k, v := range map[string]bool{"sealed": f.sealed, "run_confirm": f.runCode, "dast_accept": f.dastAccept, "review_confirm": f.reviewConfirm} {
 		if v {
 			q.Set(k, "1")
 		}
@@ -257,6 +282,7 @@ func runSecurityAssessBox(ctx context.Context, out io.Writer, f boxCLIFlags) err
 		"box": secassess.BoxRequest{
 			Steps: f.steps, Sealed: f.sealed, TestCommand: f.testCommand, AppStart: f.appStart, AppPort: f.appPort, AppPath: f.appPath,
 			RunConfirm: f.runCode, DASTAccept: f.dastAccept, RepoURL: f.repo, Commit: f.commit, Confirm: plan.Box.ScopeKey,
+			ReviewModel: f.reviewModel, ReviewConfirm: f.reviewConfirm,
 		},
 	}
 	lraw, status, err := c.do(ctx, http.MethodPost, "/api/security/assessments/launch", nil, body)
@@ -295,10 +321,39 @@ func printBoxPlan(out io.Writer, root string, p boxPlanAnswer) {
 			fmt.Fprintf(out, "  [ ] %s: %s\n", s.Title, s.SkipWhy)
 		}
 	}
-	fmt.Fprintf(out, "  box minutes at most: %d (today %d of %d used)\n", p.Box.Minutes, p.Box.UsedMinutes, p.Box.DailyMinutes)
-	if !p.OK {
-		return
+	if p.Box.ReviewBox || p.Box.Review.Model != "" {
+		fmt.Fprintf(out, "  model review (the model's opinion, kept apart from the scanners' findings): %s\n", p.Box.Review.Model)
+		if p.Box.Review.Words != "" {
+			fmt.Fprintf(out, "    %s\n", p.Box.Review.Words)
+		}
+		if p.Box.Review.CostWords != "" {
+			fmt.Fprintf(out, "    %s\n", p.Box.Review.CostWords)
+		}
 	}
+	fmt.Fprintf(out, "  box minutes at most: %d (today %d of %d used)\n", p.Box.Minutes, p.Box.UsedMinutes, p.Box.DailyMinutes)
+}
+
+// boxCLISteps is the steps the flags ask for: the review step is added when a
+// review model is named and left out when none is.
+func boxCLISteps(f boxCLIFlags) []string {
+	steps := append([]string(nil), f.steps...)
+	if f.reviewModel == "" {
+		return steps
+	}
+	for _, s := range steps {
+		if s == string(secassess.BoxReview) {
+			return steps
+		}
+	}
+	if len(steps) == 0 {
+		// The default steps, with the review after them.
+		for _, row := range secassess.BoxSteps() {
+			if row.Default {
+				steps = append(steps, string(row.ID))
+			}
+		}
+	}
+	return append(steps, string(secassess.BoxReview))
 }
 
 type boxRunsAnswer struct {
@@ -306,19 +361,13 @@ type boxRunsAnswer struct {
 		ID    string `json:"id"`
 		State string `json:"state"`
 		Box   *struct {
-			Live      bool   `json:"live"`
-			StopWhy   string `json:"stop_why"`
-			StopWords string `json:"stop_words"`
-			BoxesGone bool   `json:"boxes_gone"`
-			Files     int    `json:"files"`
-			Results   []struct {
-				Step     string `json:"step"`
-				Status   string `json:"status"`
-				Reason   string `json:"reason"`
-				Words    string `json:"words"`
-				Findings int    `json:"findings"`
-			} `json:"results"`
-			EndedAt *time.Time `json:"ended_at"`
+			Live      bool           `json:"live"`
+			StopWhy   string         `json:"stop_why"`
+			StopWords string         `json:"stop_words"`
+			BoxesGone bool           `json:"boxes_gone"`
+			Files     int            `json:"files"`
+			Results   []boxResultRow `json:"results"`
+			EndedAt   *time.Time     `json:"ended_at"`
 		} `json:"box"`
 	} `json:"runs"`
 }
@@ -350,13 +399,19 @@ func waitBoxRun(ctx context.Context, out io.Writer, c *boxCLIClient, runID strin
 	}
 }
 
-func printBoxResult(ctx context.Context, out io.Writer, c *boxCLIClient, runID string, results []struct {
-	Step     string `json:"step"`
-	Status   string `json:"status"`
-	Reason   string `json:"reason"`
-	Words    string `json:"words"`
-	Findings int    `json:"findings"`
-}, stopWords string, gone bool, files int, asJSON bool, rawList []byte,
+// boxResultRow is one step's row of the run list.
+type boxResultRow struct {
+	Step      string `json:"step"`
+	Status    string `json:"status"`
+	Reason    string `json:"reason"`
+	Words     string `json:"words"`
+	Findings  int    `json:"findings"`
+	Model     string `json:"model"`
+	Comments  int    `json:"comments"`
+	CostWords string `json:"cost_words"`
+}
+
+func printBoxResult(ctx context.Context, out io.Writer, c *boxCLIClient, runID string, results []boxResultRow, stopWords string, gone bool, files int, asJSON bool, rawList []byte,
 ) error {
 	if asJSON {
 		_, _ = out.Write(append(rawList, '\n'))
@@ -372,6 +427,9 @@ func printBoxResult(ctx context.Context, out io.Writer, c *boxCLIClient, runID s
 			fmt.Fprintf(out, " (%d findings)", r.Findings)
 		}
 		fmt.Fprintln(out)
+		if r.CostWords != "" {
+			fmt.Fprintf(out, "           %s\n", r.CostWords)
+		}
 	}
 	q := url.Values{"run": {runID}}
 	if rep, st, err := c.do(ctx, http.MethodGet, "/api/security/assessments/report", q, nil); err == nil && st == http.StatusOK {
@@ -439,7 +497,7 @@ func boxProfileLines(res []dashapi.BoxProfileResult) []string {
 }
 
 func newSecurityAssessBoxProfilesCmd() *cobra.Command {
-	var configPath string
+	var configPath, review string
 	var create bool
 	cmd := &cobra.Command{
 		Use:   "profiles",
@@ -447,9 +505,12 @@ func newSecurityAssessBoxProfilesCmd() *cobra.Command {
 		Long: "The box assessment uses three profiles on your SandHold node: \"" + secassess.BoxProfileScan + "\" (Vault, no network, no packages),\n" +
 			"\"" + secassess.BoxProfileRun + "\" (Vault, reaches only the package hosts, with git, make, python, node and go) and\n" +
 			"\"" + secassess.BoxProfileFetch + "\" (Vault, reaches only the git hosts; it fetches one repository commit). A box made from a profile\n" +
-			"gets the network the node derives for it (the profile's hosts plus any bound secret's hosts), and the plan refuses a profile that\n" +
-			"links a secret, because an assessment box carries none. Creating them is a person's action: this asks the daemon to make the\n" +
-			"ones that are missing.",
+			"gets the network the node derives for it (the profile's hosts plus any bound secret's hosts), and the plan refuses a scan, run or\n" +
+			"fetch profile that links a secret, because those boxes carry none. Creating them is a person's action: this asks the daemon to make the\n" +
+			"ones that are missing.\n\n" +
+			"With --review PROVIDER it makes that provider's review profile instead (\"" + secassess.BoxReviewProfilePrefix + "PROVIDER\": Vault, reaches only the\n" +
+			"provider's host, links the provider's key, such as NVIDIA_API_KEY). The key must already be a SandHold secret bound to the\n" +
+			"provider's host, so a box sees only a placeholder. Linking a key is a person's action.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c, err := newBoxCLIClient(cmd.Context(), configPath)
@@ -460,10 +521,19 @@ func newSecurityAssessBoxProfilesCmd() *cobra.Command {
 				for _, s := range secassess.BoxProfileOffers() {
 					fmt.Fprintf(cmd.OutOrStdout(), "%s: %s (network %s, %s memory)\n", s.Name, s.About, s.Network, s.Memory)
 				}
+				for _, p := range secassess.BoxReviewProviders() {
+					if spec, ok := secassess.BoxReviewProfileSpec(p); ok {
+						fmt.Fprintf(cmd.OutOrStdout(), "%s: %s (--review %s)\n", spec.Name, spec.About, p.ID)
+					}
+				}
 				fmt.Fprintln(cmd.OutOrStdout(), "Run with --create to make the ones missing on your node.")
 				return nil
 			}
-			raw, status, err := c.do(cmd.Context(), http.MethodPost, "/api/security/assessments/box-profiles", nil, map[string]any{})
+			offer := map[string]any{}
+			if review != "" {
+				offer["review"] = review
+			}
+			raw, status, err := c.do(cmd.Context(), http.MethodPost, "/api/security/assessments/box-profiles", nil, offer)
 			if err != nil {
 				return err
 			}
@@ -484,6 +554,7 @@ func newSecurityAssessBoxProfilesCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&configPath, "config", "", "config file path (default: the usual lookup)")
 	cmd.Flags().BoolVar(&create, "create", false, "create the missing profiles on the node")
+	cmd.Flags().StringVar(&review, "review", "", "with --create: make this provider's review profile (nvidia, mistral, openai, openrouter, zen)")
 	return cmd
 }
 

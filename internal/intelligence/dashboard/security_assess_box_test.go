@@ -32,9 +32,11 @@ type fakeBox struct {
 	hold   chan struct{}
 	seen   chan struct{}
 	once   sync.Once
-	// cleaned records the runs Cleanup was asked about; offered counts the offers.
-	cleaned []string
-	offered int
+	// cleaned records the runs Cleanup was asked about; offered counts the offers;
+	// reviewOffers are the providers a review profile was asked for.
+	cleaned      []string
+	offered      int
+	reviewOffers []string
 }
 
 func newFakeBox() *fakeBox {
@@ -88,6 +90,12 @@ func (f *fakeBox) seam(ctx context.Context) *dashapi.Box {
 			f.cleaned = append(f.cleaned, id)
 			f.mu.Unlock()
 			return nil
+		},
+		OfferReviewProfile: func(_ context.Context, provider string) (dashapi.BoxProfileResult, error) {
+			f.mu.Lock()
+			f.reviewOffers = append(f.reviewOffers, provider)
+			f.mu.Unlock()
+			return dashapi.BoxProfileResult{Name: "assess-review-" + provider, Created: true}, nil
 		},
 		OfferProfiles: func(context.Context) ([]dashapi.BoxProfileResult, error) {
 			f.mu.Lock()
@@ -533,5 +541,304 @@ func TestSecurityAssessBoxHeldCardNamesWhatWouldRun(t *testing.T) {
 	}
 	if len(f.runs) != 0 {
 		t.Errorf("the held launch started a run")
+	}
+}
+
+// reviewReady is the node's facts for a ready NVIDIA review: the key is bound to its
+// host and the review profile links it and reaches that host only.
+func reviewReady(f *fakeBox) {
+	f.facts.Engines["review"] = dashapi.BoxEngine{Available: true}
+	f.facts.Review = map[string]dashapi.BoxReviewFact{"nvidia": {
+		SecretExists: true, SecretBound: true, SecretHosts: []string{"integrate.api.nvidia.com"},
+		Profile: dashapi.BoxProfile{Exists: true, Network: "limited", Hosts: []string{"integrate.api.nvidia.com"}, Secrets: 1, Linked: []string{"NVIDIA_API_KEY"}},
+	}}
+}
+
+const reviewModel = "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b"
+
+func TestSecurityAssessBoxReviewPlan(t *testing.T) {
+	h, f := boxHarness(t, "")
+	reviewReady(f)
+	q := "&steps=review&review_model=" + reviewModel
+	p := h.planFor("box_assessment", q)
+	b := p.Box
+	if !p.OK || b == nil || !b.ReviewBox || b.ScanBox || b.RunBox || b.Minutes != secassess.BoxReviewMinutes {
+		t.Fatalf("plan: ok=%v code=%s %+v", p.OK, p.Code, b)
+	}
+	r := b.Review
+	if r.Provider != "nvidia" || r.Host != "integrate.api.nvidia.com" || r.ModelID != "nvidia/nemotron-3.5-lightning-30b-a3b" || !r.Paid || r.Free {
+		t.Fatalf("review block: %+v", r)
+	}
+	// A keyed model is paid, with a figure only because the price table knows it.
+	if !r.Priced || r.MaxUSD <= 0 || !strings.HasPrefix(r.CostWords, "Paid:") || !strings.Contains(r.CostWords, "$") {
+		t.Errorf("cost: %+v", r)
+	}
+	if !strings.Contains(r.Words, "integrate.api.nvidia.com") || len(r.Limits) != len(secassess.BoxReviewLimits) {
+		t.Errorf("words: %+v", r)
+	}
+	byProv := map[string]securityAssessBoxProviderJS{}
+	for _, pj := range r.Providers {
+		byProv[pj.ID] = pj
+	}
+	if nv := byProv["nvidia"]; nv.Key != "ready" || !nv.Profile.Exists || nv.CanOfferProfile || len(nv.Models) != 3 || nv.Secret != "NVIDIA_API_KEY" {
+		t.Errorf("nvidia: %+v", nv)
+	}
+	if mi := byProv["mistral"]; mi.Key != "missing" || mi.CanOfferProfile || !strings.Contains(mi.KeyWords, "MISTRAL_API_KEY") {
+		t.Errorf("mistral: %+v", mi)
+	}
+	if z := byProv["zen-free"]; z.Key != "unsupported" || !z.Free {
+		t.Errorf("zen-free: %+v", z)
+	}
+	steps := map[string]securityAssessBoxStepJS{}
+	for _, s := range b.Steps {
+		steps[s.ID] = s
+	}
+	if st := steps["review"]; !st.Selected || !st.Runs || st.Trust != "model" || st.Where != "review_box" || st.Skip != "" || st.SkipWhy != "" {
+		t.Errorf("review step: %+v", st)
+	}
+	// The page reads these members by name (web/src/lib/secAssessBox.ts BoxPlan): a Go
+	// round trip into this package's own struct would not catch a renamed key.
+	var raw struct {
+		Box map[string]json.RawMessage `json:"box"`
+	}
+	if code := getAssessJSON(t, h.s.handleSecurityAssessPlan, "/api/security/assessments/plan?kind=box_assessment&project="+h.hash+q, &raw); code != http.StatusOK {
+		t.Fatalf("raw plan: %d", code)
+	}
+	for _, k := range []string{"review_box", "review"} {
+		if _, ok := raw.Box[k]; !ok {
+			t.Errorf("the plan's box block has no %q: %v", k, raw.Box)
+		}
+	}
+	var rv map[string]json.RawMessage
+	_ = json.Unmarshal(raw.Box["review"], &rv)
+	for _, k := range []string{"model", "provider", "host", "model_id", "words", "cost_words", "paid", "priced", "max_usd", "providers", "limits"} {
+		if _, ok := rv[k]; !ok {
+			t.Errorf("the review block has no %q: %v", k, rv)
+		}
+	}
+	var provs []map[string]json.RawMessage
+	_ = json.Unmarshal(rv["providers"], &provs)
+	if len(provs) == 0 {
+		t.Fatal("no providers")
+	}
+	for _, k := range []string{"id", "title", "host", "secret", "models", "key", "key_words", "profile", "can_offer_profile"} {
+		if _, ok := provs[0][k]; !ok {
+			t.Errorf("a provider has no %q: %v", k, provs[0])
+		}
+	}
+	// A model the price table does not know has no figure; a model of a free tier says free.
+	p = h.planFor("box_assessment", "&steps=review&review_model=nvidia:nvidia/some-model-nobody-priced")
+	if !p.OK || p.Box.Review.Priced || p.Box.Review.MaxUSD != 0 || !strings.Contains(p.Box.Review.CostWords, "does not know this model") || strings.Contains(p.Box.Review.CostWords, "$") {
+		t.Errorf("an unpriced model: ok=%v %+v", p.OK, p.Box.Review)
+	}
+	// The review's refusals each name their rule, and a missing profile can be offered.
+	cases := map[string]struct {
+		mut  func()
+		q    string
+		code string
+	}{
+		"no model":   {func() {}, "&steps=review", secassess.BoxRefusalReviewNoModel},
+		"free model": {func() {}, "&steps=review&review_model=zen-free:big-pickle", secassess.BoxRefusalReviewUnsupported},
+		"no key":     {func() { f.facts.Review = map[string]dashapi.BoxReviewFact{} }, q, secassess.BoxRefusalReviewKeyMissing},
+		"plain key":  {func() { x := f.facts.Review["nvidia"]; x.SecretBound = false; f.facts.Review["nvidia"] = x }, q, secassess.BoxRefusalReviewKeyPlain},
+		"key for a host": {func() {
+			x := f.facts.Review["nvidia"]
+			x.SecretHosts = []string{"api.openai.com"}
+			f.facts.Review["nvidia"] = x
+		}, q, secassess.BoxRefusalReviewKeyHosts},
+		"no profile":       {func() { x := f.facts.Review["nvidia"]; x.Profile = dashapi.BoxProfile{}; f.facts.Review["nvidia"] = x }, q, secassess.BoxRefusalReviewProfile},
+		"profile too wide": {func() { x := f.facts.Review["nvidia"]; x.Profile.Network = "open"; f.facts.Review["nvidia"] = x }, q, secassess.BoxRefusalReviewProfileWrong},
+		"two secrets": {func() {
+			x := f.facts.Review["nvidia"]
+			x.Profile.Linked = []string{"NVIDIA_API_KEY", "OPENAI_API_KEY"}
+			f.facts.Review["nvidia"] = x
+		}, q, secassess.BoxRefusalReviewProfileWrong},
+	}
+	for name, c := range cases {
+		reviewReady(f)
+		c.mut()
+		p = h.planFor("box_assessment", c.q)
+		if p.OK || p.Code != c.code || p.Reason == "" {
+			t.Errorf("%s: ok=%v code=%s reason=%q", name, p.OK, p.Code, p.Reason)
+		}
+		if name == "no profile" {
+			var nv securityAssessBoxProviderJS
+			for _, pj := range p.Box.Review.Providers {
+				if pj.ID == "nvidia" {
+					nv = pj
+				}
+			}
+			if !nv.CanOfferProfile || nv.Profile.Exists {
+				t.Errorf("a missing profile is not offered: %+v", nv)
+			}
+		}
+	}
+	// The default steps do not include the review, and a plan without it has no review box.
+	reviewReady(f)
+	if p = h.planFor("box_assessment", ""); !p.OK || p.Box.ReviewBox {
+		t.Errorf("the default plan: ok=%v %+v", p.OK, p.Box)
+	}
+}
+
+func TestSecurityAssessBoxReviewLaunchNeedsTheTickAndShowsTheModelsPartApart(t *testing.T) {
+	h, f := boxHarness(t, "report_to_org = true\n")
+	h.managed(true)
+	reviewReady(f)
+	f.script = func(ctx context.Context, in dashapi.BoxRunIn, hk dashapi.BoxRunHooks) dashapi.BoxRunOut {
+		hk.Upload(3, 900, 0)
+		hk.Boxes("hw_vm")
+		for _, st := range in.Steps {
+			hk.Start(st)
+			hk.Done(dashapi.BoxStepRaw{Step: st, Ran: true, Review: &dashapi.BoxReview{
+				Provider: "nvidia", Host: "integrate.api.nvidia.com", Model: "nvidia/nemotron-3.5-lightning-30b-a3b", Summary: "The page evals its input.",
+				Seen: []dashapi.BoxReviewSeen{{Path: "app.py", Lines: 2}}, Bytes: 40, Paid: true, PromptTokens: 1000, CompletionTokens: 100, HTTP: 200, KeyIsPlaceholder: true,
+				Comments: []dashapi.BoxReviewComment{{Path: "app.py", Line: 2, Severity: "high", Text: "eval of request data."}, {Path: "other.py", Line: 1, Severity: "high", Text: "never shown"}},
+			}})
+		}
+		return dashapi.BoxRunOut{BoxesGone: true}
+	}
+	box := map[string]any{"steps": []string{"review"}, "review_model": reviewModel, "confirm": "scope-aaaa"}
+	// Without the tick that the files go to the provider, the launch is refused.
+	code, body := h.boxLaunch(boxRun, box)
+	if code != http.StatusConflict || !strings.Contains(string(mustJSON(t, body)), secassess.BoxRefusalReviewConfirm) {
+		t.Fatalf("no tick: %d %v", code, body)
+	}
+	if len(f.runs) != 0 {
+		t.Fatal("a run started without the tick")
+	}
+	box["review_confirm"] = true
+	if code, body = h.boxLaunch(boxRun, box); code != http.StatusOK {
+		t.Fatalf("launch: %d %v", code, body)
+	}
+	h.boxWait()
+	if len(f.runs) != 1 || f.runs[0].ReviewModel != reviewModel || strings.Join(f.runs[0].Steps, ",") != "review" {
+		t.Fatalf("seam runs: %+v", f.runs)
+	}
+	row := h.runRow(boxRun)
+	bx := row.Box
+	if bx == nil || len(bx.Results) != 1 || row.State == "findings_ready" {
+		t.Fatalf("row: %+v %+v", row.State, bx)
+	}
+	res := bx.Results[0]
+	if res.Step != "review" || res.Status != "reviewed" || res.Comments != 1 || res.Findings != 0 || res.Words != "1 model comments (not scanner findings)" || res.Model != "nvidia/nemotron-3.5-lightning-30b-a3b" {
+		t.Errorf("result row: %+v", res)
+	}
+	// The cost is what it is: paid, with a figure because the table knows the model.
+	if !strings.HasPrefix(res.CostWords, "Paid: NVIDIA API catalog bills your key") || !strings.Contains(res.CostWords, "1000 prompt and 100 reply tokens") || !strings.Contains(res.CostWords, "$") {
+		t.Errorf("cost words: %q", res.CostWords)
+	}
+	// The report has the model's section, the comment it saw, not the one it did not, and no SARIF.
+	rw := httptest.NewRecorder()
+	h.s.handleSecurityAssessReport(rw, httptest.NewRequest(http.MethodGet, "/api/security/assessments/report?run="+boxRun, nil))
+	rep := rw.Body.String()
+	for _, want := range []string{"## Model-generated review (not a scanner result)", "`app.py:2` (high, the model's rating)", "1 model comments were dropped"} {
+		if !strings.Contains(rep, want) {
+			t.Errorf("the report lacks %q:\n%s", want, rep)
+		}
+	}
+	if strings.Contains(rep, "other.py") {
+		t.Errorf("a comment on a file the model was not shown:\n%s", rep)
+	}
+	if row.Files.SARIF {
+		t.Errorf("a review wrote findings: %+v", row.Files)
+	}
+	// The org audit rows stay content free: no model id, no file, no text. (The private
+	// build names the review profile among the profiles, which is a closed word.)
+	for _, phase := range []string{"launch", "end"} {
+		d := h.auditDetail(phase)
+		for _, banned := range []string{"nemotron", "eval", "app.py", "integrate.api.nvidia.com", "NVIDIA_API_KEY", "other.py"} {
+			if strings.Contains(d, banned) {
+				t.Errorf("the %s row carries %q: %s", phase, banned, d)
+			}
+		}
+	}
+}
+
+func TestSecurityAssessBoxReviewHeldLaunchCard(t *testing.T) {
+	h, f := boxHarness(t, "")
+	reviewReady(f)
+	body := map[string]any{"assessment": "box_assessment", "project_root_hash": h.hash, "run_id": boxRun, "box": map[string]any{
+		"steps": []string{"review"}, "review_model": reviewModel, "review_confirm": true, "confirm": "scope-aaaa",
+	}}
+	rec, p := newLLMRTHold(t, h).post(body)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("held = %d %s", rec.Code, rec.Body)
+	}
+	labels := map[string]string{}
+	warn := map[string]bool{}
+	for _, d := range p.Details {
+		labels[d.Label] = d.Value
+		warn[d.Label] = d.Warn
+	}
+	if !strings.Contains(labels["Model review"], "nvidia/nemotron-3.5-lightning-30b-a3b") || labels["Files go to"] != "integrate.api.nvidia.com" || !warn["Files go to"] ||
+		!strings.HasPrefix(labels["Model cost"], "Paid:") {
+		t.Errorf("card rows: %v", labels)
+	}
+	if strings.Contains(p.What, "uses no model key") || !strings.Contains(p.What, "placeholder") || !strings.Contains(p.What, "integrate.api.nvidia.com") {
+		t.Errorf("what: %q", p.What)
+	}
+	if len(f.runs) != 0 {
+		t.Error("the held launch started something")
+	}
+	// A held launch without the tick is refused at the hold, in the launch's own words.
+	body["box"].(map[string]any)["review_confirm"] = false
+	if rec, _ = newLLMRTHold(t, h).post(body); rec.Code != http.StatusConflict {
+		t.Errorf("no tick at the hold: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestSecurityAssessBoxReviewProfileRoute(t *testing.T) {
+	h, f := boxHarness(t, "")
+	url := "/api/security/assessments/box-profiles"
+	if w := postAssess(t, h.s.handleSecurityAssessBoxProfiles, url, map[string]any{"review": "nvidia"}, false); w.Code != http.StatusForbidden || len(f.reviewOffers) != 0 {
+		t.Fatalf("without the confirm token: %d %v", w.Code, f.reviewOffers)
+	}
+	w := postAssess(t, h.s.handleSecurityAssessBoxProfiles, url, map[string]any{"review": "nvidia"}, true)
+	var raw map[string][]map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil || w.Code != http.StatusOK || len(raw["profiles"]) != 1 || raw["profiles"][0]["name"] != "assess-review-nvidia" || raw["profiles"][0]["created"] != true {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	if strings.Join(f.reviewOffers, ",") != "nvidia" || f.offered != 0 {
+		t.Errorf("offers: review %v base %d", f.reviewOffers, f.offered)
+	}
+	// A provider a box cannot call, and one that is not in the table, are refused.
+	for _, bad := range []string{"zen-free", "acme", "../x"} {
+		if w := postAssess(t, h.s.handleSecurityAssessBoxProfiles, url, map[string]any{"review": bad}, true); w.Code != http.StatusBadRequest {
+			t.Errorf("%q: %d %s", bad, w.Code, w.Body)
+		}
+	}
+	if len(f.reviewOffers) != 1 {
+		t.Errorf("a refused provider was offered: %v", f.reviewOffers)
+	}
+	// An empty body still makes the three base profiles.
+	if w := postAssess(t, h.s.handleSecurityAssessBoxProfiles, url, map[string]any{}, true); w.Code != http.StatusOK || f.offered != 1 {
+		t.Errorf("base offer: %d offers %d", w.Code, f.offered)
+	}
+}
+
+func TestBoxRawOfPricesOnlyAKeyedModelTheTableKnows(t *testing.T) {
+	price := func(model string, in, out int64) (float64, bool) {
+		if model == "known" {
+			return float64(in+out) / 1e6, true
+		}
+		return 0, false
+	}
+	mk := func(model string, paid, free bool) dashapi.BoxStepRaw {
+		return dashapi.BoxStepRaw{Step: "review", Ran: true, Review: &dashapi.BoxReview{Model: model, Paid: paid, Free: free, PromptTokens: 1000, CompletionTokens: 500}}
+	}
+	if got := boxRawOf(mk("known", true, false), price).Review.Cost; !got.Paid || !got.Priced || got.USD != 0.0015 {
+		t.Errorf("keyed and known: %+v", got)
+	}
+	if got := boxRawOf(mk("unknown", true, false), price).Review.Cost; !got.Paid || got.Priced || got.USD != 0 {
+		t.Errorf("keyed and unknown: %+v", got)
+	}
+	if got := boxRawOf(mk("known", false, true), price).Review.Cost; !got.Free || got.Paid || got.Priced || got.USD != 0 {
+		t.Errorf("free: %+v", got)
+	}
+	if got := boxRawOf(mk("known", true, false), nil).Review.Cost; got.Priced {
+		t.Errorf("no price table: %+v", got)
+	}
+	if got := boxRawOf(dashapi.BoxStepRaw{Step: "sast", Ran: true}, price); got.Review != nil {
+		t.Errorf("another step grew a review: %+v", got)
 	}
 }

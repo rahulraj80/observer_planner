@@ -1030,6 +1030,8 @@ function goRefusalCodes(): Map<string, string> {
   add("internal/secassess/llmrt_eligible.go", readFileSync(new URL("internal/secassess/llmrt_eligible.go", repo), "utf8"), [/^\s*LLMRTRefusal[A-Za-z]*\s*=\s*"([a-z0-9_]+)"/gm]);
   // The box assessment's rules B1 to B13 send their own closed codes through the plan and launch routes.
   add("internal/secassess/box.go", readFileSync(new URL("internal/secassess/box.go", repo), "utf8"), [/^\s*Box(?:Refusal|Reason)[A-Za-z]*\s*=\s*"([a-z0-9_]+)"/gm]);
+  // The model review's rules B14 to B17 (W3) keep their codes beside their code.
+  add("internal/secassess/box_review.go", readFileSync(new URL("internal/secassess/box_review.go", repo), "utf8"), [/^\s*Box(?:Refusal|Reason)[A-Za-z]*\s*=\s*"([a-z0-9_]+)"/gm]);
   const dir = new URL("internal/intelligence/dashboard/", repo);
   for (const f of readdirSync(dir)) {
     if (!/^security_assess.*\.go$/.test(f) || f.endsWith("_test.go")) continue;

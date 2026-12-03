@@ -217,6 +217,13 @@ func liveFactsOf(root string, f dashapi.BoxFacts) secassess.BoxFacts {
 	for id, e := range f.Engines {
 		out.Engines[secassess.BoxStep(id)] = secassess.BoxEngineFact{Available: e.Available, Code: e.Code, Reason: e.Reason}
 	}
+	out.Review = map[string]secassess.BoxReviewFact{}
+	for id, rf := range f.Review {
+		out.Review[id] = secassess.BoxReviewFact{
+			SecretExists: rf.SecretExists, SecretBound: rf.SecretBound, SecretHosts: rf.SecretHosts, Linked: rf.Profile.Linked,
+			Profile: secassess.BoxProfileFact{Exists: rf.Profile.Exists, MemoryMiB: rf.Profile.MemoryMiB, Network: rf.Profile.Network, Hosts: rf.Profile.Hosts, Secrets: rf.Profile.Secrets},
+		}
+	}
 	return out
 }
 
@@ -279,11 +286,17 @@ func TestLiveBoxJob(t *testing.T) {
 		Execute: func(ctx context.Context, in secassesssvc.BoxExecIn, h secassesssvc.BoxHooks) secassesssvc.BoxExecOut {
 			out := w.runBoxAssessment(ctx, dashapi.BoxRunIn{
 				RunID: in.RunID, Root: in.ProjectRoot, Steps: stepStrings(in.Steps), Sealed: in.Request.Sealed, TestCommand: in.Request.TestCommand,
-				AppStart: in.Request.AppStart, AppPort: in.Request.AppPort, AppPath: in.Request.AppPath, RepoURL: in.Request.RepoURL, Commit: in.Request.Commit, Nonce: in.Nonce,
+				AppStart: in.Request.AppStart, AppPort: in.Request.AppPort, AppPath: in.Request.AppPath, RepoURL: in.Request.RepoURL, Commit: in.Request.Commit,
+				ReviewModel: in.Request.ReviewModel, Nonce: in.Nonce,
 			}, dashapi.BoxRunHooks{
 				Start: func(step string) { t.Logf("start %s", step) },
 				Done: func(raw dashapi.BoxStepRaw) {
 					t.Logf("done %s ran=%v outcome=%q canary=%v findings=%d exit=%d", raw.Step, raw.Ran, raw.EngineOutcome, raw.EngineCanary, len(raw.Findings), raw.Exit)
+					if rv := raw.Review; rv != nil {
+						// What the box saw and what the call came to: never the key, never a comment's text.
+						t.Logf("review: provider=%s host=%s model=%s key_is_placeholder=%v http=%d comments=%d skipped=%d redacted=%d bytes=%d paid=%v free=%v tokens=%d/%d",
+							rv.Provider, rv.Host, rv.Model, rv.KeyIsPlaceholder, rv.HTTP, len(rv.Comments), len(rv.Skipped), rv.Redacted, rv.Bytes, rv.Paid, rv.Free, rv.PromptTokens, rv.CompletionTokens)
+					}
 					if h.Done != nil {
 						h.Done(liveRawOf(raw))
 					}
@@ -292,7 +305,7 @@ func TestLiveBoxJob(t *testing.T) {
 			})
 			res := secassesssvc.BoxExecOut{StopWhy: out.StopWhy, BoxesGone: out.BoxesGone, RefRoot: out.RefRoot, WitnessJSON: map[string]json.RawMessage{}}
 			for _, wt := range out.Witness {
-				res.Witness = append(res.Witness, secassess.BoxWitness{Box: wt.Box, Isolation: wt.Isolation, Network: wt.Network, Refused: wt.Refused, OOM: wt.OOM, Read: wt.Read, Described: wt.Described})
+				res.Witness = append(res.Witness, secassess.BoxWitness{Box: wt.Box, Isolation: wt.Isolation, Network: wt.Network, Refused: wt.Refused, Swapped: wt.Swapped, OOM: wt.OOM, Read: wt.Read, Described: wt.Described})
 			}
 			for k, v := range out.WitnessJSON {
 				res.WitnessJSON[k] = json.RawMessage(v)
@@ -315,6 +328,11 @@ func TestLiveBoxJob(t *testing.T) {
 	if v := os.Getenv("OBSERVER_LIVE_STEPS"); v != "" {
 		req.Steps = strings.Split(v, ",")
 	}
+	// A model review (W3): the model is "<provider>:<model id>", and the tick that the
+	// selected files go to its provider is the person's, given here by naming the model.
+	if v := os.Getenv("OBSERVER_LIVE_REVIEW_MODEL"); v != "" {
+		req.ReviewModel, req.ReviewConfirm = v, true
+	}
 	req.RunConfirm = req.TestCommand != ""
 	q := dashapi.BoxQuery{Root: root, RepoURL: repo}
 	raw := w.facts(ctx, q)
@@ -325,16 +343,19 @@ func TestLiveBoxJob(t *testing.T) {
 	if !gate.OK {
 		t.Fatalf("the plan refused the run: %s %s", gate.Code, gate.Reason)
 	}
-	scanProfile, runProfile := "", ""
+	scanProfile, runProfile, reviewProfile := "", "", ""
 	if gate.ScanBox {
 		scanProfile = secassess.BoxProfileScan
 	}
 	if gate.RunBox {
 		runProfile = secassess.BoxProfileRun
 	}
+	if gate.ReviewBox {
+		reviewProfile = gate.Review.Profile
+	}
 	run, err := secassesssvc.StartBox(context.Background(), secassesssvc.BoxLaunch{
 		RunID: runID, ProjectRoot: root, ProjectRootHash: "live", ProjectName: "live-check", Request: gate.Request, Steps: gate.Run, Skipped: gate.Skipped,
-		ScanProfile: scanProfile, RunProfile: runProfile, Now: time.Now(),
+		ScanProfile: scanProfile, RunProfile: runProfile, ReviewProfile: reviewProfile, Now: time.Now(),
 	}, deps)
 	if err != nil {
 		t.Fatalf("start: %v", err)
@@ -376,6 +397,20 @@ func liveRawOf(r dashapi.BoxStepRaw) secassess.BoxStepRaw {
 	}
 	for _, f := range r.Findings {
 		out.Findings = append(out.Findings, secassess.BoxFinding{Step: secassess.BoxStep(f.Step), Engine: f.Engine, RuleID: f.RuleID, Level: f.Level, Message: f.Message, Path: f.Path, Line: f.Line, EndLine: f.EndLine, CWE: f.CWE})
+	}
+	if rv := r.Review; rv != nil {
+		rr := &secassess.BoxReviewRaw{
+			Provider: rv.Provider, Host: rv.Host, Model: rv.Model, Served: rv.Served, Summary: rv.Summary, Unstructured: rv.Unstructured,
+			Skipped: rv.Skipped, Bytes: rv.Bytes, Redacted: rv.Redacted, Truncated: rv.Truncated, HTTP: rv.HTTP, KeyIsPlaceholder: rv.KeyIsPlaceholder,
+			Cost: secassess.BoxReviewCost{Paid: rv.Paid, Free: rv.Free, PromptTokens: rv.PromptTokens, CompletionTokens: rv.CompletionTokens},
+		}
+		for _, c := range rv.Comments {
+			rr.Comments = append(rr.Comments, secassess.BoxReviewComment{Path: c.Path, Line: c.Line, Severity: c.Severity, Text: c.Text})
+		}
+		for _, f := range rv.Seen {
+			rr.Seen = append(rr.Seen, secassess.BoxReviewSeen{Path: f.Path, Lines: f.Lines})
+		}
+		out.Review = rr
 	}
 	return out
 }

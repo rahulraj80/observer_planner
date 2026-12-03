@@ -41,6 +41,8 @@ type BoxLaunch struct {
 	Skipped []secassess.BoxSkip
 	// ScanProfile and RunProfile name the profiles used.
 	ScanProfile, RunProfile string
+	// ReviewProfile names the review box's profile ("" when the run has no review).
+	ReviewProfile string
 	// Reported and Tenancy are the audit routing the run record keeps.
 	Reported bool
 	Tenancy  string
@@ -167,7 +169,10 @@ func StartBox(parent context.Context, l BoxLaunch, d BoxDeps) (Run, error) {
 	now = now.UTC()
 	rec := &BoxRecord{
 		Phase: string(secassess.RunnerRunning), Source: "folder", Sealed: l.Request.Sealed, Nonce: d.nonce(),
-		ScanProfile: l.ScanProfile, RunProfile: l.RunProfile, StartedAt: now,
+		ScanProfile: l.ScanProfile, RunProfile: l.RunProfile, ReviewProfile: l.ReviewProfile, StartedAt: now,
+	}
+	if l.ReviewProfile != "" {
+		rec.ReviewModel = l.Request.ReviewModel
 	}
 	if l.Request.RepoURL != "" {
 		rec.Source, rec.Repo, rec.Commit = "repository", l.Request.RepoURL, l.Request.Commit
@@ -361,10 +366,15 @@ func FinishBox(ctx context.Context, d BoxDeps, projectRoot string, run Run, raw 
 	}
 	recs := make([]BoxStepRec, 0, len(steps))
 	for _, s := range steps {
-		recs = append(recs, BoxStepRec{
+		rec := BoxStepRec{
 			Step: string(s.Step), Status: string(s.Status), Reason: s.Reason, Findings: len(s.Findings), Ignored: s.Ignored,
 			Engine: s.Engine, Version: s.Version, Seconds: s.Seconds, Exit: s.Exit, HasExit: s.HasExit,
-		})
+		}
+		if s.Review != nil {
+			cost := s.Review.Cost
+			rec.Model, rec.Comments, rec.Cost = s.Review.Model, len(s.Review.Comments), &cost
+		}
+		recs = append(recs, rec)
 	}
 	updated, found, uerr := d.Runs.Mutate(run.ID, func(r *Run) error {
 		if r.Box == nil {

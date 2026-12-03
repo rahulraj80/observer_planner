@@ -14,7 +14,7 @@ import { fmtRelative } from "@/lib/format";
 // BoxAssessCard is the Code security Overview's card for the box assessment (W2 of
 // the sandbox build), beside the Security assessments card: one button that opens
 // the plan, and the recent box runs with each step's status in closed words. It is
-// Observer-run (no agent, no terminal, no model key), so it has its own card rather
+// Observer-run (no agent, no terminal; a model key only for the optional model review), so it has its own card rather
 // than a row of the agent-shaped one. Hidden when the daemon has no such kind.
 
 const POLL_MS = 15_000;
@@ -40,7 +40,7 @@ export function BoxAssessCard({ projects }: { projects: SecurityProject[] }) {
     <Card
       className="min-w-0"
       title={<TitleWithHelp text="Assess in a SandHold box" helpId="card.code_security_assess_box" />}
-      sub="Copy a project, or a repository at one commit, into a SandHold sandbox box and scan it there, with no network, no agent and no model key. A static scan that finds nothing says so as none reported, which is not a clearance."
+      sub="Copy a project, or a repository at one commit, into a SandHold sandbox box and scan it there, with no network and no agent. A model key is used only if you add the optional model review. A static scan that finds nothing says so as none reported, which is not a clearance."
       stale={list.isStale}
     >
       <div className="min-w-0 space-y-3 text-[12.5px]" data-testid="assess-box-card">

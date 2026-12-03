@@ -28,6 +28,10 @@ type Box struct {
 	// OfferProfiles creates the scan and run profiles that do not exist on the
 	// node yet. It is a person's action only.
 	OfferProfiles func(ctx context.Context) ([]BoxProfileResult, error)
+	// OfferReviewProfile creates the review profile of one provider (the profile
+	// that links the provider's model key, bound to its host) when it does not
+	// exist yet. It is a person's action only (R-165: it links a secret).
+	OfferReviewProfile func(ctx context.Context, provider string) (BoxProfileResult, error)
 	// StartToken names a process's start, as LLMRT's does.
 	StartToken func(pid int) (string, bool)
 }
@@ -54,8 +58,19 @@ type BoxProfile struct {
 	Network   string
 	// Hosts are the hosts a limited network reaches (its allow list).
 	Hosts []string
-	// Secrets counts the secrets the profile links.
+	// Secrets counts the secrets the profile links; Linked are their names.
 	Secrets int
+	Linked  []string
+}
+
+// BoxReviewFact is what the node says about one provider's model key and its
+// review profile (W3). The key's value is never read: only its name, the hosts it
+// is bound to and whether a box sees a placeholder for it.
+type BoxReviewFact struct {
+	SecretExists bool
+	SecretBound  bool
+	SecretHosts  []string
+	Profile      BoxProfile
 }
 
 // BoxFacts are the machine's facts for a plan.
@@ -78,6 +93,8 @@ type BoxFacts struct {
 	// host is one the settings list.
 	RemoteCloneAllowed bool
 	RepoHostListed     bool
+	// Review are the facts about each review provider, by provider id.
+	Review map[string]BoxReviewFact
 }
 
 // BoxRunIn is one assessment to run.
@@ -92,6 +109,8 @@ type BoxRunIn struct {
 	AppPath     string
 	RepoURL     string
 	Commit      string
+	// ReviewModel is the review step's model as "provider:model".
+	ReviewModel string
 	// Nonce names this run's samples.
 	Nonce string
 }
@@ -124,6 +143,44 @@ type BoxStepRaw struct {
 	Exit                    int
 	HasExit                 bool
 	Evidence                []string
+	// Review is the model review step's answer (nil for every other step).
+	Review *BoxReview
+}
+
+// BoxReviewComment is one comment a model made, as it said it.
+type BoxReviewComment struct {
+	Path     string
+	Line     int
+	Severity string
+	Text     string
+}
+
+// BoxReviewSeen is a file the model was shown.
+type BoxReviewSeen struct {
+	Path  string
+	Lines int
+}
+
+// BoxReview is what the review step returns: the model's reply read as data, the
+// files it was shown and what the call cost in tokens. Price is added by the
+// dashboard (the machine's price table); whether the model is paid or free is the
+// runner's word, from the provider.
+type BoxReview struct {
+	Provider, Host, Model, Served string
+	Summary                       string
+	Unstructured                  bool
+	Comments                      []BoxReviewComment
+	Seen                          []BoxReviewSeen
+	Skipped                       map[string]int
+	Bytes                         int64
+	Redacted                      int
+	Truncated                     bool
+	HTTP                          int
+	Paid, Free                    bool
+	PromptTokens                  int64
+	CompletionTokens              int64
+	// KeyIsPlaceholder: the review box held the node's placeholder, not a key.
+	KeyIsPlaceholder bool
 }
 
 // BoxWitness is the closed facts of SandHold's report of a box.
@@ -132,6 +189,9 @@ type BoxWitness struct {
 	Isolation string
 	Network   string
 	Refused   int
+	// Swapped is how many requests the node's egress gateway put a bound secret's
+	// real value in for its placeholder (the review box's key).
+	Swapped   int
 	OOM       bool
 	Read      bool
 	Described string

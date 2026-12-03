@@ -18,6 +18,11 @@ import {
   boxMissingProfiles,
   boxPlanPath,
   boxProfileOfferWords,
+  boxReviewChoices,
+  boxReviewModelParam,
+  boxReviewProfileOffer,
+  boxReviewWaiting,
+  boxReviews,
   boxRunLine,
   boxRunReachWords,
   boxRunsCode,
@@ -29,6 +34,7 @@ import {
   type BoxForm,
   type BoxPlan,
   type BoxProfile,
+  type BoxReviewProvider,
 } from "./secAssessBox.ts";
 
 const profile = (name: string, exists: boolean, hosts?: string[]): BoxProfile => ({ name, exists, hosts, words: `${name} words` });
@@ -51,12 +57,29 @@ function plan(over: Partial<BoxPlan> = {}): BoxPlan {
     scan_box: true,
     run_box: false,
     fetch_box: false,
+    review_box: false,
+    review: { words: "", providers: [], limits: [] },
     tier: "Vault",
     measures: [],
     remote_clone_allowed: true,
     ...over,
   };
 }
+
+const nvidia = (over: Partial<BoxReviewProvider> = {}): BoxReviewProvider => ({
+  id: "nvidia",
+  title: "NVIDIA API catalog",
+  host: "integrate.api.nvidia.com",
+  secret: "NVIDIA_API_KEY",
+  models: [{ id: "nvidia/nemotron-3.5-lightning-30b-a3b", label: "Nemotron 3.5 Lightning" }],
+  key: "ready",
+  key_words: "The key NVIDIA_API_KEY is bound to integrate.api.nvidia.com.",
+  profile: profile("assess-review-nvidia", true),
+  can_offer_profile: false,
+  ...over,
+});
+const zenFree = (): BoxReviewProvider => ({ id: "zen-free", title: "OpenCode Zen free models", host: "opencode.ai", free: true, models: [], key: "unsupported", key_words: "w", profile: profile("assess-review-zen-free", false), can_offer_profile: false });
+const reviewForm: BoxForm = { ...BOX_FORM_EMPTY, steps: ["sast", "review"], reviewProvider: "nvidia", reviewModel: " nvidia/x " };
 
 test("the default steps are the static scan and the secrets step: dependencies and infrastructure code do not run in a box yet", () => {
   assert.deepEqual([...BOX_DEFAULT_STEPS], ["sast", "secrets"]);
@@ -235,4 +258,82 @@ test("the profile offer says what was made, what was there, what could not be ma
   assert.match(words, /assess-extra: created\./);
   assert.doesNotMatch(words, banned);
   assert.equal(boxProfileOfferWords(undefined), "");
+});
+
+test("the model review is in the address and the launch body only when its step is chosen, and the tick is sent as typed", () => {
+  const off = new URL(boxPlanPath("/p", "h1", { ...reviewForm, steps: ["sast"], reviewConfirm: true }, "n"), "http://x");
+  for (const k of ["review_model", "review_confirm"]) assert.equal(off.searchParams.has(k), false, k);
+  assert.equal("review_model" in (boxLaunchBody("h1", "r", { ...reviewForm, steps: ["sast"], reviewConfirm: true }, "k").box as object), false);
+  const on = new URL(boxPlanPath("/p", "h1", reviewForm, "n"), "http://x");
+  assert.equal(on.searchParams.get("steps"), "sast,review");
+  assert.equal(on.searchParams.get("review_model"), "nvidia:nvidia/x");
+  assert.equal(on.searchParams.has("review_confirm"), false);
+  const ticked = { ...reviewForm, reviewConfirm: true };
+  assert.equal(new URL(boxPlanPath("/p", "h1", ticked, "n"), "http://x").searchParams.get("review_confirm"), "1");
+  const body = boxLaunchBody("h1", "r", ticked, "scope") as { box: Record<string, unknown> };
+  assert.equal(body.box.review_model, "nvidia:nvidia/x");
+  assert.equal(body.box.review_confirm, true);
+  assert.equal(body.box.confirm, "scope");
+  // No model typed yet: nothing is sent for it.
+  assert.equal(boxReviewModelParam({ reviewProvider: "nvidia", reviewModel: "  " }), "");
+  assert.equal(boxReviewModelParam({ reviewProvider: "", reviewModel: "x" }), "");
+  assert.equal(boxReviews(reviewForm), true);
+  assert.equal(boxReviews(BOX_FORM_EMPTY), false);
+  assert.equal(BOX_FORM_EMPTY.reviewConfirm, false);
+  assert.deepEqual([...BOX_DEFAULT_STEPS], ["sast", "secrets"]);
+});
+
+test("the review asks for a provider, a model and the tick before it can start, and offers the profile only when the key is ready", () => {
+  const box = plan({ review: { words: "w", providers: [nvidia({ can_offer_profile: true, profile: profile("assess-review-nvidia", false) }), zenFree()], limits: [] } });
+  assert.equal(boxReviewWaiting(box, BOX_FORM_EMPTY), "");
+  assert.match(boxReviewWaiting(box, { ...reviewForm, reviewProvider: "" }), /Pick the provider/);
+  assert.match(boxReviewWaiting(box, { ...reviewForm, reviewModel: " " }), /Pick or type the model/);
+  assert.equal(boxReviewWaiting(box, reviewForm), "Tick that the selected files go to integrate.api.nvidia.com.");
+  assert.equal(boxReviewWaiting(box, { ...reviewForm, reviewConfirm: true }), "");
+  assert.deepEqual(boxReviewChoices(box).map((p) => p.id), ["nvidia"]);
+  assert.equal(boxReviewProfileOffer(box, reviewForm)?.id, "nvidia");
+  assert.equal(boxReviewProfileOffer(box, BOX_FORM_EMPTY), undefined);
+  const missingKey = plan({ review: { words: "w", providers: [nvidia({ key: "missing", can_offer_profile: false })], limits: [] } });
+  assert.equal(boxReviewProfileOffer(missingKey, reviewForm), undefined);
+});
+
+test("a model review reads as the model's opinion: its own label, its comments are not findings", () => {
+  assert.equal(boxStatusLabel("reviewed"), "Model review");
+  assert.equal(boxStatusTone("reviewed"), "info");
+  assert.equal(
+    boxRunLine(
+      run({
+        results: [
+          { step: "sast", status: "found", words: "w", findings: 2 },
+          { step: "review", status: "reviewed", words: "3 model comments (not scanner findings)", findings: 0, comments: 3, model: "nvidia/x" },
+        ],
+      }),
+    ),
+    "2 steps, 2 findings, 3 model comments, not findings",
+  );
+  assert.equal(boxRunLine(run({ results: [{ step: "review", status: "reviewed", words: "w", findings: 0, comments: 1 }] })), "1 step, 1 model comment, not findings");
+  // A review that did not answer counts among the steps that did not count.
+  assert.equal(boxRunLine(run({ results: [{ step: "review", status: "unknown", words: "w", findings: 0 }] })), "1 step, 1 not counted");
+});
+
+test("the review's words read as no clearance", () => {
+  const banned = clearanceRegExp(parseClearanceList(readFileSync(new URL("../../../internal/secassess/testdata/clearance_words.json", import.meta.url), "utf8")));
+  for (const w of [boxStatusLabel("reviewed"), boxRunLine(run({ results: [{ step: "review", status: "reviewed", words: "w", findings: 0, comments: 2 }] }))]) {
+    assert.doesNotMatch(w, banned, w);
+  }
+});
+
+test("the review block's members are the ones the Go plan sends: every json key of those structs is read by the page's types", () => {
+  const go = readFileSync(new URL("../../../internal/intelligence/dashboard/security_assess_box.go", import.meta.url), "utf8");
+  const ts = readFileSync(new URL("./secAssessBox.ts", import.meta.url), "utf8");
+  for (const struct of ["securityAssessBoxReviewJS", "securityAssessBoxProviderJS", "securityAssessBoxModelJS"]) {
+    const m = go.match(new RegExp(`type ${struct} struct \\{([\\s\\S]*?)\\n\\}`));
+    assert.ok(m, `${struct} not found in the Go source`);
+    const keys = [...m![1].matchAll(/`json:"([a-z_]+)[,"]/g)].map((x) => x[1]);
+    assert.ok(keys.length >= 2, `${struct}: read no keys`);
+    for (const k of keys) assert.match(ts, new RegExp(`\\b${k}\\??:`), `${struct}.${k} is not a member of the page's types`);
+  }
+  // The step row's review members and the request's two.
+  for (const k of ["model", "comments", "cost_words"]) assert.match(go.match(/type securityAssessBoxStepRowJS struct \{([\s\S]*?)\n\}/)![1], new RegExp(`json:"${k}[,"]`));
+  for (const k of ["review_model", "review_confirm"]) assert.match(readFileSync(new URL("../../../internal/secassess/box.go", import.meta.url), "utf8"), new RegExp(`json:"${k}[,"]`));
 });

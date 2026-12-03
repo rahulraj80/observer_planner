@@ -43,6 +43,11 @@ type BoxStepRec struct {
 	Seconds  int    `json:"seconds,omitempty"`
 	Exit     int    `json:"exit,omitempty"`
 	HasExit  bool   `json:"has_exit,omitempty"`
+	// Model, Comments and Cost are the review step's: the model that wrote it, how
+	// many comments the daemon kept and what the call cost (never the comments).
+	Model    string                   `json:"model,omitempty"`
+	Comments int                      `json:"comments,omitempty"`
+	Cost     *secassess.BoxReviewCost `json:"cost,omitempty"`
 }
 
 // BoxRecord is the part of a run the daemon's box job keeps. All fields are
@@ -70,6 +75,10 @@ type BoxRecord struct {
 	// ScanProfile and RunProfile are the profile names used.
 	ScanProfile string `json:"scan_profile,omitempty"`
 	RunProfile  string `json:"run_profile,omitempty"`
+	// ReviewProfile and ReviewModel name the review box's profile and the model of
+	// the review step ("provider:model"); both empty when the run has no review.
+	ReviewProfile string `json:"review_profile,omitempty"`
+	ReviewModel   string `json:"review_model,omitempty"`
 	// Isolation and Network are the node's words for the scan box.
 	Isolation string `json:"isolation,omitempty"`
 	// Nonce names this run's samples; it is the daemon's own and never leaves the
@@ -110,7 +119,7 @@ func capBox(b *BoxRecord) *BoxRecord {
 		return nil
 	}
 	c := *b
-	for _, p := range []*string{&c.Phase, &c.Current, &c.Source, &c.Repo, &c.Commit, &c.ScanProfile, &c.RunProfile, &c.Isolation, &c.Nonce, &c.StopWhy} {
+	for _, p := range []*string{&c.Phase, &c.Current, &c.Source, &c.Repo, &c.Commit, &c.ScanProfile, &c.RunProfile, &c.ReviewProfile, &c.ReviewModel, &c.Isolation, &c.Nonce, &c.StopWhy} {
 		*p = clip(*p, maxField)
 	}
 	if len(c.Planned) > 16 {
@@ -125,6 +134,7 @@ func capBox(b *BoxRecord) *BoxRecord {
 	for i := range c.Results {
 		r := &c.Results[i]
 		r.Step, r.Status, r.Reason, r.Engine, r.Version = clip(r.Step, 24), clip(r.Status, 24), clip(r.Reason, 60), clip(r.Engine, 40), clip(r.Version, 40)
+		r.Model = clip(r.Model, 80)
 	}
 	if c.Owner != nil {
 		o := *c.Owner

@@ -16,7 +16,7 @@ import { apiCache } from "@/lib/useApi";
 import type { SecurityProject } from "@/lib/codeSecurity";
 import { clearanceRegExp, parseClearanceList } from "@/lib/secAssessBanned";
 import { ASSESS_LIST_PATH, ASSESS_PLAN_PATH, type AssessList, type AssessPlan } from "@/lib/secAssess";
-import { BOX_FORM_EMPTY, boxPlanPath, type AssessBoxRun, type BoxForm, type BoxPlan, type BoxStep } from "@/lib/secAssessBox";
+import { BOX_FORM_EMPTY, boxPlanPath, type AssessBoxRun, type BoxForm, type BoxPlan, type BoxReviewProvider, type BoxStep } from "@/lib/secAssessBox";
 
 const consoleError = console.error;
 console.error = (...args: unknown[]) => {
@@ -51,6 +51,7 @@ function boxPlan(over: Partial<BoxPlan> = {}): BoxPlan {
       step("secrets", "Secrets in files", { where: "daemon", selected: true, runs: true }),
       step("tests", "Tests", { where: "run_box", trust: "observed", phase: 2 }),
       step("dast", "App scan", { where: "run_box", trust: "observed", phase: 3 }),
+      step("review", "Model review", { where: "review_box", trust: "model", phase: 6 }),
     ],
     scan: { name: "assess-scan", exists: true, words: "Vault, no network" },
     run: { name: "assess-run", exists: true, network: "limited", hosts: ["pypi.org"], words: "package hosts only" },
@@ -65,6 +66,8 @@ function boxPlan(over: Partial<BoxPlan> = {}): BoxPlan {
     scan_box: true,
     run_box: false,
     fetch_box: false,
+    review_box: false,
+    review: { words: "", providers: [], limits: [] },
     tier: "Vault",
     measures: ["A scan that finds nothing is reported as none reported."],
     remote_clone_allowed: true,
@@ -256,4 +259,138 @@ test("no sentence the box screens print reads as a clearance", async () => {
     // The plan's measures and step words come from the server in these tests; the sample ones are ours.
     assert.doesNotMatch(t, banned);
   }
+});
+
+const nvidia = (over: Partial<BoxReviewProvider> = {}): BoxReviewProvider => ({
+  id: "nvidia",
+  title: "NVIDIA API catalog",
+  host: "integrate.api.nvidia.com",
+  secret: "NVIDIA_API_KEY",
+  models: [{ id: "nvidia/nemotron-3.5-lightning-30b-a3b", label: "Nemotron 3.5 Lightning" }],
+  key: "ready",
+  key_words: "The key NVIDIA_API_KEY is bound to integrate.api.nvidia.com: the box sees a placeholder.",
+  profile: { name: "assess-review-nvidia", exists: true, words: "On the node" },
+  can_offer_profile: false,
+  ...over,
+});
+
+const reviewPlan = (over: Partial<BoxPlan> = {}, providers: BoxReviewProvider[] = [nvidia()]) =>
+  boxPlan({
+    review_box: true,
+    scan_box: false,
+    minutes: 10,
+    steps: boxPlan().steps.map((s) => (s.id === "review" ? { ...s, selected: true, runs: true } : s)),
+    review: {
+      model: "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
+      provider: "nvidia",
+      host: "integrate.api.nvidia.com",
+      model_id: "nvidia/nemotron-3.5-lightning-30b-a3b",
+      words: "Up to 60 files, at most 160 KiB of text, go to integrate.api.nvidia.com from a separate review box.",
+      cost_words: "Paid: NVIDIA API catalog bills your key. At most about $0.0016 by Observer's price table.",
+      paid: true,
+      priced: true,
+      providers: [...providers, { ...nvidia({ id: "zen-free", title: "OpenCode Zen free models", host: "opencode.ai", free: true, key: "unsupported", key_words: "A review box cannot call these." }) }],
+      limits: ["A model wrote the review section."],
+    },
+    ...over,
+  });
+
+const reviewForm: BoxForm = {
+  ...BOX_FORM_EMPTY,
+  steps: ["review"],
+  reviewProvider: "nvidia",
+  reviewModel: "nvidia/nemotron-3.5-lightning-30b-a3b",
+};
+
+test("the model review is a step of its own that needs a provider, a model and a tick, and says where the files go and what it costs", async () => {
+  await seed(reviewForm, planAnswer(reviewPlan()));
+  const html = dialog(reviewForm);
+  assert.match(html, /data-testid="assess-box-review"/);
+  assert.match(html, /The review is the model&#x27;s opinion/);
+  assert.match(html, /kept apart from the scanners&#x27; findings/);
+  assert.match(html, /uses a model key only for the model review below/);
+  // The providers: the free one a box cannot call is not offered.
+  assert.match(html, /data-testid="assess-box-review-provider"/);
+  assert.match(html, />NVIDIA API catalog</);
+  assert.doesNotMatch(html, />OpenCode Zen free models</);
+  assert.match(html, /data-testid="assess-box-review-key"[^>]*>The key NVIDIA_API_KEY is bound to integrate\.api\.nvidia\.com: the box sees a placeholder\./);
+  assert.match(html, /data-testid="assess-box-review-cost"[^>]*>Paid: NVIDIA API catalog bills your key/);
+  assert.match(html, /data-testid="assess-box-review-sends"[^>]*>Up to 60 files/);
+  assert.match(html, /data-testid="assess-box-review-confirm"/);
+  assert.match(html, /will be sent to integrate\.api\.nvidia\.com using my key for it/);
+  // Start waits for the tick.
+  assert.match(html, /Tick that the selected files go to integrate\.api\.nvidia\.com\./);
+  assert.match(html, /<button[^>]*disabled=""[^>]*>[^<]*(<[^>]*>)*[^<]*Start the run/);
+  // A key is never typed on this page.
+  assert.doesNotMatch(html, /type="password"|api[ _-]?key"? *=/i);
+});
+
+test("a model review that has its tick can start, and a plan without the step shows no review section", async () => {
+  const ticked: BoxForm = { ...reviewForm, reviewConfirm: true };
+  await seed(ticked, planAnswer(reviewPlan()));
+  const html = dialog(ticked);
+  assert.doesNotMatch(html, /Tick that the selected files go to/);
+  assert.match(html, /<input[^>]*checked=""[^>]*data-testid="assess-box-review-confirm"|<input[^>]*data-testid="assess-box-review-confirm"[^>]*checked=""/);
+  await seed(BOX_FORM_EMPTY, planAnswer(boxPlan()));
+  const plain = dialog(BOX_FORM_EMPTY);
+  assert.doesNotMatch(plain, /data-testid="assess-box-review"/);
+  assert.match(plain, /and uses no model key\./);
+});
+
+test("a missing review profile is offered only when the key is ready; a key that is not ready says what to do", async () => {
+  const noProfile = nvidia({ can_offer_profile: true, profile: { name: "assess-review-nvidia", exists: false, words: "Not on the node yet." } });
+  await seed(reviewForm, planAnswer(reviewPlan({}, [noProfile]), { ok: false, reason: "The sandbox profile \"assess-review-nvidia\" does not exist on the node yet." } as Partial<AssessPlan>));
+  let html = dialog(reviewForm);
+  assert.match(html, /data-testid="assess-box-review-offer"/);
+  assert.match(html, /Linking a key is your action: this makes the profile; it does not read the key/);
+  assert.match(html, /does not exist on the node yet/);
+  const missing = nvidia({ key: "missing", key_words: "The node has no secret named NVIDIA_API_KEY. Add it in the SandHold portal.", can_offer_profile: false });
+  await seed(reviewForm, planAnswer(reviewPlan({}, [missing]), { ok: false, reason: "The node has no secret named NVIDIA_API_KEY." } as Partial<AssessPlan>));
+  html = dialog(reviewForm);
+  assert.doesNotMatch(html, /data-testid="assess-box-review-offer"/);
+  assert.match(html, /The node has no secret named NVIDIA_API_KEY\. Add it in the SandHold portal\./);
+});
+
+test("a run's detail says the review is model-generated, counts its comments apart from findings and says what it cost", () => {
+  const html = renderToStaticMarkup(
+    <AssessBoxRunDetail
+      box={boxRun({
+        results: [
+          { step: "sast", status: "found", words: "1 reported", findings: 1 },
+          {
+            step: "review",
+            status: "reviewed",
+            words: "2 model comments (not scanner findings)",
+            findings: 0,
+            comments: 2,
+            model: "nvidia/nemotron-3.5-lightning-30b-a3b",
+            cost_words: "Paid: NVIDIA API catalog bills your key for this model. 1000 prompt and 100 reply tokens.",
+          },
+        ],
+      })}
+    />,
+  );
+  assert.match(html, />Model-generated</);
+  assert.match(html, />Model review</);
+  assert.match(html, /2 model comments \(not scanner findings\)/);
+  assert.match(html, /nvidia\/nemotron-3\.5-lightning-30b-a3b/);
+  assert.match(html, /data-testid="assess-run-box-cost"[^>]*>Paid: NVIDIA API catalog bills your key/);
+  // The review's comments are not counted as findings: the run line and the scan row say one finding, and the line adds the comments apart.
+  assert.match(html, /2 steps, 1 finding, 2 model comments, not findings/);
+  assert.doesNotMatch(html, /\b[2-9] findings\b/);
+});
+
+test("no sentence the review prints reads as a clearance", async () => {
+  const banned = clearanceRegExp(parseClearanceList(readFileSync(new URL("../../../../internal/secassess/testdata/clearance_words.json", import.meta.url), "utf8")));
+  await seed(reviewForm, planAnswer(reviewPlan({}, [nvidia({ can_offer_profile: true, profile: { name: "assess-review-nvidia", exists: false, words: "Not on the node yet." } })])));
+  const ticked: BoxForm = { ...reviewForm, reviewConfirm: true };
+  await seed(ticked, planAnswer(reviewPlan()));
+  const texts = [
+    dialog(reviewForm),
+    dialog(ticked),
+    renderToStaticMarkup(
+      <AssessBoxRunDetail box={boxRun({ results: [{ step: "review", status: "reviewed", words: "2 model comments (not scanner findings)", findings: 0, comments: 2, model: "m", cost_words: "Free: the provider charges nothing for this model." }] })} />,
+    ),
+  ].map((h) => h.replace(/<[^>]+>/g, " "));
+  for (const t of texts) assert.doesNotMatch(t, banned);
 });

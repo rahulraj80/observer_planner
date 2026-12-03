@@ -49,7 +49,8 @@ func dashboardBox(ctx context.Context, cfg config.Config, configPath string, dat
 		w.managed = managedTenancyLookup(store.New(database))
 	}
 	return &dashapi.Box{
-		Ctx: ctx, Facts: w.facts, Run: w.runBoxAssessment, Cleanup: w.cleanup, OfferProfiles: w.offerProfiles, StartToken: llmrtStartToken,
+		Ctx: ctx, Facts: w.facts, Run: w.runBoxAssessment, Cleanup: w.cleanup, OfferProfiles: w.offerProfiles, OfferReviewProfile: w.offerReviewProfile,
+		StartToken: llmrtStartToken,
 	}
 }
 
@@ -125,7 +126,8 @@ func (w *boxWire) readFacts(ctx context.Context, q dashapi.BoxQuery) dashapi.Box
 	}
 	nctx, cancel := context.WithTimeout(ctx, boxNodeTimeout)
 	defer cancel()
-	if profs, perr := c.ListProfiles(nctx); perr == nil {
+	profs, perr := c.ListProfiles(nctx)
+	if perr == nil {
 		for _, p := range profs {
 			switch p.Name {
 			case secassess.BoxProfileScan:
@@ -137,6 +139,12 @@ func (w *boxWire) readFacts(ctx context.Context, q dashapi.BoxQuery) dashapi.Box
 			}
 		}
 	}
+	// The model review's facts: each provider's key (its name, hosts and whether a
+	// box sees a placeholder: the node never sends a value) and its review profile. A
+	// node without secrets answers the list with a refusal: every key then reads as
+	// absent.
+	secrets, _ := c.ListSecrets(nctx)
+	f.Review = boxReviewFacts(secrets, profs)
 	plan := (*sandhold.Plan)(nil)
 	if conn != nil {
 		plan = conn.Plan
@@ -170,6 +178,13 @@ func boxProfileOf(p sandhold.Profile) dashapi.BoxProfile {
 	out := dashapi.BoxProfile{Exists: true, Network: "none", Secrets: len(p.SecretLinks)}
 	if n := len(p.Setup.Secrets); n > out.Secrets {
 		out.Secrets = n
+	}
+	// The secrets it links, by name: the node's own list of links, else the setup's.
+	for _, l := range p.SecretLinks {
+		out.Linked = append(out.Linked, l.Name)
+	}
+	if len(out.Linked) == 0 {
+		out.Linked = append(out.Linked, p.Setup.Secrets...)
 	}
 	if z := p.Setup.Size; z != nil {
 		out.MemoryMiB = boxMemoryMiB(z.Memory)
@@ -409,4 +424,113 @@ func boxCleanupFor() func(ctx context.Context, runID string) error {
 		}
 		return boxCleanup(ctx, obs, runID)
 	}
+}
+
+// boxReviewFacts reads each review provider's key and profile from the node's lists.
+func boxReviewFacts(secrets []sandhold.Secret, profs []sandhold.Profile) map[string]dashapi.BoxReviewFact {
+	byName := map[string]sandhold.Secret{}
+	for _, s := range secrets {
+		byName[s.Name] = s
+	}
+	byProfile := map[string]sandhold.Profile{}
+	for _, p := range profs {
+		byProfile[p.Name] = p
+	}
+	out := map[string]dashapi.BoxReviewFact{}
+	for _, p := range secassess.BoxReviewProviders() {
+		if p.Free || p.Secret == "" {
+			continue
+		}
+		var rf dashapi.BoxReviewFact
+		if s, ok := byName[p.Secret]; ok {
+			rf.SecretExists, rf.SecretBound = true, s.Bound
+			rf.SecretHosts = append([]string(nil), s.Hosts...)
+		}
+		if pr, ok := byProfile[secassess.BoxReviewProfileName(p.ID)]; ok {
+			rf.Profile = boxProfileOf(pr)
+		}
+		out[p.ID] = rf
+	}
+	return out
+}
+
+// offerReviewProfile creates one provider's review profile when it is missing: a
+// Vault box profile that links the provider's model key and reaches the provider's
+// host only. It links a secret, so it is a person's action (the route is under
+// R-165). It makes the profile only when the node's secret of that name is bound to
+// the provider's host: a plain secret would put the real key in the box.
+func (w *boxWire) offerReviewProfile(ctx context.Context, providerID string) (dashapi.BoxProfileResult, error) {
+	p, ok := secassess.BoxReviewProviderByID(providerID)
+	spec, hasSpec := secassess.BoxReviewProfileSpec(p)
+	if !ok || !hasSpec {
+		return dashapi.BoxProfileResult{}, fmt.Errorf("%q is not a provider a review box can call", providerID)
+	}
+	res := dashapi.BoxProfileResult{Name: spec.Name}
+	obs, err := hostedObserverDir()
+	if err != nil {
+		return res, err
+	}
+	c, _, err := sandholdConnectedClient(obs)
+	if err != nil {
+		return res, err
+	}
+	nctx, cancel := context.WithTimeout(ctx, 2*boxNodeTimeout)
+	defer cancel()
+	have, err := c.ListProfiles(nctx)
+	if err != nil {
+		return res, fmt.Errorf("read the node's profiles: %w", err)
+	}
+	for _, pr := range have {
+		if pr.Name == spec.Name {
+			res.Existed = true
+			return res, nil
+		}
+	}
+	secrets, err := c.ListSecrets(nctx)
+	if err != nil {
+		return res, fmt.Errorf("read the node's secrets: %w", err)
+	}
+	var key *sandhold.Secret
+	for i := range secrets {
+		if secrets[i].Name == p.Secret {
+			key = &secrets[i]
+		}
+	}
+	switch {
+	case key == nil:
+		res.Problem = "The node has no secret named " + p.Secret + ". Add it in the SandHold portal (Secrets) with your " + p.Title + " key, bound to " + p.Host + "."
+		return res, nil
+	case !key.Bound:
+		res.Problem = "The secret " + p.Secret + " is a plain secret: a box that links it would hold the real key. Set it again bound to " + p.Host + "."
+		return res, nil
+	case !boxHostListed(key.Hosts, p.Host):
+		res.Problem = "The secret " + p.Secret + " is bound to " + strings.Join(key.Hosts, ", ") + ", not to " + p.Host + ". Set it again bound to " + p.Host + "."
+		return res, nil
+	}
+	iso, _ := sandhold.TierForClass(vocab.ClassHWVM)
+	setup := sandhold.ProfileSetup{
+		Isolation: iso, TimeoutSeconds: spec.TimeoutSeconds, Secrets: spec.Secrets,
+		Size:    &sandhold.ProfileSize{CPU: spec.CPU, Memory: spec.Memory},
+		Network: &sandhold.CreateNetwork{Allow: spec.Allow},
+	}
+	_, serr := c.SaveProfile(nctx, spec.Name, sandhold.ProfileSave{Setup: setup, About: spec.About}, "")
+	switch {
+	case serr == nil:
+		res.Created = true
+	case isProfileExists(serr):
+		res.Existed = true
+	default:
+		res.Problem = boxProfileProblem(serr)
+	}
+	return res, nil
+}
+
+// boxHostListed says host is among hosts (a host name is not case-sensitive).
+func boxHostListed(hosts []string, host string) bool {
+	for _, h := range hosts {
+		if strings.EqualFold(h, host) {
+			return true
+		}
+	}
+	return false
 }

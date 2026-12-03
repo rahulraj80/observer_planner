@@ -58,8 +58,13 @@ type assessBoxRun struct {
 	// m is the upload plan of the project's folder.
 	m sandboxremote.Manifest
 
-	scan *boxScanState
-	run  *boxRunState
+	scan   *boxScanState
+	run    *boxRunState
+	review *boxReviewState
+	// flagged are the paths earlier steps reported something in (the review reads
+	// them first); withheld are the paths the secrets step flagged (the review never
+	// sends them).
+	flagged, withheld map[string]bool
 	// stop is the run's stop word ("" when every step was tried).
 	stop string
 	// witness and witnessJSON are the node's reports, read before each box is
@@ -122,19 +127,19 @@ func (w *boxWire) runBoxAssessment(ctx context.Context, in dashapi.BoxRunIn, h d
 // planUpload plans the upload of the project's folder; a failure is every step's
 // reason (the run goes on so each step says it was not run).
 func (r *assessBoxRun) planUpload(ctx context.Context, connErr error, fetchFailed string) {
-	r.scan, r.run = &boxScanState{}, &boxRunState{}
+	r.scan, r.run, r.review = &boxScanState{}, &boxRunState{}, &boxReviewState{}
 	if connErr != nil {
-		r.scan.code, r.run.code = "box_failed", "box_failed"
+		r.scan.code, r.run.code, r.review.code = "box_failed", "box_failed", "box_failed"
 		r.stop = "box_failed"
 		return
 	}
 	if fetchFailed != "" {
-		r.scan.code, r.run.code = fetchFailed, fetchFailed
+		r.scan.code, r.run.code, r.review.code = fetchFailed, fetchFailed, fetchFailed
 		return
 	}
 	m, err := boxPlanManifest(ctx, r.treeRoot(), r.w.cfg)
 	if err != nil {
-		r.scan.code, r.run.code = "upload_failed", "upload_failed"
+		r.scan.code, r.run.code, r.review.code = "upload_failed", "upload_failed", "upload_failed"
 		return
 	}
 	r.m = m
@@ -157,10 +162,13 @@ func (r *assessBoxRun) runSteps(ctx context.Context) {
 			raw = r.runScanStep(ctx, step, spec)
 		case step == string(secassess.BoxTests) || step == string(secassess.BoxDAST):
 			raw = r.runRunBoxStep(ctx, step)
+		case step == string(secassess.BoxReview):
+			raw = r.runReview(ctx)
 		default:
 			raw = boxNotRun(step, "not_installed")
 		}
 		raw.Step = step
+		r.noteFindings(step, raw)
 		// A step that ran the project's code says how long that code took (the box's
 		// own making and filling are not part of it); the others, the step's time.
 		if raw.Seconds == 0 && step != string(secassess.BoxTests) && step != string(secassess.BoxDAST) {
@@ -322,7 +330,7 @@ func (r *assessBoxRun) readWitness(ctx context.Context, b *madeBox) {
 	cancel()
 	if err == nil && rep != nil {
 		wt := rep.Witness()
-		w.Isolation, w.Network, w.Refused, w.OOM, w.Read = wt.Isolation, wt.Network, wt.Refused, wt.OOM, true
+		w.Isolation, w.Network, w.Refused, w.Swapped, w.OOM, w.Read = wt.Isolation, wt.Network, wt.Refused, wt.Swapped, wt.OOM, true
 		r.witnessJSON[string(b.kind)] = rep.JSON()
 	}
 	r.witness = append(r.witness, w)

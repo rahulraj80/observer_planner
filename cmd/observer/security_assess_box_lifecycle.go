@@ -21,7 +21,7 @@ import (
 // BEFORE the create call and moved with the vendor's answers (so a killed daemon
 // leaves the truth behind and `observer sandbox hosted` lists a leftover), and
 // the daily box-minute ledger (reserve before the create, settle at the delete).
-// A record is named <run id>-scan or <run id>-run; its box carries the same word
+// A record is named <run id>-scan, -run, -fetch or -review; its box carries the same word
 // as its label, so a create whose answer was lost is found by label and deleted.
 
 // boxKind names the two boxes.
@@ -32,6 +32,9 @@ const (
 	boxKindRun  boxKind = "run"
 	// boxKindFetch is the third box of a repository run: it fetches the commit.
 	boxKindFetch boxKind = "fetch"
+	// boxKindReview is the box of the model review (W3): its profile links the model's
+	// key, bound to the model's host.
+	boxKindReview boxKind = "review"
 )
 
 // boxRecordID is a box's teardown record name (and label value).
@@ -224,7 +227,7 @@ func boxCleanup(ctx context.Context, obsDir, runID string) error {
 	var errs []error
 	removeBoxSrc(runID)
 	for _, rec := range hostedLoadRecords(obsDir) {
-		if rec.RunID != boxRecordID(runID, boxKindScan) && rec.RunID != boxRecordID(runID, boxKindRun) && rec.RunID != boxRecordID(runID, boxKindFetch) {
+		if rec.RunID != boxRecordID(runID, boxKindScan) && rec.RunID != boxRecordID(runID, boxKindRun) && rec.RunID != boxRecordID(runID, boxKindFetch) && rec.RunID != boxRecordID(runID, boxKindReview) {
 			continue
 		}
 		if err := hostedDeleteLeftover(ctx, obsDir, rec.RunID); err != nil {

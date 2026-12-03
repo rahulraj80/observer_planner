@@ -113,6 +113,10 @@ var boxSteps = []BoxStepRow{
 		ID: BoxDAST, Title: "App scan", Engine: "nuclei", Where: BoxInRunBox, Trust: BoxTrustObserved, Phase: 3,
 		Words: "The app is started in the run box and scanned from inside it with pinned nuclei; the app never leaves the box.",
 	},
+	{
+		ID: BoxReview, Title: "Model review", Where: BoxInReviewBox, Trust: BoxTrustModel, Phase: 6,
+		Words: "A model you choose reads a bounded selection of the files in a separate box, with its key bound to its host, and writes a review. It is the model's opinion, kept apart from the scanners' findings; the selected files go to the model's provider.",
+	},
 }
 
 // BoxSteps returns the step table.
@@ -173,7 +177,10 @@ type BoxProfileSpec struct {
 	Network string
 	Allow   []string
 	// Packages are Debian packages installed before the box is handed over.
-	Packages       []string
+	Packages []string
+	// Secrets are the org secrets the profile links (only a review profile links
+	// one).
+	Secrets        []string
 	CPU, Memory    string
 	TimeoutSeconds int64
 }
@@ -224,6 +231,11 @@ type BoxRequest struct {
 	// project's folder (phase 4).
 	RepoURL string `json:"repo_url,omitempty"`
 	Commit  string `json:"commit,omitempty"`
+	// ReviewModel names the model of the review step as "provider:model" (the model's
+	// key must be a SandHold secret bound to the provider's host); ReviewConfirm is
+	// the tick that the selected files go to that provider (W3).
+	ReviewModel   string `json:"review_model,omitempty"`
+	ReviewConfirm bool   `json:"review_confirm,omitempty"`
 	// Confirm is the upload scope key the plan showed (a launch only): a stale
 	// plan, or a body an agent assembled, does not match it.
 	Confirm string `json:"confirm,omitempty"`
@@ -288,6 +300,9 @@ type BoxFacts struct {
 	// RepoHostListed: the request's repository host is one the person listed as
 	// allowed for a remote clone (an empty list allows none for a box).
 	RepoHostListed bool
+	// Review are the node's facts about each provider's key and review profile, by
+	// provider id (the model review, W3).
+	Review map[string]BoxReviewFact
 }
 
 // The refusal codes of a box plan.
@@ -340,6 +355,9 @@ type BoxGate struct {
 	// box minutes it may use (each box's own timeout, summed).
 	ScanBox, RunBox, FetchBox bool
 	Minutes                   int
+	// ReviewBox says the run creates the review box; Review is its model and profile.
+	ReviewBox bool
+	Review    BoxReviewGate
 }
 
 func boxRefuse(rule, code, reason string, req BoxRequest) BoxGate {
@@ -401,6 +419,7 @@ func BoxRepoHost(raw string) string {
 func BoxNormalize(req BoxRequest) (BoxRequest, string) {
 	req.TestCommand, req.AppStart = strings.TrimSpace(req.TestCommand), strings.TrimSpace(req.AppStart)
 	req.AppPath, req.RepoURL, req.Commit = strings.TrimSpace(req.AppPath), strings.TrimSpace(req.RepoURL), strings.ToLower(strings.TrimSpace(req.Commit))
+	req.ReviewModel = strings.TrimSpace(req.ReviewModel)
 	want := map[string]bool{}
 	if len(req.Steps) == 0 {
 		for _, r := range boxSteps {
@@ -441,6 +460,10 @@ func BoxNormalize(req BoxRequest) (BoxRequest, string) {
 //	B11 a step that runs the project's code names its command and port
 //	B12 (launch) the ticks: the code will run in a box, the app scan is active
 //	B13 (launch) the scope key is the one the plan showed
+//	B14 the review step names a known model (W3)
+//	B15 the model's key is a SandHold secret bound to the model's host
+//	B16 the provider's review profile links that secret only and reaches that host only
+//	B17 (launch) the tick that the selected files go to the model's provider
 func BoxEligible(f BoxFacts, req BoxRequest, launch bool) BoxGate {
 	req, bad := BoxNormalize(req)
 	if refusal, ok := boxCheckSource(f, req, bad); ok {
@@ -460,6 +483,8 @@ func BoxEligible(f BoxFacts, req BoxRequest, launch bool) BoxGate {
 			g.ScanBox = true
 		case BoxInRunBox:
 			g.RunBox = true
+		case BoxInReviewBox:
+			g.ReviewBox = true
 		}
 	}
 	g.FetchBox = !local
@@ -468,6 +493,13 @@ func BoxEligible(f BoxFacts, req BoxRequest, launch bool) BoxGate {
 	}
 	if req.Sealed && !f.SealedOffered {
 		return boxRefuse("B9", BoxRefusalSealed, "This node does not offer the Sealed isolation class. Untick Sealed to use Vault.", req)
+	}
+	if g.ReviewBox {
+		rg, refusal := boxCheckReview(f, req)
+		if refusal != nil {
+			return *refusal
+		}
+		g.Review = rg
 	}
 	g.Minutes = 0
 	if g.ScanBox {
@@ -478,6 +510,9 @@ func BoxEligible(f BoxFacts, req BoxRequest, launch bool) BoxGate {
 	}
 	if g.FetchBox {
 		g.Minutes += BoxFetchMinutes
+	}
+	if g.ReviewBox {
+		g.Minutes += BoxReviewMinutes
 	}
 	if f.DailyMinutes > 0 && f.DailyMinutes-f.UsedMinutes < g.Minutes {
 		return boxRefuse("B10", BoxRefusalDailyCap, "Today's box-minute cap leaves too little room for this assessment: "+strconv.Itoa(f.UsedMinutes)+" of "+strconv.Itoa(f.DailyMinutes)+" minutes are used and it may need "+strconv.Itoa(g.Minutes)+".", req)
@@ -625,6 +660,9 @@ func boxCheckLaunch(f BoxFacts, g BoxGate, req BoxRequest) (BoxGate, bool) {
 	if containsStep(g.Run, BoxDAST) && !req.DASTAccept {
 		return boxRefuse("B12", BoxRefusalNeedsConfirm, "Tick that you accept an active scan of the app inside the box.", req), true
 	}
+	if g.ReviewBox && !req.ReviewConfirm {
+		return boxRefuse("B17", BoxRefusalReviewConfirm, "Tick that you accept the selected files being sent to "+g.Review.Choice.Provider.Host+" through a review box, with your key for it.", req), true
+	}
 	if f.ScopeKey != "" && req.Confirm != f.ScopeKey {
 		return boxRefuse("B13", BoxRefusalStaleScope, "The files this plan listed have changed or the plan is out of date: read the plan again.", req), true
 	}
@@ -659,5 +697,5 @@ func orBoxCode(a, b string) string {
 // BoxRuleIDs lists the rules in order (a test pins that every code above is
 // returned by exactly one rule).
 func BoxRuleIDs() []string {
-	return []string{"B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12", "B13"}
+	return []string{"B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12", "B13", "B14", "B15", "B16", "B17"}
 }

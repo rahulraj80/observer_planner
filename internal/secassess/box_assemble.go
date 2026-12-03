@@ -41,6 +41,10 @@ type BoxStepRaw struct {
 	Exit     int
 	HasExit  bool
 	Evidence []string
+	// Review is what the review step returned (the model's reply and the cost);
+	// Ran, NotRunReason and EngineReason say how the call went (EngineReason is a
+	// closed reason for a call that was made and gave no usable answer).
+	Review *BoxReviewRaw
 }
 
 // BoxAssembleIn is what the assembly reads.
@@ -84,9 +88,12 @@ func BoxAssemble(in BoxAssembleIn) []BoxStepResult {
 			out = append(out, res)
 			continue
 		}
-		if row.Trust == BoxTrustObserved {
+		switch row.Trust {
+		case BoxTrustObserved:
 			assembleObserved(&res, raw, redact)
-		} else {
+		case BoxTrustModel:
+			assembleReview(&res, raw, redact)
+		default:
 			assembleScan(&res, raw, in, redact)
 		}
 		out = append(out, res)

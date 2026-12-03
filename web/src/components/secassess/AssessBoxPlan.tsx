@@ -19,10 +19,18 @@ import {
   boxMissingProfiles,
   boxPlanPath,
   boxProfileOfferWords,
+  boxReviewChoices,
+  boxReviewKeyWords,
+  boxReviewModelParam,
+  boxReviewProfileOffer,
+  boxReviewProvider,
+  boxReviewWaiting,
+  boxReviews,
   boxRunReachWords,
   boxRunsCode,
   boxStepNotInBox,
   type BoxForm,
+  type BoxPlan,
   type BoxProfileOffer,
 } from "@/lib/secAssessBox";
 import { SubHeading } from "./modelParts";
@@ -35,8 +43,12 @@ import { SubHeading } from "./modelParts";
 // folder, or from a repository at one pinned commit that a separate box fetches. The launch is confirmed by the upload
 // scope key the plan showed, so a plan that went stale is refused, not run.
 //
-// The kind is Observer-run: no agent, no terminal, no model key. Each open reads its
-// own plan (the plan mints the run id), and a read is made after typing pauses.
+// The kind is Observer-run: no agent, no terminal. A model key is used only when the
+// person adds the model review step (W3): that step runs in its own box with the key
+// bound to the provider's host (the box sees a placeholder), sends a bounded
+// selection of the files to that provider only on a tick, and is labelled as a
+// model's opinion. Each open reads its own plan (the plan mints the run id), and a
+// read is made after typing pauses.
 
 const READ_DELAY_MS = 350;
 
@@ -87,10 +99,12 @@ export function AssessBoxPlan({
   else if (!plan || !box) waiting = "Reading the plan";
   else if (!box.available) waiting = plan.reason ?? "This dashboard cannot run a box assessment.";
   else if (reading) waiting = "Reading the plan";
+  else if (boxReviews(form) && boxReviewWaiting(box, form) && !boxReviewModelParam(form)) waiting = boxReviewWaiting(box, form);
   else if (!plan.ok) waiting = plan.reason || "The plan cannot start here.";
   else if (form.source === "repo" && (!form.repoUrl.trim() || !form.commit.trim())) waiting = "Type the repository address and the full commit.";
   else if (runsCode && !form.runConfirm) waiting = "Tick that you understand the project's code will run in a box.";
   else if (form.steps.includes("dast") && !form.dastAccept) waiting = "Tick that you accept an active scan of the app inside the box.";
+  else if (boxReviewWaiting(box, form)) waiting = boxReviewWaiting(box, form);
   const canStart = waiting === null && !starting && !held;
 
   async function start() {
@@ -113,6 +127,24 @@ export function AssessBoxPlan({
       setStartErr(assessRefusalWords(e) ?? apiReason(e));
     } finally {
       setStarting(false);
+    }
+  }
+
+  async function offerReviewProfile(provider: string) {
+    setOffering(true);
+    setOfferWords("");
+    try {
+      const out = await fetchJSON<{ profiles: BoxProfileOffer[] }>(BOX_PROFILES_PATH, undefined, {
+        method: "POST",
+        headers: await localConfirmHeaders(),
+        body: JSON.stringify({ review: provider }),
+      });
+      setOfferWords(boxProfileOfferWords(out.profiles));
+      read.reload();
+    } catch (e) {
+      setOfferWords(apiReason(e));
+    } finally {
+      setOffering(false);
     }
   }
 
@@ -184,7 +216,8 @@ export function AssessBoxPlan({
     >
       <div className="space-y-4 text-[12.5px]" data-testid="assess-box-plan">
         <p className="m-0 text-fg-1">
-          Observer copies the files into a SandHold sandbox box with no network, scans them there, reads the results back and deletes the boxes. It starts no agent and uses no model key.
+          Observer copies the files into a SandHold sandbox box with no network, scans them there, reads the results back and deletes the boxes. It starts no agent
+          {boxReviews(form) ? ", and uses a model key only for the model review below." : " and uses no model key."}
         </p>
 
         {options.length === 0 ? (
@@ -301,6 +334,8 @@ export function AssessBoxPlan({
               </div>
             )}
 
+            {box && boxReviews(form) && <ReviewSection box={box} form={form} set={set} offering={offering} onOffer={(id) => void offerReviewProfile(id)} offerWords={offerWords} />}
+
             <section className="space-y-1.5" data-testid="assess-box-isolation">
               <SubHeading>Isolation</SubHeading>
               <label className="flex cursor-pointer items-start gap-2 text-fg-1">
@@ -377,5 +412,105 @@ export function AssessBoxPlan({
         )}
       </div>
     </Modal>
+  );
+}
+
+// ReviewSection is the model review's part of the plan: the provider and model, where
+// the key stands, what is sent and what it costs, and the tick that the selected
+// files go to the provider. The key's value is never shown or typed here: it lives
+// in a SandHold secret bound to the provider's host, and the review box sees only a
+// placeholder for it.
+function ReviewSection({
+  box,
+  form,
+  set,
+  offering,
+  onOffer,
+  offerWords,
+}: {
+  box: BoxPlan;
+  form: BoxForm;
+  set: <K extends keyof BoxForm>(k: K, v: BoxForm[K]) => void;
+  offering: boolean;
+  onOffer: (provider: string) => void;
+  offerWords: string;
+}) {
+  const listId = useId();
+  const picked = boxReviewProvider(box, form);
+  const offer = boxReviewProfileOffer(box, form);
+  const choices = boxReviewChoices(box);
+  return (
+    <section className="space-y-2 rounded-2 border border-line-1 px-3 py-2.5" data-testid="assess-box-review">
+      <SubHeading>Model review</SubHeading>
+      <p className="m-0 text-fg-2" data-testid="assess-box-review-words">
+        A model you choose reads a bounded selection of the files in a separate Vault box and writes a review. The review is the model&apos;s opinion: it is labelled that way in the report, kept apart from the scanners&apos; findings, and it closes nothing.
+      </p>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <Select label="Provider" value={form.reviewProvider} onChange={(e) => set("reviewProvider", e.target.value)} data-testid="assess-box-review-provider">
+          <option value="">Pick a provider</option>
+          {choices.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.title}
+            </option>
+          ))}
+        </Select>
+        <Input
+          label="Model"
+          mono
+          list={listId}
+          value={form.reviewModel}
+          placeholder={picked?.models[0]?.id ?? "the provider's model id"}
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(e) => set("reviewModel", e.target.value)}
+          data-testid="assess-box-review-model"
+        />
+        <datalist id={listId}>
+          {(picked?.models ?? []).map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.label}
+            </option>
+          ))}
+        </datalist>
+      </div>
+      {picked && (
+        <p className={`m-0 text-[11.5px] ${picked.key === "ready" ? "text-fg-3" : "text-warn"}`} data-testid="assess-box-review-key">
+          {boxReviewKeyWords(picked)}
+        </p>
+      )}
+      {offer && (
+        <div className="space-y-1">
+          <p className="m-0 text-[11.5px] text-fg-3" data-testid="assess-box-review-profile">
+            {`The review profile ${offer.profile.name} is not on the node yet. It links ${offer.secret ?? "the key"} and reaches only ${offer.host}. Linking a key is your action: this makes the profile; it does not read the key.`}
+          </p>
+          <Button size="sm" variant="secondary" loading={offering} onClick={() => onOffer(offer.id)} data-testid="assess-box-review-offer">
+            Create the review profile
+          </Button>
+        </div>
+      )}
+      {offerWords && (
+        <p className="m-0 text-fg-2" data-testid="assess-box-review-offer-words">
+          {offerWords}
+        </p>
+      )}
+      {box.review.model && box.review.words && (
+        <p className="m-0 text-fg-2" data-testid="assess-box-review-sends">
+          {box.review.words}
+        </p>
+      )}
+      {box.review.model && box.review.cost_words && (
+        <p className="m-0 text-fg-1" data-testid="assess-box-review-cost">
+          {box.review.cost_words}
+        </p>
+      )}
+      <label className="flex min-w-0 cursor-pointer items-start gap-2 rounded-2 border border-warn/40 bg-warn/10 px-2.5 py-2">
+        <input type="checkbox" className="mt-0.5" checked={form.reviewConfirm} onChange={(e) => set("reviewConfirm", e.target.checked)} data-testid="assess-box-review-confirm" />
+        <span className="min-w-0 text-fg-1">
+          {picked
+            ? `The selected files, with secret-shaped values replaced and files the detectors flag held back, will be sent to ${picked.host} using my key for it. I understand that provider will see them.`
+            : "The selected files will be sent to the provider I pick, using my key for it. I understand that provider will see them."}
+        </span>
+      </label>
+    </section>
   );
 }

@@ -54,3 +54,21 @@ func TestWitnessOfNothing(t *testing.T) {
 		t.Fatalf("%+v", w)
 	}
 }
+
+// The node lists the egress gateway's credential swaps in the same feed as its
+// refusals (kind "credential"). A swap is the bound secret doing what it is bound to
+// do, so it is counted apart: reading it as a refusal made a review box that only
+// talked to its own host report a refused connection.
+func TestWitnessCountsSwapsApartFromRefusals(t *testing.T) {
+	var r SandboxReport
+	r.Refusals.Network = []ReportDenial{
+		{Kind: "dns", Host: "example.com", Count: 2},
+		{Kind: "credential", Host: "api.openai.com", Detail: "Authorization", Count: 3},
+		{Kind: "credential-lost", Host: "api.openai.com", Count: 1},
+		{Kind: "http", Host: "evil.test", Count: 1},
+	}
+	w := r.Witness()
+	if w.Refused != 4 || w.Swapped != 3 {
+		t.Fatalf("refused %d swapped %d: %+v", w.Refused, w.Swapped, w)
+	}
+}

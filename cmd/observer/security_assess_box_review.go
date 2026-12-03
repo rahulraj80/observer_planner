@@ -1,0 +1,349 @@
+//go:build !sbo_omit_security && !sbo_omit_terminals_sandbox_sandhold && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
+
+package main
+
+import (
+	"context"
+	"errors"
+	"io"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/marmutapp/superbased-observer/internal/dashapi"
+	"github.com/marmutapp/superbased-observer/internal/llmwire"
+	vocab "github.com/marmutapp/superbased-observer/internal/sandboxvocab"
+	"github.com/marmutapp/superbased-observer/internal/scrub"
+	"github.com/marmutapp/superbased-observer/internal/secassess"
+	"github.com/marmutapp/superbased-observer/internal/secdetect"
+)
+
+// security_assess_box_review.go is the model review step of the box assessment
+// (W3): a model reads a bounded selection of the project's files and writes a
+// review, in its own box.
+//
+// The shape of it, and why:
+//
+//   - This machine reads the files (it already holds them; nothing but the review
+//     box's one request file goes anywhere), withholds a file the secrets
+//     detectors flag, replaces secret-shaped values in the rest, builds the one
+//     request (the pure core's prompt, llmwire's encoder) and only then makes the
+//     box.
+//   - The review box is made from a profile that links ONE secret, the provider's
+//     model key, bound to the provider's host. The box's environment holds a
+//     placeholder; the node's egress gateway swaps in the real key for requests to
+//     that host only. The box runs one fixed script (secassess.BoxReviewScript)
+//     that checks it holds the placeholder, posts the request and writes the
+//     answer to a file. No project code runs in it, and the scan, run and fetch
+//     boxes carry no secret.
+//   - The answer is read back by this machine, decoded by llmwire and parsed as
+//     data; the trust path (secassess.assembleReview) cleans it and drops comments
+//     that cite what the model was not shown. The key is never read by this process:
+//     it neither holds it nor needs it.
+
+const (
+	// boxReviewWall bounds the review box's one call (the script's own curl limit is
+	// shorter).
+	boxReviewWall = 6 * time.Minute
+	// boxReviewOutBytes bounds what the script may print.
+	boxReviewOutBytes = 4096
+	// boxReviewResponseMax is the most of the answer this machine reads.
+	boxReviewResponseMax = 1 << 20
+	// boxReviewAttempts is how many times the request is sent: a second time only when
+	// the host's own error says the request's shape was wrong (llmwire.CorrectedProfile).
+	boxReviewAttempts = 2
+	// boxReviewKeepComments bounds the comments kept in a checkpoint before the trust
+	// path caps them.
+	boxReviewKeepComments = 60
+)
+
+// boxReviewState is the review box once it is made (or the reason it was not).
+type boxReviewState struct {
+	box  *madeBox
+	sess *boxSession
+	code string
+}
+
+// boxReviewPrep is the request this machine built before any box was made.
+type boxReviewPrep struct {
+	choice   secassess.BoxReviewChoice
+	req      llmwire.Request
+	shape    llmwire.Shape
+	seen     []dashapi.BoxReviewSeen
+	skipped  map[string]int
+	bytes    int64
+	redacted int
+}
+
+// noteFindings remembers where earlier steps reported something: the review reads
+// those files first, and never sends a file the secrets step flagged.
+func (r *assessBoxRun) noteFindings(step string, raw dashapi.BoxStepRaw) {
+	if !raw.Ran {
+		return
+	}
+	for _, f := range raw.Findings {
+		if f.Path == "" {
+			continue
+		}
+		if r.flagged == nil {
+			r.flagged, r.withheld = map[string]bool{}, map[string]bool{}
+		}
+		r.flagged[f.Path] = true
+		if step == string(secassess.BoxSecrets) {
+			r.withheld[f.Path] = true
+		}
+	}
+}
+
+// runReview is the review step.
+func (r *assessBoxRun) runReview(ctx context.Context) dashapi.BoxStepRaw {
+	const step = "review"
+	choice, bad := secassess.BoxParseReviewModel(r.in.ReviewModel)
+	if bad != "" || choice.Provider.Free || choice.Provider.Secret == "" {
+		return boxNotRun(step, "review_no_model")
+	}
+	if r.review.code != "" {
+		return boxNotRun(step, r.review.code)
+	}
+	prep, perr := r.prepareReview(ctx, choice)
+	switch {
+	case ctx.Err() != nil:
+		return boxNotRun(step, "cancelled")
+	case perr != nil:
+		return boxNotRun(step, "review_no_files")
+	}
+	sess := r.reviewSession(ctx, choice)
+	if sess == nil {
+		return boxNotRun(step, r.review.code)
+	}
+	raw := dashapi.BoxStepRaw{Step: step, Ran: true, Engine: choice.Provider.Title}
+	rv := &dashapi.BoxReview{
+		Provider: choice.Provider.ID, Host: choice.Provider.Host, Model: choice.Model, Seen: prep.seen, Skipped: prep.skipped,
+		Bytes: prep.bytes, Redacted: prep.redacted, Paid: !choice.Free(), Free: choice.Free(),
+	}
+	raw.Review = rv
+	dir := path.Join(sess.L.Root, "review")
+	script, ok := secassess.BoxReviewScript(choice.Provider.Host, choice.Provider.Path, choice.Provider.Secret)
+	if !ok {
+		return boxNotRun(step, "review_no_model")
+	}
+	shape := prep.shape
+	for attempt := 0; attempt < boxReviewAttempts; attempt++ {
+		body, err := llmwire.EncodeRequest(prep.req)
+		if err != nil {
+			return boxNotRun(step, "review_no_model")
+		}
+		if err := sess.uploadBytes(ctx, dir, map[string][]byte{"request.json": body}); err != nil {
+			return r.reviewFailed(ctx, raw, "box_failed")
+		}
+		cctx, cancel := context.WithTimeout(ctx, boxReviewWall)
+		out, code, err := sess.Ex.Output(cctx, []string{"/bin/sh", "-c", script, "sh", dir}, boxReviewOutBytes)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return boxNotRun(step, "cancelled")
+			}
+			return r.reviewFailed(ctx, raw, "model_unreachable")
+		}
+		ans := secassess.BoxReviewReadScript(string(out), code)
+		rv.HTTP, rv.KeyIsPlaceholder = ans.HTTP, ans.Key == "ok"
+		reason := secassess.BoxReviewReason(ans)
+		body2, rerr := sess.readFile(path.Join(dir, "response.json"), boxReviewResponseMax)
+		if reason == "model_bad_request" && attempt+1 < boxReviewAttempts && rerr == nil {
+			if profile, again := llmwire.CorrectedProfile(ans.HTTP, string(body2), shape.Profile); again {
+				shape = llmwire.ResolveShape(profile, "", choice.Model)
+				prep.req = shape.Apply(prep.req)
+				prep.req.MaxTokens = shape.RaiseReplyCap(prep.req.MaxTokens)
+				continue
+			}
+		}
+		if reason != "" {
+			raw.EngineReason = reason
+			return raw
+		}
+		if rerr != nil {
+			raw.EngineReason = "model_unreadable"
+			return raw
+		}
+		r.readReply(rv, body2, &raw)
+		return raw
+	}
+	raw.EngineReason = "model_bad_request"
+	return raw
+}
+
+// reviewFailed ends the step with the box's own reason, keeping what the step
+// knows (the files it would have sent), so the report can say what did not happen.
+func (r *assessBoxRun) reviewFailed(ctx context.Context, raw dashapi.BoxStepRaw, reason string) dashapi.BoxStepRaw {
+	if ctx.Err() != nil {
+		return boxNotRun("review", "cancelled")
+	}
+	raw.EngineReason = reason
+	return raw
+}
+
+// readReply decodes the model's reply and keeps it, bounded, as data.
+func (r *assessBoxRun) readReply(rv *dashapi.BoxReview, body []byte, raw *dashapi.BoxStepRaw) {
+	resp, err := llmwire.DecodeResponse(body)
+	if err != nil {
+		raw.EngineReason = "model_unreadable"
+		return
+	}
+	rv.Served = secassess.BoxReviewCut(resp.Model, 80)
+	rv.Truncated = resp.Truncated()
+	rv.PromptTokens, rv.CompletionTokens = resp.Usage.PromptTokens, resp.Usage.CompletionTokens
+	if resp.Refused() {
+		raw.EngineReason = "model_refused"
+		return
+	}
+	ans := secassess.BoxReviewParse(resp.Content)
+	rv.Summary, rv.Unstructured = secassess.BoxReviewCut(ans.Summary, 3000), ans.Unstructured
+	for _, c := range ans.Comments {
+		if len(rv.Comments) >= boxReviewKeepComments {
+			break
+		}
+		rv.Comments = append(rv.Comments, dashapi.BoxReviewComment{
+			Path: secassess.BoxReviewCut(c.Path, 300), Line: c.Line, Severity: secassess.BoxReviewCut(c.Severity, 12), Text: secassess.BoxReviewCut(c.Text, 1000),
+		})
+	}
+}
+
+// prepareReview selects, reads, checks and redacts the files and builds the request.
+// It makes no box.
+func (r *assessBoxRun) prepareReview(ctx context.Context, choice secassess.BoxReviewChoice) (boxReviewPrep, error) {
+	prep := boxReviewPrep{choice: choice}
+	cands := make([]secassess.BoxReviewCand, 0, len(r.m.Files))
+	for _, f := range r.m.Files {
+		cands = append(cands, secassess.BoxReviewCand{Path: f.Path, Size: f.Size})
+	}
+	sel := secassess.BoxReviewSelect(cands, r.flagged, r.withheld, secassess.BoxReviewMaxFiles, secassess.BoxReviewMaxBytes, secassess.BoxReviewMaxFileBytes)
+	prep.skipped = sel.Skipped
+	sc := secdetect.Scanner{}
+	redact := scrub.NewWithExtra(r.w.cfg.Observer.Secrets.ExtraPatterns).String
+	var files []secassess.BoxReviewFile
+	var total int64
+	for _, pick := range sel.Picked {
+		if ctx.Err() != nil {
+			return prep, ctx.Err()
+		}
+		text, trunc, ok := readReviewFile(filepath.Join(r.treeRoot(), filepath.FromSlash(pick.Path)), secassess.BoxReviewMaxFileBytes)
+		if !ok {
+			prep.skipped[secassess.SkipNotCode]++
+			continue
+		}
+		// A file the detectors flag is not sent at all.
+		res := sc.Scan(text, pick.Path, secdetect.Limits{MaxBytes: secassess.BoxReviewMaxFileBytes + 1, Deadline: boxSecretsFileDeadline})
+		blocked := res.Status == secdetect.StatusIncomplete
+		for _, h := range res.Hits {
+			blocked = blocked || h.Blocking()
+		}
+		if blocked {
+			prep.skipped[secassess.SkipWithheld]++
+			continue
+		}
+		if red := redact(text); red != text {
+			text = red
+			prep.redacted++
+		}
+		if total+int64(len(text)) > secassess.BoxReviewMaxBytes {
+			prep.skipped[secassess.SkipOverBudget]++
+			continue
+		}
+		total += int64(len(text))
+		files = append(files, secassess.BoxReviewFile{Path: pick.Path, Text: text, Truncated: trunc})
+		prep.seen = append(prep.seen, dashapi.BoxReviewSeen{Path: pick.Path, Lines: secassess.BoxReviewLines(text)})
+	}
+	if len(files) == 0 {
+		return prep, errors.New("no file qualified for the review")
+	}
+	prep.bytes = total
+	flagged := map[string]bool{}
+	for _, f := range files {
+		flagged[f.Path] = r.flagged[f.Path]
+	}
+	source := "folder"
+	if r.in.RepoURL != "" {
+		source = "repository"
+	}
+	system, user := secassess.BoxReviewPrompt(secassess.BoxReviewPromptIn{
+		Source: source, Commit: r.in.Commit, Files: files, Flagged: flagged, Nonce: r.in.Nonce, Skipped: prep.skipped,
+	})
+	temp := 0.2
+	prep.shape = llmwire.ResolveShape(llmwire.ProfileAuto, "", choice.Model)
+	prep.req = prep.shape.Apply(llmwire.Request{
+		Model: choice.Model, System: system, Messages: []llmwire.Message{{Role: llmwire.RoleUser, Content: user}},
+		MaxTokens: prep.shape.RaiseReplyCap(secassess.BoxReviewMaxReplyTokens), Temperature: &temp,
+	})
+	return prep, nil
+}
+
+// readReviewFile reads one regular file (no symlink followed), at most max bytes of
+// it. ok is false for a file that is binary or is not valid text. trunc says it was
+// cut: at a line end when it can be, always at a character boundary.
+func readReviewFile(abs string, max int64) (text string, trunc, ok bool) {
+	rc, err := hostedOpenNoFollow(abs)()
+	if err != nil {
+		return "", false, false
+	}
+	defer func() { _ = rc.Close() }()
+	data, err := io.ReadAll(io.LimitReader(rc, max+1))
+	if err != nil || len(data) == 0 {
+		return "", false, false
+	}
+	if strings.IndexByte(string(data[:min(len(data), 4096)]), 0) >= 0 {
+		return "", false, false
+	}
+	if int64(len(data)) > max {
+		trunc = true
+		data = data[:max]
+		if i := strings.LastIndexByte(string(data), '\n'); i > len(data)/2 {
+			data = data[:i]
+		}
+	}
+	s := string(data)
+	if trunc {
+		s = secassess.BoxReviewCut(s, len(s))
+	}
+	if !isValidReviewText(s) {
+		return "", false, false
+	}
+	return s, trunc, true
+}
+
+// isValidReviewText: valid UTF-8 (a file in another encoding is not reviewed).
+func isValidReviewText(s string) bool { return strings.ToValidUTF8(s, "") == s }
+
+// reviewSession makes the review box and puts the working folder in it, once.
+func (r *assessBoxRun) reviewSession(ctx context.Context, choice secassess.BoxReviewChoice) *boxSession {
+	if r.review.sess != nil {
+		return r.review.sess
+	}
+	if r.review.code != "" {
+		return nil
+	}
+	b, err := r.maker.create(ctx, r.in.RunID, makeSpec{
+		Kind: boxKindReview, Profile: secassess.BoxReviewProfileName(choice.Provider.ID), Minutes: secassess.BoxReviewMinutes,
+		Sealed: r.in.Sealed, Tier: vocab.TierInternet,
+	})
+	if err != nil {
+		r.review.code, r.stop = "box_failed", "box_failed"
+		return nil
+	}
+	r.boxes = append(r.boxes, b)
+	r.review.box = b
+	if r.h.Boxes != nil && r.scan.box == nil && r.run.box == nil {
+		r.h.Boxes(boxIsolationWords(b))
+	}
+	sess, err := newBoxSession(ctx, r.maker.client, b.id)
+	if err != nil {
+		r.review.code = "box_failed"
+		return nil
+	}
+	if err := sess.mkdirs(ctx, path.Join(sess.L.Root, "review")); err != nil {
+		r.review.code = "box_failed"
+		return nil
+	}
+	r.review.sess = sess
+	return sess
+}

@@ -100,9 +100,16 @@ func (b *Box) Report(ctx context.Context, id string) (*SandboxReport, error) {
 type Witness struct {
 	Isolation string
 	Network   string
-	Refused   int
-	OOM       bool
-	NonZero   int
+	// Refused counts the connections and requests the node refused (denied names and
+	// addresses, hosts outside the policy, credentials lost on a restart). Swapped
+	// counts the requests on which the egress gateway put a bound secret's real value
+	// in for its placeholder: the node lists these in the same feed as the refusals
+	// (kind "credential"), but a swap is the secret doing what it is bound to do, not a
+	// refusal, so it is counted apart.
+	Refused int
+	Swapped int
+	OOM     bool
+	NonZero int
 }
 
 // Witness reads the report's closed facts.
@@ -112,6 +119,10 @@ func (r *SandboxReport) Witness() Witness {
 	}
 	w := Witness{Isolation: r.Isolation, Network: r.Network}
 	for _, d := range r.Refusals.Network {
+		if d.Kind == "credential" {
+			w.Swapped += d.Count
+			continue
+		}
 		w.Refused += d.Count
 	}
 	for _, c := range r.Commands {

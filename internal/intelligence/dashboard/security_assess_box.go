@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/marmutapp/superbased-observer/internal/config"
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
+	"github.com/marmutapp/superbased-observer/internal/intelligence/cost"
 	"github.com/marmutapp/superbased-observer/internal/scrub"
 	"github.com/marmutapp/superbased-observer/internal/secassess"
 	"github.com/marmutapp/superbased-observer/internal/secassesssvc"
@@ -33,7 +35,9 @@ import (
 //	                   asked for an agent: R-168)
 //	POST .../stop      cancels the job (the registry's Stop)
 //	POST .../delete-data  removes the result files and the side data
-//	POST .../box-profiles  creates the scan, run and fetch profiles that are missing
+//	POST .../box-profiles  creates the scan, run and fetch profiles that are missing;
+//	                   with {"review": "<provider>"} it creates that provider's review
+//	                   profile (it links the model key, bound to the provider's host)
 //	                   (a person's action only: R-165)
 //
 // Everything that touches a box or an engine is behind the dashapi.Box seam; this
@@ -63,6 +67,7 @@ func boxFactsOf(root string, req secassess.BoxRequest, f dashapi.BoxFacts, runni
 	out := secassess.BoxFacts{
 		Connected: f.Connected, Node: f.Node, ProjectOnDisk: securityFixOnDisk(root), RunInProgress: running,
 		Engines:       map[secassess.BoxStep]secassess.BoxEngineFact{},
+		Review:        map[string]secassess.BoxReviewFact{},
 		Scan:          secassess.BoxProfileFact{Exists: f.Scan.Exists, MemoryMiB: f.Scan.MemoryMiB, Network: f.Scan.Network, Hosts: f.Scan.Hosts, Secrets: f.Scan.Secrets},
 		Run:           secassess.BoxProfileFact{Exists: f.Run.Exists, MemoryMiB: f.Run.MemoryMiB, Network: f.Run.Network, Hosts: f.Run.Hosts, Secrets: f.Run.Secrets},
 		Fetch:         secassess.BoxProfileFact{Exists: f.Fetch.Exists, MemoryMiB: f.Fetch.MemoryMiB, Network: f.Fetch.Network, Hosts: f.Fetch.Hosts, Secrets: f.Fetch.Secrets},
@@ -72,6 +77,12 @@ func boxFactsOf(root string, req secassess.BoxRequest, f dashapi.BoxFacts, runni
 	}
 	for id, e := range f.Engines {
 		out.Engines[secassess.BoxStep(id)] = secassess.BoxEngineFact{Available: e.Available, Code: e.Code, Reason: e.Reason}
+	}
+	for id, rf := range f.Review {
+		out.Review[id] = secassess.BoxReviewFact{
+			SecretExists: rf.SecretExists, SecretBound: rf.SecretBound, SecretHosts: rf.SecretHosts, Linked: rf.Profile.Linked,
+			Profile: secassess.BoxProfileFact{Exists: rf.Profile.Exists, MemoryMiB: rf.Profile.MemoryMiB, Network: rf.Profile.Network, Hosts: rf.Profile.Hosts, Secrets: rf.Profile.Secrets},
+		}
 	}
 	return out
 }
@@ -148,10 +159,63 @@ type securityAssessBoxPlanJS struct {
 	FetchBox bool `json:"fetch_box"`
 	// Tier names the isolation the boxes ask for ("Vault" or "Sealed").
 	Tier string `json:"tier"`
+	// ReviewBox says the run creates the review box; Review is the model review's
+	// block (always present, so the dialog can offer the choice).
+	ReviewBox bool                      `json:"review_box"`
+	Review    securityAssessBoxReviewJS `json:"review"`
 	// Measures are the plain sentences about what the run measures and does not.
 	Measures []string `json:"measures"`
 	// RemoteCloneAllowed says the node's row lets a box clone a repository.
 	RemoteCloneAllowed bool `json:"remote_clone_allowed"`
+}
+
+// securityAssessBoxProviderJS is one review provider as the picker shows it: where
+// its key stands on the node and what to do about it, never a key.
+type securityAssessBoxProviderJS struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Host   string `json:"host"`
+	Secret string `json:"secret,omitempty"`
+	// Free marks a provider whose models need no key and that a box cannot call.
+	Free   bool                       `json:"free,omitempty"`
+	Models []securityAssessBoxModelJS `json:"models"`
+	// Key is "ready" (the secret exists, bound to the host), "missing", "plain",
+	// "wrong_host" or "unsupported"; KeyWords says it in a sentence.
+	Key      string `json:"key"`
+	KeyWords string `json:"key_words"`
+	// Profile is the provider's review profile on the node; CanOfferProfile says the
+	// key is ready and the profile is missing, so the person can have it made.
+	Profile         securityAssessBoxProfileJS `json:"profile"`
+	CanOfferProfile bool                       `json:"can_offer_profile"`
+}
+
+type securityAssessBoxModelJS struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// securityAssessBoxReviewJS is the plan's review block: the choice as read, what
+// the review would cost and send, and the providers the person may pick.
+type securityAssessBoxReviewJS struct {
+	// Model echoes the request's choice ("provider:model"); Provider, Host and
+	// ModelID are its parts when it names a known provider.
+	Model    string `json:"model,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Host     string `json:"host,omitempty"`
+	ModelID  string `json:"model_id,omitempty"`
+	// Words says what the review sends and where; CostWords what it costs, as it is:
+	// paid for a keyed model (with a figure only when the price table knows the model),
+	// free for a model the provider answers at no charge.
+	Words     string `json:"words"`
+	CostWords string `json:"cost_words,omitempty"`
+	Paid      bool   `json:"paid,omitempty"`
+	Free      bool   `json:"free,omitempty"`
+	// Priced says the price table knows the model; MaxUSD is then the most the plan
+	// expects it to cost.
+	Priced    bool                          `json:"priced,omitempty"`
+	MaxUSD    float64                       `json:"max_usd,omitempty"`
+	Providers []securityAssessBoxProviderJS `json:"providers"`
+	Limits    []string                      `json:"limits"`
 }
 
 type securityAssessBoxUploadJS struct {
@@ -181,6 +245,7 @@ func securityAssessBoxRequestFromQuery(q url.Values) secassess.BoxRequest {
 		Steps: steps, Sealed: flag("sealed"), TestCommand: strings.TrimSpace(q.Get("test_command")), AppStart: strings.TrimSpace(q.Get("app_start")),
 		AppPort: port, AppPath: strings.TrimSpace(q.Get("app_path")), RunConfirm: flag("run_confirm"), DASTAccept: flag("dast_accept"),
 		RepoURL: strings.TrimSpace(q.Get("repo_url")), Commit: strings.TrimSpace(q.Get("commit")),
+		ReviewModel: strings.TrimSpace(q.Get("review_model")), ReviewConfirm: flag("review_confirm"),
 	}
 }
 
@@ -216,6 +281,7 @@ func (s *Server) securityAssessBoxPlan(w http.ResponseWriter, r *http.Request, o
 	facts, _, ok := s.boxFacts(r.Context(), root, req)
 	if !ok {
 		out.OK, out.Code, out.Reason = false, codeBoxUnavailable, boxUnavailableWords
+		block.Review = securityAssessBoxReviewJS{Providers: []securityAssessBoxProviderJS{}, Limits: append([]string(nil), secassess.BoxReviewLimits...)}
 		for _, row := range secassess.BoxSteps() {
 			block.Steps = append(block.Steps, securityAssessBoxStepJS{ID: string(row.ID), Title: row.Title, Engine: row.Engine, Where: string(row.Where), Trust: string(row.Trust), Words: row.Words, Phase: row.Phase})
 		}
@@ -225,6 +291,7 @@ func (s *Server) securityAssessBoxPlan(w http.ResponseWriter, r *http.Request, o
 	block.Available, block.Connected, block.Node = true, facts.Connected, facts.Node
 	block.Scan, block.Run = boxProfileView(secassess.BoxProfileScan, facts.Scan), boxProfileView(secassess.BoxProfileRun, facts.Run)
 	block.Fetch = boxProfileView(secassess.BoxProfileFetch, facts.Fetch)
+	block.Review = s.boxReviewBlock(req, facts)
 	block.CanOfferProfiles = facts.Connected && s.opts.Box.OfferProfiles != nil && (!facts.Scan.Exists || !facts.Run.Exists || !facts.Fetch.Exists)
 	block.SealedOffered, block.PlanMemoryMiB, block.DailyMinutes, block.UsedMinutes = facts.SealedOffered, facts.PlanMemoryMiB, facts.DailyMinutes, facts.UsedMinutes
 	block.Upload = securityAssessBoxUploadJS{Files: facts.ManifestCount, Bytes: facts.ManifestBytes, Excluded: facts.ManifestExcl, Refused: facts.ManifestRefused}
@@ -263,7 +330,7 @@ func (s *Server) securityAssessBoxPlan(w http.ResponseWriter, r *http.Request, o
 		block.Steps = append(block.Steps, sj)
 	}
 	if gate.OK {
-		block.ScanBox, block.RunBox, block.FetchBox, block.Minutes = gate.ScanBox, gate.RunBox, gate.FetchBox, gate.Minutes
+		block.ScanBox, block.RunBox, block.FetchBox, block.ReviewBox, block.Minutes = gate.ScanBox, gate.RunBox, gate.FetchBox, gate.ReviewBox, gate.Minutes
 		block.Request = gate.Request
 	}
 	writeJSON(w, out)
@@ -272,7 +339,78 @@ func (s *Server) securityAssessBoxPlan(w http.ResponseWriter, r *http.Request, o
 // boxMeasures is the kind's honest limits, in words.
 func boxMeasures() []string {
 	out := append([]string(nil), secassess.BoxScanLimits...)
-	return append(out, secassess.BoxObservedLimits...)
+	out = append(out, secassess.BoxObservedLimits...)
+	return append(out, secassess.BoxReviewLimits...)
+}
+
+// boxReviewBlock builds the plan's review block from the request and the node's
+// facts.
+func (s *Server) boxReviewBlock(req secassess.BoxRequest, facts secassess.BoxFacts) securityAssessBoxReviewJS {
+	js := securityAssessBoxReviewJS{Model: req.ReviewModel, Providers: []securityAssessBoxProviderJS{}, Limits: append([]string(nil), secassess.BoxReviewLimits...)}
+	for _, p := range secassess.BoxReviewProviders() {
+		pj := securityAssessBoxProviderJS{ID: p.ID, Title: p.Title, Host: p.Host, Secret: p.Secret, Free: p.Free, Models: []securityAssessBoxModelJS{}, Key: "ready"}
+		for _, m := range p.Models {
+			pj.Models = append(pj.Models, securityAssessBoxModelJS{ID: m.ID, Label: m.Label})
+		}
+		rf := facts.Review[p.ID]
+		switch {
+		case p.Free:
+			pj.Key, pj.KeyWords = "unsupported", "These models answer only the client the provider ships, and a request made from a box is refused, so a review box cannot call them."
+		case !rf.SecretExists:
+			pj.Key, pj.KeyWords = "missing", "The node has no secret named "+p.Secret+". Add it in the SandHold portal (Secrets) with your key, bound to "+p.Host+"."
+		case !rf.SecretBound:
+			pj.Key, pj.KeyWords = "plain", "The secret "+p.Secret+" is a plain secret: a box would hold the real key. Set it again bound to "+p.Host+"."
+		case !boxHostListed(rf.SecretHosts, p.Host):
+			pj.Key, pj.KeyWords = "wrong_host", "The secret "+p.Secret+" is bound to "+strings.Join(rf.SecretHosts, ", ")+", not to "+p.Host+"."
+		default:
+			pj.KeyWords = "The key " + p.Secret + " is bound to " + p.Host + ": the box sees a placeholder and the node puts the real key in for requests to that host only."
+		}
+		if !p.Free {
+			pj.Profile = boxProfileView(secassess.BoxReviewProfileName(p.ID), rf.Profile)
+			pj.CanOfferProfile = pj.Key == "ready" && !rf.Profile.Exists
+		}
+		js.Providers = append(js.Providers, pj)
+	}
+	choice, code := secassess.BoxParseReviewModel(req.ReviewModel)
+	if code != "" {
+		return js
+	}
+	js.Provider, js.Host, js.ModelID = choice.Provider.ID, choice.Provider.Host, choice.Model
+	js.Free, js.Paid = choice.Free(), !choice.Free()
+	in, out, priced := s.boxModelPrice(choice.Model)
+	js.Priced = priced
+	bytes := min(facts.ManifestBytes, int64(secassess.BoxReviewMaxBytes))
+	js.CostWords = secassess.BoxReviewPlanCost(choice, bytes, priced, in, out)
+	if priced && !choice.Free() {
+		js.MaxUSD = float64(bytes/3+800)/1e6*in + float64(secassess.BoxReviewMaxReplyTokens)/1e6*out
+	}
+	js.Words = "Up to " + strconv.Itoa(secassess.BoxReviewMaxFiles) + " files, at most " + strconv.Itoa(secassess.BoxReviewMaxBytes>>10) + " KiB of text, go to " + choice.Provider.Host +
+		" from a separate review box, after files the secrets detectors flag are held back and secret-shaped values are replaced."
+	return js
+}
+
+// boxModelPrice reads a model's list price (dollars per million input and output
+// tokens) from the machine's price table; priced is false for a model it does not
+// know, and no price is then made up.
+func (s *Server) boxModelPrice(model string) (in, out float64, priced bool) {
+	if s.opts.CostEngine == nil {
+		return 0, 0, false
+	}
+	p, ok := s.opts.CostEngine.Lookup(model)
+	if !ok {
+		return 0, 0, false
+	}
+	return p.Input, p.Output, true
+}
+
+// boxHostListed says host is among hosts (a host name is not case-sensitive).
+func boxHostListed(hosts []string, host string) bool {
+	for _, h := range hosts {
+		if strings.EqualFold(h, host) {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- the launch ----
@@ -349,7 +487,10 @@ func (s *Server) securityAssessBoxLaunch(w http.ResponseWriter, r *http.Request,
 	relax := s.securityAssessRelaxFacts(ctx, k.ID, ref.Root, SandboxAvailability{})
 	reported, _ := secassess.ReportRoute(secassess.ReportInput{Tenancy: relax.Tenancy, ReportToOrg: relax.Policy.ReportToOrg})
 	cfg := s.securityAssessConfig()
-	scanProfile, runProfile := "", ""
+	scanProfile, runProfile, reviewProfile := "", "", ""
+	if gate.ReviewBox {
+		reviewProfile = gate.Review.Profile
+	}
 	if gate.ScanBox {
 		scanProfile = secassess.BoxProfileScan
 	}
@@ -358,7 +499,7 @@ func (s *Server) securityAssessBoxLaunch(w http.ResponseWriter, r *http.Request,
 	}
 	run, err := secassesssvc.StartBox(s.llmrtJobContext(), secassesssvc.BoxLaunch{
 		RunID: body.RunID, ProjectRoot: ref.Root, ProjectRootHash: body.ProjectRootHash, ProjectName: securityProjectName(ref),
-		Request: gate.Request, Steps: gate.Run, Skipped: gate.Skipped, ScanProfile: scanProfile, RunProfile: runProfile,
+		Request: gate.Request, Steps: gate.Run, Skipped: gate.Skipped, ScanProfile: scanProfile, RunProfile: runProfile, ReviewProfile: reviewProfile,
 		Reported: reported, Tenancy: string(relax.Tenancy), Now: time.Now(),
 	}, s.boxDeps(cfg, reported))
 	switch {
@@ -456,6 +597,13 @@ func (s *Server) securityAssessBoxHeld(r *http.Request, b securityAssessLaunchRe
 			dashapi.PendingLaunchDetail{Label: "App command", Value: heldWords(g.Request.AppStart, 160) + " on port " + strconv.Itoa(g.Request.AppPort), Warn: true},
 			dashapi.PendingLaunchDetail{Label: "Active app scan inside the box", Value: yn(g.Request.DASTAccept), Warn: true})
 	}
+	if g.ReviewBox {
+		in, out, priced := s.boxModelPrice(g.Review.Choice.Model)
+		rows = append(rows,
+			dashapi.PendingLaunchDetail{Label: "Model review", Value: heldWords(g.Review.Choice.Provider.Title+": "+g.Review.Choice.Model, 160), Warn: true},
+			dashapi.PendingLaunchDetail{Label: "Files go to", Value: g.Review.Choice.Provider.Host, Warn: true},
+			dashapi.PendingLaunchDetail{Label: "Model cost", Value: secassess.BoxReviewPlanCost(g.Review.Choice, min(chk.facts.ManifestBytes, int64(secassess.BoxReviewMaxBytes)), priced, in, out)})
+	}
 	rows = append(rows, dashapi.PendingLaunchDetail{Label: "Box minutes at most", Value: strconv.Itoa(g.Minutes)})
 	what := "Observer would copy the project's files into a SandHold sandbox box and scan them there. It starts no agent and uses no model key."
 	if g.Request.RepoURL != "" {
@@ -463,6 +611,11 @@ func (s *Server) securityAssessBoxHeld(r *http.Request, b securityAssessLaunchRe
 	}
 	if g.RunBox {
 		what += " The project's own code would run in a second box, and what it prints is evidence, never a result."
+	}
+	if g.ReviewBox {
+		what = strings.Replace(what, " It starts no agent and uses no model key.", " It starts no agent.", 1)
+		what += " A model review would run in a separate Vault box that holds only a placeholder for the model key (the node puts the real key in for requests to " + g.Review.Choice.Provider.Host +
+			" only); a bounded selection of the files would be sent to that host, and the review is the model's opinion, kept apart from the scanners' findings."
 	}
 	return heldExtra{Card: &heldCard{What: what, Details: rows}}
 }
@@ -491,7 +644,7 @@ func (s *Server) boxDeps(cfg config.Config, reported bool) secassesssvc.BoxDeps 
 	seam := s.boxSeam()
 	d := secassesssvc.BoxDeps{
 		Runs: secassesssvc.Shared(secassesssvc.Path(s.opts.DBPath)), Runners: s.llmrtRunners(), StartToken: seam.StartToken,
-		Execute: boxExecute(seam), Cleanup: seam.Cleanup,
+		Execute: s.boxExecute(seam), Cleanup: seam.Cleanup,
 		OnEnd: func(ctx context.Context, run secassesssvc.Run) {
 			s.securityAssessAudit(ctx, reported, "end", run.ProjectRootHash, "", securityAssessBoxEndDetail(run))
 		},
@@ -504,7 +657,7 @@ func (s *Server) boxDeps(cfg config.Config, reported bool) secassesssvc.BoxDeps 
 }
 
 // boxExecute adapts the seam's runner to the job's executor port.
-func boxExecute(seam *dashapi.Box) func(ctx context.Context, in secassesssvc.BoxExecIn, h secassesssvc.BoxHooks) secassesssvc.BoxExecOut {
+func (s *Server) boxExecute(seam *dashapi.Box) func(ctx context.Context, in secassesssvc.BoxExecIn, h secassesssvc.BoxHooks) secassesssvc.BoxExecOut {
 	return func(ctx context.Context, in secassesssvc.BoxExecIn, h secassesssvc.BoxHooks) secassesssvc.BoxExecOut {
 		steps := make([]string, 0, len(in.Steps))
 		for _, st := range in.Steps {
@@ -513,7 +666,7 @@ func boxExecute(seam *dashapi.Box) func(ctx context.Context, in secassesssvc.Box
 		out := seam.Run(ctx, dashapi.BoxRunIn{
 			RunID: in.RunID, Root: in.ProjectRoot, Steps: steps, Sealed: in.Request.Sealed, TestCommand: in.Request.TestCommand,
 			AppStart: in.Request.AppStart, AppPort: in.Request.AppPort, AppPath: in.Request.AppPath, RepoURL: in.Request.RepoURL,
-			Commit: in.Request.Commit, Nonce: in.Nonce,
+			Commit: in.Request.Commit, ReviewModel: in.Request.ReviewModel, Nonce: in.Nonce,
 		}, dashapi.BoxRunHooks{
 			Start: func(step string) {
 				if h.Start != nil {
@@ -522,14 +675,14 @@ func boxExecute(seam *dashapi.Box) func(ctx context.Context, in secassesssvc.Box
 			},
 			Done: func(raw dashapi.BoxStepRaw) {
 				if h.Done != nil {
-					h.Done(boxRawOf(raw))
+					h.Done(boxRawOf(raw, s.boxReviewCost))
 				}
 			},
 			Upload: h.Upload, Boxes: h.Boxes,
 		})
 		res := secassesssvc.BoxExecOut{StopWhy: out.StopWhy, BoxesGone: out.BoxesGone, RefRoot: out.RefRoot, WitnessJSON: map[string]json.RawMessage{}}
 		for _, wt := range out.Witness {
-			res.Witness = append(res.Witness, secassess.BoxWitness{Box: wt.Box, Isolation: wt.Isolation, Network: wt.Network, Refused: wt.Refused, OOM: wt.OOM, Read: wt.Read, Described: wt.Described})
+			res.Witness = append(res.Witness, secassess.BoxWitness{Box: wt.Box, Isolation: wt.Isolation, Network: wt.Network, Refused: wt.Refused, Swapped: wt.Swapped, OOM: wt.OOM, Read: wt.Read, Described: wt.Described})
 		}
 		for k, v := range out.WitnessJSON {
 			res.WitnessJSON[k] = json.RawMessage(v)
@@ -538,8 +691,17 @@ func boxExecute(seam *dashapi.Box) func(ctx context.Context, in secassesssvc.Box
 	}
 }
 
-// boxRawOf converts the seam's step to the pure core's.
-func boxRawOf(r dashapi.BoxStepRaw) secassess.BoxStepRaw {
+// boxReviewCost prices a review's tokens by the machine's price table.
+func (s *Server) boxReviewCost(model string, promptTokens, completionTokens int64) (usd float64, priced bool) {
+	if s.opts.CostEngine == nil {
+		return 0, false
+	}
+	return s.opts.CostEngine.Compute(model, cost.TokenBundle{Input: promptTokens, Output: completionTokens})
+}
+
+// boxRawOf converts the seam's step to the pure core's. price prices a review's
+// tokens (nil: no figure).
+func boxRawOf(r dashapi.BoxStepRaw, price func(model string, promptTokens, completionTokens int64) (float64, bool)) secassess.BoxStepRaw {
 	out := secassess.BoxStepRaw{
 		Step: secassess.BoxStep(r.Step), Ran: r.Ran, NotRunReason: r.NotRunReason, EngineOutcome: r.EngineOutcome, EngineReason: r.EngineReason,
 		EngineCanary: r.EngineCanary, Engine: r.Engine, Version: r.Version, Digest: r.Digest, Files: r.Files, Seconds: r.Seconds, Notes: r.Notes,
@@ -547,6 +709,26 @@ func boxRawOf(r dashapi.BoxStepRaw) secassess.BoxStepRaw {
 	}
 	for _, f := range r.Findings {
 		out.Findings = append(out.Findings, secassess.BoxFinding{Step: secassess.BoxStep(f.Step), Engine: f.Engine, RuleID: f.RuleID, Level: f.Level, Message: f.Message, Path: f.Path, Line: f.Line, EndLine: f.EndLine, CWE: f.CWE})
+	}
+	if rv := r.Review; rv != nil {
+		rr := &secassess.BoxReviewRaw{
+			Provider: rv.Provider, Host: rv.Host, Model: rv.Model, Served: rv.Served, Summary: rv.Summary, Unstructured: rv.Unstructured,
+			Skipped: rv.Skipped, Bytes: rv.Bytes, Redacted: rv.Redacted, Truncated: rv.Truncated, HTTP: rv.HTTP, KeyIsPlaceholder: rv.KeyIsPlaceholder,
+			Cost: secassess.BoxReviewCost{Paid: rv.Paid, Free: rv.Free, PromptTokens: rv.PromptTokens, CompletionTokens: rv.CompletionTokens},
+		}
+		// A figure is shown only for a keyed model the table knows; a free model has none.
+		if price != nil && rv.Paid && !rv.Free && (rv.PromptTokens > 0 || rv.CompletionTokens > 0) {
+			if usd, ok := price(rv.Model, rv.PromptTokens, rv.CompletionTokens); ok {
+				rr.Cost.Priced, rr.Cost.USD = true, usd
+			}
+		}
+		for _, c := range rv.Comments {
+			rr.Comments = append(rr.Comments, secassess.BoxReviewComment{Path: c.Path, Line: c.Line, Severity: c.Severity, Text: c.Text})
+		}
+		for _, f := range rv.Seen {
+			rr.Seen = append(rr.Seen, secassess.BoxReviewSeen{Path: f.Path, Lines: f.Lines})
+		}
+		out.Review = rr
 	}
 	return out
 }
@@ -612,6 +794,11 @@ type securityAssessBoxStepRowJS struct {
 	Ignored  int    `json:"ignored,omitempty"`
 	Engine   string `json:"engine,omitempty"`
 	Version  string `json:"version,omitempty"`
+	// Model, Comments and CostWords are the review step's: the model, how many
+	// model comments were kept (never counted as findings) and what the call cost.
+	Model     string `json:"model,omitempty"`
+	Comments  int    `json:"comments,omitempty"`
+	CostWords string `json:"cost_words,omitempty"`
 }
 
 // securityAssessBoxJS is a box run's part of the runs list: the plan's steps, the
@@ -660,16 +847,33 @@ func securityAssessBoxView(r secassesssvc.Run, reg *secassesssvc.Runners) *secur
 		js.EndedAt = &t
 	}
 	for _, x := range bx.Results {
-		js.Results = append(js.Results, securityAssessBoxStepRowJS{
+		row := securityAssessBoxStepRowJS{
 			Step: x.Step, Status: x.Status, Reason: x.Reason, Words: secassess.BoxStatusWordsCount(secassess.BoxStatus(x.Status), x.Reason, x.Findings),
 			Findings: x.Findings, Ignored: x.Ignored, Engine: x.Engine, Version: x.Version,
-		})
+		}
+		if x.Step == string(secassess.BoxReview) {
+			row.Model, row.Comments = x.Model, x.Comments
+			row.Words = secassess.BoxStatusWordsCount(secassess.BoxStatus(x.Status), x.Reason, x.Comments)
+			if x.Cost != nil {
+				row.CostWords = secassess.BoxReviewCostWords(boxProviderTitle(bx.ReviewModel), *x.Cost)
+			}
+		}
+		js.Results = append(js.Results, row)
 	}
 	if done, planned, live := reg.Progress(r.ID); live {
 		js.Done, js.Live = done, true
 		_ = planned
 	}
 	return js
+}
+
+// boxProviderTitle is the title of the provider a "provider:model" names ("the
+// provider" when it names none the table knows).
+func boxProviderTitle(model string) string {
+	if c, bad := secassess.BoxParseReviewModel(model); bad == "" {
+		return c.Provider.Title
+	}
+	return "the provider"
 }
 
 // ---- stop, delete-data ----
@@ -710,6 +914,32 @@ func (s *Server) handleSecurityAssessBoxProfiles(w http.ResponseWriter, r *http.
 	seam := s.boxSeam()
 	if seam == nil || seam.OfferProfiles == nil {
 		writeSecurityAssessRefusal(w, http.StatusServiceUnavailable, "", codeBoxUnavailable, boxUnavailableWords)
+		return
+	}
+	var body struct {
+		// Review names a provider whose review profile is to be made (it links the
+		// model key, bound to the provider's host); empty makes the scan, run and fetch
+		// profiles.
+		Review string `json:"review"`
+	}
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	if body.Review != "" {
+		p, known := secassess.BoxReviewProviderByID(body.Review)
+		if !known || p.Free || seam.OfferReviewProfile == nil {
+			writeSecurityAssessRefusal(w, http.StatusBadRequest, "B14", secassess.BoxRefusalReviewBadModel, "That is not a provider a review box can call.")
+			return
+		}
+		res, err := seam.OfferReviewProfile(r.Context(), p.ID)
+		if err != nil {
+			writeJSONStatus(w, http.StatusConflict, map[string]any{"error": secassess.CleanText(err.Error(), 300), "code": codeBoxUnavailable, "profiles": []dashapi.BoxProfileResult{res}})
+			return
+		}
+		writeJSON(w, securityAssessBoxProfilesJS{Results: []dashapi.BoxProfileResult{res}})
 		return
 	}
 	res, err := seam.OfferProfiles(r.Context())

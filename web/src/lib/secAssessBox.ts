@@ -5,7 +5,9 @@
 // Nothing here decides a rule. The server's rules (B1 to B13) say whether a plan
 // can start; this file carries the answer and the closed words. A static scan that
 // found nothing reads "none reported", never "clean", and a step that ran the
-// project's own code reads "observed": evidence from code that could have lied.
+// project's own code reads "observed": evidence from code that could have lied. The
+// model review (W3) reads "model comments", labelled as a model's opinion and kept
+// apart from findings.
 import type { Tone } from "../../../shared/lib/tone.ts";
 
 export const BOX_KIND = "box_assessment";
@@ -39,7 +41,43 @@ export type BoxRequest = {
   dast_accept?: boolean;
   repo_url?: string;
   commit?: string;
+  review_model?: string;
+  review_confirm?: boolean;
   confirm?: string;
+};
+
+/** One model a provider suggests. */
+export type BoxReviewModel = { id: string; label: string };
+
+/** One review provider as the picker shows it: where its key stands on the node, never a key. */
+export type BoxReviewProvider = {
+  id: string;
+  title: string;
+  host: string;
+  secret?: string;
+  free?: boolean;
+  models: BoxReviewModel[];
+  /** "ready", "missing", "plain", "wrong_host" or "unsupported". */
+  key: string;
+  key_words: string;
+  profile: BoxProfile;
+  can_offer_profile: boolean;
+};
+
+/** The plan's review block: the choice as the server read it, what it sends and what it costs. */
+export type BoxReviewPlan = {
+  model?: string;
+  provider?: string;
+  host?: string;
+  model_id?: string;
+  words: string;
+  cost_words?: string;
+  paid?: boolean;
+  free?: boolean;
+  priced?: boolean;
+  max_usd?: number;
+  providers: BoxReviewProvider[];
+  limits: string[];
 };
 
 /** The plan's "box" block. */
@@ -63,6 +101,8 @@ export type BoxPlan = {
   scan_box: boolean;
   run_box: boolean;
   fetch_box: boolean;
+  review_box: boolean;
+  review: BoxReviewPlan;
   tier: string;
   measures: string[];
   remote_clone_allowed: boolean;
@@ -77,6 +117,10 @@ export type BoxStepRow = {
   ignored?: number;
   engine?: string;
   version?: string;
+  /** The review step's: the model, how many model comments were kept (never findings) and what the call cost. */
+  model?: string;
+  comments?: number;
+  cost_words?: string;
 };
 
 /** A box run's part of the runs list. */
@@ -115,7 +159,14 @@ export type BoxForm = {
   dastAccept: boolean;
   repoUrl: string;
   commit: string;
+  /** The model review: the provider's id, the model id and the tick that the selected files go to that provider. */
+  reviewProvider: string;
+  reviewModel: string;
+  reviewConfirm: boolean;
 };
+
+/** The model review step's id. */
+export const BOX_REVIEW_STEP = "review";
 
 /** The steps a plan with no choice runs (the server's default steps). Dependencies and Infrastructure code do not run in a box in this version. */
 export const BOX_DEFAULT_STEPS: readonly string[] = ["sast", "secrets"];
@@ -135,6 +186,9 @@ export const BOX_FORM_EMPTY: BoxForm = {
   dastAccept: false,
   repoUrl: "",
   commit: "",
+  reviewProvider: "",
+  reviewModel: "",
+  reviewConfirm: false,
 };
 
 /** The steps that start the project's own code (they need a run box and a tick). */
@@ -142,6 +196,18 @@ export const BOX_RUN_STEPS: readonly string[] = ["tests", "dast"];
 
 export function boxRunsCode(steps: readonly string[]): boolean {
   return steps.some((s) => BOX_RUN_STEPS.includes(s));
+}
+
+/** Whether the form asks for the model review. */
+export function boxReviews(form: Pick<BoxForm, "steps">): boolean {
+  return form.steps.includes(BOX_REVIEW_STEP);
+}
+
+/** The model the form names, as the server reads it ("provider:model"); "" until both are typed. */
+export function boxReviewModelParam(form: Pick<BoxForm, "reviewProvider" | "reviewModel">): string {
+  const p = form.reviewProvider.trim();
+  const m = form.reviewModel.trim();
+  return p && m ? `${p}:${m}` : "";
 }
 
 /** The plan's address: one GET of the kind's plan with the choices as typed. A field a chosen step does not use is not sent. */
@@ -160,6 +226,11 @@ export function boxPlanPath(base: string, projectHash: string, form: BoxForm, no
   if (form.source === "repo") {
     if (form.repoUrl.trim()) q.set("repo_url", form.repoUrl.trim());
     if (form.commit.trim()) q.set("commit", form.commit.trim());
+  }
+  if (boxReviews(form)) {
+    const m = boxReviewModelParam(form);
+    if (m) q.set("review_model", m);
+    if (form.reviewConfirm) q.set("review_confirm", "1");
   }
   q.set("n", nonce);
   return `${base}?${q.toString()}`;
@@ -182,6 +253,11 @@ export function boxLaunchBody(projectHash: string, runId: string, form: BoxForm,
     if (form.repoUrl.trim()) box.repo_url = form.repoUrl.trim();
     if (form.commit.trim()) box.commit = form.commit.trim();
   }
+  if (boxReviews(form)) {
+    const m = boxReviewModelParam(form);
+    if (m) box.review_model = m;
+    if (form.reviewConfirm) box.review_confirm = true;
+  }
   return { assessment: BOX_KIND, project_root_hash: projectHash, run_id: runId, box };
 }
 
@@ -192,6 +268,38 @@ export function boxMissingProfiles(box: BoxPlan, form: BoxForm): BoxProfile[] {
   if (!box.run.exists) out.push(box.run);
   if (form.source === "repo" && !box.fetch.exists) out.push(box.fetch);
   return out;
+}
+
+/** The provider the form picked, as the plan lists it (undefined until one is picked). */
+export function boxReviewProvider(box: BoxPlan, form: Pick<BoxForm, "reviewProvider">): BoxReviewProvider | undefined {
+  return box.review.providers.find((p) => p.id === form.reviewProvider);
+}
+
+/** The providers a review box can call: the ones whose models need no key and answer only the provider's own client are listed by the server but not offered. */
+export function boxReviewChoices(box: BoxPlan): BoxReviewProvider[] {
+  return box.review.providers.filter((p) => !p.free);
+}
+
+/** What the review needs from the person before it can start, in one sentence ("" when nothing is missing). */
+export function boxReviewWaiting(box: BoxPlan, form: BoxForm): string {
+  if (!boxReviews(form)) return "";
+  if (!form.reviewProvider) return "Pick the provider of the model that writes the review.";
+  if (!form.reviewModel.trim()) return "Pick or type the model that writes the review.";
+  const p = boxReviewProvider(box, form);
+  if (p && !form.reviewConfirm) return `Tick that the selected files go to ${p.host}.`;
+  return "";
+}
+
+/** Whether the picked provider's review profile is missing and can be made now (the key is bound to its host). */
+export function boxReviewProfileOffer(box: BoxPlan, form: BoxForm): BoxReviewProvider | undefined {
+  if (!boxReviews(form)) return undefined;
+  const p = boxReviewProvider(box, form);
+  return p && p.can_offer_profile ? p : undefined;
+}
+
+/** The sentence under the model picker: where the key stands, so a person knows what to do next. */
+export function boxReviewKeyWords(p: BoxReviewProvider | undefined): string {
+  return p ? p.key_words : "";
 }
 
 /** One profile the daemon made, found or could not make (the answer of the profile offer). */
@@ -251,6 +359,8 @@ export function boxStatusTone(status: string): Tone {
       return "info";
     case "observed":
       return "neutral";
+    case "reviewed":
+      return "info";
     case "unknown":
       return "warn";
     default:
@@ -264,6 +374,7 @@ export const BOX_STATUS_LABEL: Readonly<Record<string, string>> = {
   unknown: "Unknown",
   not_run: "Not run",
   observed: "Observed",
+  reviewed: "Model review",
 };
 
 export function boxStatusLabel(status: string): string {
@@ -278,8 +389,10 @@ export function boxRunLine(b: AssessBoxRun): string {
   }
   const found = b.results.reduce((n, r) => n + (r.status === "found" ? r.findings : 0), 0);
   const unknown = b.results.filter((r) => r.status === "unknown" || r.status === "not_run").length;
+  const comments = b.results.reduce((n, r) => n + (r.status === "reviewed" ? (r.comments ?? 0) : 0), 0);
   const parts = [`${b.results.length} ${b.results.length === 1 ? "step" : "steps"}`];
   if (found > 0) parts.push(`${found} ${found === 1 ? "finding" : "findings"}`);
+  if (comments > 0) parts.push(`${comments} model ${comments === 1 ? "comment" : "comments"}, not findings`);
   if (unknown > 0) parts.push(`${unknown} not counted`);
   return parts.join(", ");
 }

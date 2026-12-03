@@ -3,7 +3,9 @@ import { boxBytes, boxGoneWords, boxRunLine, boxSourceLine, boxStatusLabel, boxS
 
 // AssessBoxRunDetail is a box assessment run's part of a row of the runs list: the
 // plan's steps while the job goes, and once it ended each step with its status in
-// closed words and the node's own word on the boxes. A static scan that reported
+// closed words and the node's own word on the boxes. The model review row says it is
+// model-generated, how many comments were kept (never counted as findings) and what the
+// call cost, as it is (paid for a keyed model, free for a free one). A static scan that reported
 // nothing says "None reported" (never "clean"); a step that ran the project's code
 // says "Observed". Counts and words only: no path, no finding text, no command; a repository run names the address and commit it was asked for.
 
@@ -36,9 +38,16 @@ export function AssessBoxRunDetail({ box }: { box: AssessBoxRun }) {
               <Pill variant={boxStatusTone(r.status)} case="none">
                 {boxStatusLabel(r.status)}
               </Pill>
+              {r.step === "review" && (
+                <Pill variant="info" case="none">
+                  Model-generated
+                </Pill>
+              )}
               <span className="min-w-0 break-words text-fg-2">{r.words}</span>
+              {r.model && <span className="break-all text-fg-3">{r.model}</span>}
               {r.findings > 0 && <span className="text-fg-3">{`${r.findings} ${r.findings === 1 ? "finding" : "findings"}`}</span>}
               {r.engine && <span className="text-fg-3">{`${r.engine}${r.version ? ` ${r.version}` : ""}`}</span>}
+              {r.cost_words && <span className="basis-full break-words text-fg-3" data-testid="assess-run-box-cost">{r.cost_words}</span>}
             </li>
           ))}
         </ul>

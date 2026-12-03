@@ -101,6 +101,9 @@ type BoxStepResult struct {
 	Evidence []string `json:"evidence,omitempty"`
 	// Notes are plain sentences Observer's own code wrote about how the step ran.
 	Notes []string `json:"notes,omitempty"`
+	// Review is the model's review (the review step only). Its comments are never in
+	// Findings: a model's opinion is not a scanner's finding.
+	Review *BoxReviewResult `json:"review,omitempty"`
 }
 
 // BoxJudgeIn is what the judgement of a static scan reads.
@@ -236,7 +239,11 @@ type BoxWitness struct {
 	Network   string `json:"network,omitempty"`
 	// Refused is how many network connections the node refused; OOM says a
 	// process was stopped for memory; Read says the report was read.
-	Refused int  `json:"refused,omitempty"`
+	Refused int `json:"refused,omitempty"`
+	// Swapped is how many requests the node's egress gateway put a bound secret's real
+	// value in for its placeholder: the node's own count, from outside the box, that the
+	// review box's key was swapped in on the wire and never held by the box.
+	Swapped int  `json:"swapped,omitempty"`
 	OOM     bool `json:"oom,omitempty"`
 	Read    bool `json:"read"`
 	// Described is how the node said the box runs.
@@ -313,16 +320,57 @@ func BoxReasonWords(code string) string {
 	case "scan_incomplete":
 		return "part of the files could not be read in full, so the result is not counted"
 	}
+	if w, ok := boxReviewReasonWords(code); ok {
+		return w
+	}
 	return strings.ReplaceAll(code, "_", " ")
+}
+
+// boxReviewReasonWords is the sentence of a closed reason code of the model review
+// step; the second result is false for a code that is not one of its own.
+func boxReviewReasonWords(code string) (string, bool) {
+	switch code {
+	case "key_absent":
+		return "the review box has no key variable, so its profile does not link the model's secret", true
+	case "key_not_placeholder":
+		return "the review box held a real key, not the node's placeholder, so nothing was sent", true
+	case "model_unreachable":
+		return "the model's host could not be reached from the review box", true
+	case "model_key_refused":
+		return "the model's host refused the key", true
+	case "model_rate_limited":
+		return "the model's host asked for fewer requests", true
+	case "model_bad_request":
+		return "the model's host did not accept the request (check the model id)", true
+	case "model_unavailable":
+		return "the model's host had an error", true
+	case "model_unreadable":
+		return "the model's answer could not be read", true
+	case "model_refused":
+		return "the model declined to answer", true
+	case "review_no_model":
+		return "the review had no model it could use", true
+	case "model_empty_answer":
+		return "the model answered with nothing to keep", true
+	case "review_no_files":
+		return "no file qualified for the review", true
+	case BoxRefusalReviewProfile:
+		return "the review profile is missing on the node", true
+	}
+	return "", false
 }
 
 // BoxStatusWords is the sentence of a status.
 func BoxStatusWords(r BoxStepResult) string {
+	if r.Review != nil {
+		return BoxStatusWordsCount(r.Status, r.Reason, len(r.Review.Comments))
+	}
 	return BoxStatusWordsCount(r.Status, r.Reason, len(r.Findings))
 }
 
 // BoxStatusWordsCount is BoxStatusWords for a step known by its status, reason and
-// how many findings it kept (the run record keeps the count, not the findings).
+// how many findings it kept (the run record keeps the count, not the findings); for
+// the review step the count is its model comments.
 func BoxStatusWordsCount(status BoxStatus, reason string, findings int) string {
 	switch status {
 	case BoxStatusFound:
@@ -335,6 +383,8 @@ func BoxStatusWordsCount(status BoxStatus, reason string, findings int) string {
 		return "not run: " + BoxReasonWords(reason)
 	case BoxStatusObserved:
 		return "observed in the box"
+	case BoxStatusReviewed:
+		return strconv.Itoa(findings) + " model comments (not scanner findings)"
 	}
 	return string(status)
 }
@@ -382,6 +432,7 @@ func BoxReportMarkdown(d BoxDoc, redact func(string) string) string {
 	boxWriteFindings(&b, d, redact)
 	boxWriteNotes(&b, d)
 	observed := boxWriteObserved(&b, d, redact)
+	boxWriteReview(&b, d, redact)
 	boxWriteWitness(&b, d)
 	b.WriteString("\n## What this does not show\n\n")
 	for _, l := range BoxScanLimits {
@@ -389,6 +440,11 @@ func BoxReportMarkdown(d BoxDoc, redact func(string) string) string {
 	}
 	if observed {
 		for _, l := range BoxObservedLimits {
+			b.WriteString("- " + l + "\n")
+		}
+	}
+	if boxReviewOf(d) != nil {
+		for _, l := range BoxReviewLimits {
 			b.WriteString("- " + l + "\n")
 		}
 	}
@@ -415,7 +471,12 @@ func boxWriteHead(b *strings.Builder, d BoxDoc) {
 	if d.Source == "repository" {
 		fmt.Fprintf(b, "Observer fetched `%s` at commit `%s` in a SandHold box that reaches only the git hosts, brought the files back, deleted that box, copied them into a second box with no network and ran its own scanners there.", boxCell(d.Repo), boxCell(d.Commit))
 	} else {
-		fmt.Fprintf(b, "Observer copied %d files (%s) of this project into a SandHold box and ran its own scanners there.", d.Files, boxBytes(d.Bytes))
+		if d.Files == 0 {
+			// Nothing went into a scan or run box: the steps that ran, ran on this machine (and the model review's selection, if any, is described in its own section).
+			b.WriteString("Observer ran its own detectors over this project's files on this machine; no file was copied into a scan or run box.")
+		} else {
+			fmt.Fprintf(b, "Observer copied %d files (%s) of this project into a SandHold box and ran its own scanners there.", d.Files, boxBytes(d.Bytes))
+		}
 		if d.Excluded > 0 {
 			fmt.Fprintf(b, " %d files stayed home (no .git, no credential-shaped files, no links).", d.Excluded)
 		}
@@ -423,6 +484,24 @@ func boxWriteHead(b *strings.Builder, d BoxDoc) {
 	iso := "Vault"
 	if d.Sealed {
 		iso = "Sealed"
+	}
+	scanBoxes := d.Files > 0 || d.Source == "repository"
+	if r := boxReviewOf(d); r != nil {
+		host := boxCell(orWordBox(r.Host, "the model's host"))
+		lead := " The boxes are " + iso + " boxes; no agent ran. The scan and run boxes got no model key, sign-in file or cloud credential. A separate review box"
+		if !scanBoxes {
+			lead = " No agent ran, and no scan or run box was made. The review box is a " + iso + " box; it"
+		}
+		if r.KeyIsPlaceholder {
+			fmt.Fprintf(b, "%s got one model key as a placeholder only: the node put the real key in for requests to %s and nowhere else, so the box never held it.\n\n", lead, host)
+		} else {
+			fmt.Fprintf(b, "%s was made for the model review; no request left it with a key.\n\n", lead)
+		}
+		return
+	}
+	if !scanBoxes {
+		b.WriteString(" No agent ran, and no model key, sign-in file or cloud credential went anywhere.\n\n")
+		return
 	}
 	fmt.Fprintf(b, " The box is a %s box; no agent ran and no model key, sign-in file or cloud credential went into it.\n\n", iso)
 }
@@ -432,7 +511,7 @@ func boxWriteSteps(b *strings.Builder, d BoxDoc) {
 	b.WriteString("## Result by step\n\n| Step | Where | Result |\n|---|---|---|\n")
 	for _, r := range d.Steps {
 		row, _ := BoxStepByID(string(r.Step))
-		where := map[BoxWhere]string{BoxInScanBox: "scan box", BoxInRunBox: "run box", BoxOnDaemon: "this machine"}[row.Where]
+		where := map[BoxWhere]string{BoxInScanBox: "scan box", BoxInRunBox: "run box", BoxInReviewBox: "review box", BoxOnDaemon: "this machine"}[row.Where]
 		eng := ""
 		if r.Engine != "" {
 			eng = " (" + boxCell(r.Engine)
@@ -535,6 +614,92 @@ func boxWriteObserved(b *strings.Builder, d BoxDoc, redact func(string) string) 
 	return observed
 }
 
+// boxReviewOf returns the model review of a document: the review step's result, when
+// the step carries one.
+func boxReviewOf(d BoxDoc) *BoxReviewResult {
+	for _, r := range d.Steps {
+		if r.Step == BoxReview && r.Review != nil {
+			return r.Review
+		}
+	}
+	return nil
+}
+
+// boxWriteReview writes the model-generated review, apart from everything above it:
+// its own heading says a model wrote it, its comments are not findings, and what it
+// cost is said as it is.
+func boxWriteReview(b *strings.Builder, d BoxDoc, redact func(string) string) {
+	var step *BoxStepResult
+	for i := range d.Steps {
+		if d.Steps[i].Step == BoxReview {
+			step = &d.Steps[i]
+		}
+	}
+	if step == nil {
+		return
+	}
+	b.WriteString("\n## Model-generated review (not a scanner result)\n\n")
+	r := step.Review
+	if r == nil {
+		b.WriteString("The review did not run: " + boxCell(BoxStatusWords(*step)) + ".\n")
+		return
+	}
+	prov := boxCell(orWordBox(r.Provider, "a provider"))
+	fmt.Fprintf(b, "A model wrote this section: `%s` through %s (%s). It is the model's opinion of the files it was shown, kept apart from the scanners' findings above, and it is not part of findings.sarif.\n\n", boxFence(r.Model), prov, boxCell(r.Host))
+	if step.Status != BoxStatusReviewed {
+		b.WriteString("The review gave no answer to keep: " + boxCell(BoxStatusWords(*step)) + ".\n\n")
+	} else {
+		if r.Summary != "" {
+			b.WriteString("**Summary (written by the model):** " + boxCell(redact(r.Summary)) + "\n\n")
+		}
+		if len(r.Comments) == 0 {
+			b.WriteString("The model made no comment that cites a place in the files it was shown.\n\n")
+		}
+		cs := append([]BoxReviewComment(nil), r.Comments...)
+		sort.SliceStable(cs, func(i, j int) bool { return boxSeverityRank(cs[i].Severity) < boxSeverityRank(cs[j].Severity) })
+		for _, c := range cs {
+			fmt.Fprintf(b, "- `%s:%d` (%s, the model's rating) %s\n", boxFence(c.Path), c.Line, boxCell(c.Severity), boxCell(redact(c.Text)))
+		}
+		if len(cs) > 0 {
+			b.WriteString("\n")
+		}
+		n := 0
+		for _, c := range r.Dropped {
+			n += c
+		}
+		if n > 0 {
+			fmt.Fprintf(b, "%d model comments were dropped because they cited a file or line the model was not shown, or were too many.\n\n", n)
+		}
+		if r.Truncated {
+			b.WriteString("The model's reply was cut at the length limit.\n\n")
+		}
+	}
+	fmt.Fprintf(b, "Files the model saw: %d (%s of text, checked for secrets before sending).", len(r.Seen), boxBytes(r.Bytes))
+	if r.Redacted > 0 {
+		fmt.Fprintf(b, " %d of them had a secret-shaped value replaced first.", r.Redacted)
+	}
+	if len(r.Skipped) > 0 {
+		var parts []string
+		for k, v := range r.Skipped {
+			parts = append(parts, fmt.Sprintf("%d %s", v, boxSkipWords(k)))
+		}
+		sort.Strings(parts)
+		b.WriteString(" Left out: " + boxCell(strings.Join(parts, "; ")) + ".")
+	}
+	b.WriteString("\n\n")
+	for i, s := range r.Seen {
+		if i == 40 {
+			fmt.Fprintf(b, "- and %d more\n", len(r.Seen)-40)
+			break
+		}
+		fmt.Fprintf(b, "- `%s`\n", boxFence(s.Path))
+	}
+	if len(r.Seen) > 0 {
+		b.WriteString("\n")
+	}
+	b.WriteString("Cost: " + boxCell(BoxReviewCostWords(prov, r.Cost)) + "\n")
+}
+
 // boxWriteWitness writes the node's own word on each box, and that every box was
 // deleted.
 func boxWriteWitness(b *strings.Builder, d BoxDoc) {
@@ -547,6 +712,9 @@ func boxWriteWitness(b *strings.Builder, d BoxDoc) {
 			}
 			if w.Read {
 				line += ". The node's own report says isolation " + orWordBox(boxCell(w.Isolation), "not stated") + ", network " + orWordBox(boxCell(w.Network), "not stated") + ", " + strconv.Itoa(w.Refused) + " refused connections"
+				if w.Swapped > 0 {
+					line += ", and the node's gateway swapped the model key's placeholder for the real key on " + strconv.Itoa(w.Swapped) + " request" + map[bool]string{true: "s", false: ""}[w.Swapped != 1] + " (the box never held it)"
+				}
 				if w.OOM {
 					line += ", and a process stopped for memory"
 				}
