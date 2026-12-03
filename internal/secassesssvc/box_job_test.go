@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -429,5 +430,124 @@ func TestBoxJobKeepsAModelReviewApartFromTheFindings(t *testing.T) {
 	data, _ := json.Marshal(r.Box)
 	if strings.Contains(string(data), "eval runs request data") || strings.Contains(string(data), "eval of input") {
 		t.Errorf("the record holds the model's words: %s", data)
+	}
+}
+
+// Q6a: the host's reason for refusing the request is kept in the run row and the report, with
+// the key, a masked key and the placeholder replaced.
+func TestBoxJobKeepsWhyTheHostRefusedInTheRowAndReportWithoutTheKey(t *testing.T) {
+	const key = "nvapi-Zk3Jq9Lm0Pq2Rs4Tu6Vw8Xy1Za3Bc5Dd7Ee9Ff"
+	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
+		h.Start(secassess.BoxReview)
+		h.Done(secassess.BoxStepRaw{Step: secassess.BoxReview, Ran: true, EngineReason: "model_key_refused", Review: &secassess.BoxReviewRaw{
+			Provider: "nvidia", Host: "integrate.api.nvidia.com", Model: "nvidia/x", KeyIsPlaceholder: true, HTTP: 403,
+			Seen:        []secassess.BoxReviewSeen{{Path: "app.py", Lines: 8}},
+			Cost:        secassess.BoxReviewCost{Paid: true},
+			HostMessage: "Authorization failed for " + key + " (nvapi-Zk***...9Ff) sandhold-ph-0f1e2d3c4b5a6978",
+		}})
+		return BoxExecOut{BoxesGone: true}
+	})
+	l := e.launch(secassess.BoxReview)
+	l.Request.ReviewModel, l.ReviewProfile = "nvidia:nvidia/x", "assess-review-nvidia"
+	if _, err := StartBox(context.Background(), l, e.deps); err != nil {
+		t.Fatal(err)
+	}
+	r := waitEnded(t, e)
+	s := r.Box.Results[0]
+	if s.Status != string(secassess.BoxStatusUnknown) || s.Reason != "model_key_refused" || s.HostHTTP != 403 || !strings.Contains(s.HostMessage, "Authorization failed") {
+		t.Fatalf("%+v", s)
+	}
+	rep, err := ReadResult(e.root, secassess.ResultPaths(boxRunID).Report, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rep), "The host answered HTTP 403 and said: Authorization failed") || !strings.Contains(string(rep), "the model's host refused the key") {
+		t.Errorf("the report does not say why:\n%s", rep)
+	}
+	data, _ := json.Marshal(r.Box)
+	for _, bad := range []string{key, "Zk3Jq9", "9Ff)", "sandhold-ph-", "0f1e2d3c"} {
+		if strings.Contains(string(rep), bad) || strings.Contains(string(data), bad) {
+			t.Errorf("%q is in the report or the run row", bad)
+		}
+	}
+	// The raw checkpoint of a run that refused keeps what the step handed over (already scrubbed by the runner).
+	if got := ReadBoxRaw(e.runs.Side(), boxRunID); len(got) == 0 {
+		t.Error("no checkpoint")
+	}
+}
+
+// Q6c: a step that ran on this machine copied no file into a box, and the row still says how many
+// files it read; the review's count is the files it was shown.
+func TestBoxJobKeepsTheTrueFileCountOfStepsThatRanOnThisMachine(t *testing.T) {
+	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
+		h.Start(secassess.BoxSecrets)
+		h.Done(secassess.BoxStepRaw{Step: secassess.BoxSecrets, Ran: true, EngineOutcome: "clean", EngineCanary: true, Engine: "Observer detectors", Files: 2179})
+		h.Start(secassess.BoxReview)
+		h.Done(secassess.BoxStepRaw{Step: secassess.BoxReview, Ran: true, Review: &secassess.BoxReviewRaw{
+			Provider: "nvidia", Host: "h", Model: "nvidia/x", Summary: "fine", KeyIsPlaceholder: true,
+			Seen: []secassess.BoxReviewSeen{{Path: "app.py", Lines: 8}, {Path: "b.py", Lines: 1}}, Cost: secassess.BoxReviewCost{Paid: true},
+		}})
+		return BoxExecOut{BoxesGone: true}
+	})
+	l := e.launch(secassess.BoxSecrets, secassess.BoxReview)
+	l.Request.ReviewModel, l.ReviewProfile = "nvidia:nvidia/x", "assess-review-nvidia"
+	if _, err := StartBox(context.Background(), l, e.deps); err != nil {
+		t.Fatal(err)
+	}
+	r := waitEnded(t, e)
+	if r.Box.Files != 0 {
+		t.Errorf("no file was copied into a box: %d", r.Box.Files)
+	}
+	var got []string
+	for _, s := range r.Box.Results {
+		got = append(got, s.Step+"="+strconv.Itoa(s.Files))
+	}
+	if strings.Join(got, ",") != "secrets=2179,review=2" {
+		t.Errorf("rows: %v", got)
+	}
+	rep, err := ReadResult(e.root, secassess.ResultPaths(boxRunID).Report, 1<<20)
+	if err != nil || !strings.Contains(string(rep), "ran its own detectors over 2179 of this project's files on this machine; no file was copied into a scan or run box") {
+		t.Errorf("%v\n%s", err, rep)
+	}
+}
+
+// Q6d: a folder inside the project is the run's root: it is in the record, reaches the executor, the
+// places findings cite are checked against that folder, and the report says so.
+func TestBoxJobUsesAFolderInsideTheProjectAsItsRoot(t *testing.T) {
+	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
+		if in.Request.Subdir != "crates/app" || in.ProjectRoot == "" {
+			t.Errorf("the executor was not told the folder: %+v", in)
+		}
+		h.Upload(1, 16, 0)
+		h.Start(secassess.BoxSAST)
+		h.Done(secassess.BoxStepRaw{Step: secassess.BoxSAST, Ran: true, EngineOutcome: "findings", EngineCanary: true, Engine: "opengrep", Version: "1.30.1", Findings: []secassess.BoxFinding{
+			{Path: "main.py", RuleID: "python.eval-request-input", Level: "error", Line: 2, Message: "eval of request input"}, // in the folder
+			{Path: "app.py", RuleID: "python.eval-request-input", Level: "error", Line: 3},                                    // only at the project's root
+			canaryRaw(t, in.Nonce),
+		}})
+		return BoxExecOut{BoxesGone: true}
+	})
+	if err := os.MkdirAll(filepath.Join(e.root, "crates", "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.root, "crates", "app", "main.py"), []byte("a\nb\nc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := e.launch(secassess.BoxSAST)
+	l.Request.Subdir = "crates/app"
+	run, err := StartBox(context.Background(), l, e.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Box.Subdir != "crates/app" || run.Box.Source != "folder" {
+		t.Fatalf("%+v", run.Box)
+	}
+	r := waitEnded(t, e)
+	if len(r.Box.Results) != 1 || r.Box.Results[0].Findings != 1 {
+		t.Fatalf("a finding that cites a place outside the folder was kept, or the one inside was dropped: %+v", r.Box.Results)
+	}
+	rep, err := ReadResult(e.root, secassess.ResultPaths(boxRunID).Report, 1<<20)
+	if err != nil || !strings.Contains(string(rep), "the folder `crates/app` inside the project as its root") || !strings.Contains(string(rep), "main.py") || strings.Contains(string(rep), "`app.py`") {
+		t.Errorf("%v\n%s", err, rep)
 	}
 }

@@ -236,9 +236,38 @@ type BoxRequest struct {
 	// the tick that the selected files go to that provider (W3).
 	ReviewModel   string `json:"review_model,omitempty"`
 	ReviewConfirm bool   `json:"review_confirm,omitempty"`
+	// Subdir is a folder inside the project, slash-separated and relative to its root,
+	// that the run uses as its root instead of the whole project (Q6d): only that folder's
+	// files are scanned, copied and reviewed, and paths in the report are relative to it.
+	// "" is the whole project. It applies to the project's own folder, not to a repository.
+	Subdir string `json:"subdir,omitempty"`
 	// Confirm is the upload scope key the plan showed (a launch only): a stale
 	// plan, or a body an agent assembled, does not match it.
 	Confirm string `json:"confirm,omitempty"`
+}
+
+// BoxCleanSubdir cleans a folder inside a project: slashes, no "./" start, no "..", no
+// absolute path, no .git folder, no control character. The second result is false for a
+// path that is not a folder inside the project; "" and "." read as the whole project.
+func BoxCleanSubdir(s string) (string, bool) {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\\", "/"))
+	if s == "" || s == "." || s == "./" {
+		return "", true
+	}
+	if len(s) > 300 || strings.HasPrefix(s, "/") || strings.ContainsAny(s, "\x00\n\r") {
+		return "", false
+	}
+	var parts []string
+	for _, p := range strings.Split(s, "/") {
+		switch p {
+		case "", ".":
+			continue
+		case "..", ".git":
+			return "", false
+		}
+		parts = append(parts, p)
+	}
+	return strings.Join(parts, "/"), true
 }
 
 // BoxEngineFact says whether a step's program can be used now.
@@ -420,6 +449,9 @@ func BoxNormalize(req BoxRequest) (BoxRequest, string) {
 	req.TestCommand, req.AppStart = strings.TrimSpace(req.TestCommand), strings.TrimSpace(req.AppStart)
 	req.AppPath, req.RepoURL, req.Commit = strings.TrimSpace(req.AppPath), strings.TrimSpace(req.RepoURL), strings.ToLower(strings.TrimSpace(req.Commit))
 	req.ReviewModel = strings.TrimSpace(req.ReviewModel)
+	if c, ok := BoxCleanSubdir(req.Subdir); ok {
+		req.Subdir = c
+	}
 	want := map[string]bool{}
 	if len(req.Steps) == 0 {
 		for _, r := range boxSteps {
@@ -545,6 +577,14 @@ func boxCheckSource(f BoxFacts, req BoxRequest, bad string) (BoxGate, bool) {
 		return boxRefuse("B2", BoxRefusalNoSteps, "Pick at least one step.", req), true
 	}
 	local := boxIsLocal(req)
+	if req.Subdir != "" {
+		if c, ok := BoxCleanSubdir(req.Subdir); !ok || c != req.Subdir {
+			return boxRefuse("B4", BoxRefusalUpload, "That is not a folder inside the project: write it relative to the project's root, with no .. and no .git.", req), true
+		}
+		if !local {
+			return boxRefuse("B3", BoxRefusalBadRepo, "A folder inside the project applies to the project's own folder, not to a repository. Clear the folder, or clear the repository.", req), true
+		}
+	}
 	if local && !f.ProjectOnDisk {
 		return boxRefuse("B3", BoxRefusalNoProject, "This project's folder is not on this machine, so there are no files to copy into a box.", req), true
 	}

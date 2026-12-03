@@ -293,28 +293,31 @@ func TestBoxReviewReadScriptAndReasons(t *testing.T) {
 
 func TestBoxReviewSelectRanksAndBudgets(t *testing.T) {
 	cands := []BoxReviewCand{
-		{"README.md", 100},
-		{"src/util.py", 300},
-		{"src/auth/login.py", 2000},
-		{"app.py", 500},
-		{"node_modules/x/index.js", 50},
-		{"dist/app.js", 100},
-		{"go.sum", 100},
-		{"logo.png", 100},
-		{"src/big.py", 300 << 10},
-		{"src/empty.py", 0},
-		{"src/keys.py", 400},
-		{"src/flagged.py", 9000},
-		{"web/app.min.js", 10},
-		{"Dockerfile", 200},
-		{"src/other.py", 250},
+		{Path: "README.md", Size: 100},
+		{Path: "src/util.py", Size: 300},
+		{Path: "src/auth/login.py", Size: 2000},
+		{Path: "app.py", Size: 500},
+		{Path: "node_modules/x/index.js", Size: 50},
+		{Path: "dist/app.js", Size: 100},
+		{Path: "go.sum", Size: 100},
+		{Path: "logo.png", Size: 100},
+		{Path: "src/big.py", Size: 300 << 10},
+		{Path: "src/empty.py", Size: 0},
+		{Path: "src/keys.py", Size: 400},
+		{Path: "src/flagged.py", Size: 9000},
+		{Path: "web/app.min.js", Size: 10},
+		{Path: "Dockerfile", Size: 200},
+		{Path: "src/other.py", Size: 250},
 	}
-	sel := BoxReviewSelect(cands, map[string]bool{"src/flagged.py": true}, map[string]bool{"src/keys.py": true}, 60, BoxReviewMaxBytes, BoxReviewMaxFileBytes)
+	flagged, withheld := map[string]bool{"src/flagged.py": true}, map[string]bool{"src/keys.py": true}
+	sel := BoxReviewSelect(cands, flagged, withheld, 60, BoxReviewMaxBytes, BoxReviewMaxFileBytes)
 	var got []string
 	for _, p := range sel.Picked {
 		got = append(got, p.Path+":"+p.Why)
 	}
-	want := "src/flagged.py:flagged,src/auth/login.py:risk,app.py:source,Dockerfile:source,src/other.py:source,src/util.py:source"
+	// A scanner's file first, then a risky path, then an entry point, then the small rest (the larger
+	// of two equal files first).
+	want := "src/flagged.py:flagged,src/auth/login.py:risk,app.py:entry,src/util.py:source,src/other.py:source,Dockerfile:source"
 	if strings.Join(got, ",") != want {
 		t.Errorf("order:\n got %s\nwant %s", strings.Join(got, ","), want)
 	}
@@ -324,22 +327,26 @@ func TestBoxReviewSelectRanksAndBudgets(t *testing.T) {
 		}
 	}
 	// The budget: each file counts for at most the per-file cap, and the pick stops
-	// at the byte and file limits, never splitting the order.
+	// at the byte and file limits.
 	sel = BoxReviewSelect(cands, nil, nil, 2, BoxReviewMaxBytes, BoxReviewMaxFileBytes)
 	if len(sel.Picked) != 2 || sel.Skipped[SkipOverBudget] == 0 {
 		t.Errorf("the file limit: %+v", sel)
 	}
-	sel = BoxReviewSelect([]BoxReviewCand{{"a.py", 200 << 10}, {"b.py", 100}}, nil, nil, 60, 150, 100)
-	if len(sel.Picked) != 1 || sel.Picked[0].Path != "b.py" || sel.Skipped[SkipOverBudget] != 1 {
+	sel = BoxReviewSelect([]BoxReviewCand{{Path: "a.py", Size: 200 << 10}, {Path: "b.py", Size: 100}}, nil, nil, 60, 150, 100)
+	if len(sel.Picked) != 1 || sel.Picked[0].Path != "a.py" || sel.Skipped[SkipOverBudget] != 1 {
 		t.Errorf("the byte limit: %+v", sel)
 	}
 	// The same input gives the same order.
-	again := BoxReviewSelect(cands, map[string]bool{"src/flagged.py": true}, map[string]bool{"src/keys.py": true}, 60, BoxReviewMaxBytes, BoxReviewMaxFileBytes)
+	again := BoxReviewSelect(cands, flagged, withheld, 60, BoxReviewMaxBytes, BoxReviewMaxFileBytes)
 	for i := range again.Picked {
-		if again.Picked[i] != BoxReviewSelect(cands, map[string]bool{"src/flagged.py": true}, map[string]bool{"src/keys.py": true}, 60, BoxReviewMaxBytes, BoxReviewMaxFileBytes).Picked[i] {
+		if again.Picked[i] != sel0(cands, flagged, withheld).Picked[i] {
 			t.Fatal("the selection is not deterministic")
 		}
 	}
+}
+
+func sel0(cands []BoxReviewCand, flagged, withheld map[string]bool) BoxReviewSelection {
+	return BoxReviewSelect(cands, flagged, withheld, 60, BoxReviewMaxBytes, BoxReviewMaxFileBytes)
 }
 
 func TestBoxReviewPromptQuotesFilesBehindAFenceTheyCannotClose(t *testing.T) {

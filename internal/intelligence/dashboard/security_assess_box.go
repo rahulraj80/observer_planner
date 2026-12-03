@@ -94,7 +94,7 @@ func (s *Server) boxFacts(ctx context.Context, root string, req secassess.BoxReq
 	if seam == nil {
 		return secassess.BoxFacts{}, dashapi.BoxFacts{}, false
 	}
-	raw := seam.Facts(ctx, dashapi.BoxQuery{Root: root, RepoURL: req.RepoURL})
+	raw := seam.Facts(ctx, dashapi.BoxQuery{Root: root, RepoURL: req.RepoURL, Subdir: req.Subdir})
 	_, running := s.llmrtLiveDeps().LiveRun()
 	return boxFactsOf(root, req, raw, running), raw, true
 }
@@ -246,7 +246,7 @@ func securityAssessBoxRequestFromQuery(q url.Values) secassess.BoxRequest {
 		Steps: steps, Sealed: flag("sealed"), TestCommand: strings.TrimSpace(q.Get("test_command")), AppStart: strings.TrimSpace(q.Get("app_start")),
 		AppPort: port, AppPath: strings.TrimSpace(q.Get("app_path")), RunConfirm: flag("run_confirm"), DASTAccept: flag("dast_accept"),
 		RepoURL: strings.TrimSpace(q.Get("repo_url")), Commit: strings.TrimSpace(q.Get("commit")),
-		ReviewModel: strings.TrimSpace(q.Get("review_model")), ReviewConfirm: flag("review_confirm"),
+		ReviewModel: strings.TrimSpace(q.Get("review_model")), ReviewConfirm: flag("review_confirm"), Subdir: strings.TrimSpace(q.Get("subdir")),
 	}
 }
 
@@ -672,7 +672,7 @@ func (s *Server) boxExecute(seam *dashapi.Box) func(ctx context.Context, in seca
 			steps = append(steps, string(st))
 		}
 		out := seam.Run(ctx, dashapi.BoxRunIn{
-			RunID: in.RunID, Root: in.ProjectRoot, Steps: steps, Sealed: in.Request.Sealed, TestCommand: in.Request.TestCommand,
+			RunID: in.RunID, Root: in.ProjectRoot, Subdir: in.Request.Subdir, Steps: steps, Sealed: in.Request.Sealed, TestCommand: in.Request.TestCommand,
 			AppStart: in.Request.AppStart, AppPort: in.Request.AppPort, AppPath: in.Request.AppPath, RepoURL: in.Request.RepoURL,
 			Commit: in.Request.Commit, ReviewModel: in.Request.ReviewModel, Nonce: in.Nonce,
 		}, dashapi.BoxRunHooks{
@@ -721,7 +721,7 @@ func boxRawOf(r dashapi.BoxStepRaw, price func(model string, promptTokens, compl
 	if rv := r.Review; rv != nil {
 		rr := &secassess.BoxReviewRaw{
 			Provider: rv.Provider, Host: rv.Host, Model: rv.Model, Served: rv.Served, Summary: rv.Summary, Unstructured: rv.Unstructured,
-			Skipped: rv.Skipped, Bytes: rv.Bytes, Redacted: rv.Redacted, Truncated: rv.Truncated, HTTP: rv.HTTP, KeyIsPlaceholder: rv.KeyIsPlaceholder,
+			Skipped: rv.Skipped, Bytes: rv.Bytes, Redacted: rv.Redacted, Truncated: rv.Truncated, HTTP: rv.HTTP, KeyIsPlaceholder: rv.KeyIsPlaceholder, HostMessage: rv.HostMessage,
 			Cost: secassess.BoxReviewCost{Paid: rv.Paid, Free: rv.Free, PromptTokens: rv.PromptTokens, CompletionTokens: rv.CompletionTokens},
 		}
 		// A figure is shown only for a keyed model the table knows; a free model has none.
@@ -807,25 +807,33 @@ type securityAssessBoxStepRowJS struct {
 	Model     string `json:"model,omitempty"`
 	Comments  int    `json:"comments,omitempty"`
 	CostWords string `json:"cost_words,omitempty"`
+	// HostWords is what the model's host said when it refused the request (its status and a
+	// short, key-free excerpt of its error); Files is how many files the step read, or for
+	// the review how many files were shown to the model.
+	HostWords string `json:"host_words,omitempty"`
+	Files     int    `json:"files,omitempty"`
 }
 
 // securityAssessBoxJS is a box run's part of the runs list: the plan's steps, the
 // live step while the job is going, and the judged steps once it ended, in
 // closed words and counts (never a path or a finding).
 type securityAssessBoxJS struct {
-	Phase     string                       `json:"phase"`
-	Planned   []string                     `json:"planned"`
-	Done      int                          `json:"done"`
-	Current   string                       `json:"current,omitempty"`
-	Live      bool                         `json:"live"`
-	Source    string                       `json:"source"`
-	Repo      string                       `json:"repo,omitempty"`
-	Commit    string                       `json:"commit,omitempty"`
-	Tier      string                       `json:"tier"`
-	Isolation string                       `json:"isolation,omitempty"`
-	Files     int                          `json:"files"`
-	Bytes     int64                        `json:"bytes"`
-	Excluded  int                          `json:"excluded"`
+	Phase     string   `json:"phase"`
+	Planned   []string `json:"planned"`
+	Done      int      `json:"done"`
+	Current   string   `json:"current,omitempty"`
+	Live      bool     `json:"live"`
+	Source    string   `json:"source"`
+	Repo      string   `json:"repo,omitempty"`
+	Commit    string   `json:"commit,omitempty"`
+	Tier      string   `json:"tier"`
+	Isolation string   `json:"isolation,omitempty"`
+	Files     int      `json:"files"`
+	Bytes     int64    `json:"bytes"`
+	Excluded  int      `json:"excluded"`
+	// Scanned is the most files any scanning step read: the true count of a run whose steps
+	// ran on this machine, where Files (the upload into a box) is 0.
+	Scanned   int                          `json:"scanned,omitempty"`
 	Results   []securityAssessBoxStepRowJS `json:"results"`
 	StopWhy   string                       `json:"stop_why,omitempty"`
 	StopWords string                       `json:"stop_words,omitempty"`
@@ -854,13 +862,18 @@ func securityAssessBoxView(r secassesssvc.Run, reg *secassesssvc.Runners, usd bo
 		t := bx.EndedAt
 		js.EndedAt = &t
 	}
+	scanned := 0
 	for _, x := range bx.Results {
 		row := securityAssessBoxStepRowJS{
 			Step: x.Step, Status: x.Status, Reason: x.Reason, Words: secassess.BoxStatusWordsCount(secassess.BoxStatus(x.Status), x.Reason, x.Findings),
-			Findings: x.Findings, Ignored: x.Ignored, Engine: x.Engine, Version: x.Version,
+			Findings: x.Findings, Ignored: x.Ignored, Engine: x.Engine, Version: x.Version, Files: x.Files,
+		}
+		if x.Step != string(secassess.BoxReview) {
+			scanned = max(scanned, x.Files)
 		}
 		if x.Step == string(secassess.BoxReview) {
 			row.Model, row.Comments = x.Model, x.Comments
+			row.HostWords = secassess.BoxReviewHostWords(x.HostHTTP, x.HostMessage)
 			row.Words = secassess.BoxStatusWordsCount(secassess.BoxStatus(x.Status), x.Reason, x.Comments)
 			if x.Cost != nil {
 				row.CostWords = secassess.BoxReviewCostWords(boxProviderTitle(bx.ReviewModel), *x.Cost, usd)
@@ -868,6 +881,7 @@ func securityAssessBoxView(r secassesssvc.Run, reg *secassesssvc.Runners, usd bo
 		}
 		js.Results = append(js.Results, row)
 	}
+	js.Scanned = scanned
 	if done, planned, live := reg.Progress(r.ID); live {
 		js.Done, js.Live = done, true
 		_ = planned

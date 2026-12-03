@@ -31,6 +31,18 @@ func TestBoxEligibleRules(t *testing.T) {
 		{"not connected", func(f *BoxFacts, r *BoxRequest) { f.Connected = false }, false, false, "B1", BoxRefusalNotConnected},
 		{"unknown step", func(f *BoxFacts, r *BoxRequest) { r.Steps = []string{"nope"} }, false, false, "B2", BoxRefusalBadStep},
 		{"project gone", func(f *BoxFacts, r *BoxRequest) { f.ProjectOnDisk = false }, false, false, "B3", BoxRefusalNoProject},
+		{"a folder inside the project", func(f *BoxFacts, r *BoxRequest) { r.Subdir = "crates/app" }, false, true, "", ""},
+		{"a folder written with dots", func(f *BoxFacts, r *BoxRequest) { r.Subdir = "./crates//app/" }, false, true, "", ""},
+		{"a folder that climbs out", func(f *BoxFacts, r *BoxRequest) { r.Subdir = "../elsewhere" }, false, false, "B4", BoxRefusalUpload},
+		{"an absolute folder", func(f *BoxFacts, r *BoxRequest) { r.Subdir = "/etc" }, false, false, "B4", BoxRefusalUpload},
+		{"a folder that is .git", func(f *BoxFacts, r *BoxRequest) { r.Subdir = "a/.git" }, false, false, "B4", BoxRefusalUpload},
+		{"a folder with a repository", func(f *BoxFacts, r *BoxRequest) {
+			r.Subdir, r.RepoURL, r.Commit = "crates/app", "https://github.com/a/b", strings.Repeat("a", 40)
+		}, false, false, "B3", BoxRefusalBadRepo},
+		{"the folder's upload is refused", func(f *BoxFacts, r *BoxRequest) {
+			r.Subdir = "crates/app"
+			f.ManifestRefused = "The upload rules refused this folder: that is not a folder inside the project"
+		}, false, false, "B4", BoxRefusalUpload},
 		{"branch is not a commit", func(f *BoxFacts, r *BoxRequest) { r.RepoURL, r.Commit = "https://github.com/a/b", "main" }, false, false, "B3", BoxRefusalBadRepo},
 		{"clone not allowed", func(f *BoxFacts, r *BoxRequest) {
 			r.RepoURL, r.Commit = "https://github.com/a/b", strings.Repeat("a", 40)
@@ -444,4 +456,23 @@ func TestBoxWordsAreNotAClearance(t *testing.T) {
 	d.Source, d.Repo, d.Commit = "repository", "https://github.com/a/b", strings.Repeat("a", 40)
 	d.Witness = append(d.Witness, BoxWitness{Box: "fetch", Read: true, Isolation: "hw_vm", Network: "limited"})
 	check("report", BoxReportMarkdown(d, nil))
+}
+
+func TestBoxCleanSubdir(t *testing.T) {
+	for in, want := range map[string]string{
+		"": "", ".": "", "./": "", "  ": "", "app": "app", "./app/": "app", "a//b/./c": "a/b/c", `a\b`: "a/b", " crates/app ": "crates/app",
+	} {
+		if got, ok := BoxCleanSubdir(in); !ok || got != want {
+			t.Errorf("%q: %q %v, want %q", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{"..", "../x", "a/../b", "a/..", "/abs", "a/.git", ".git", "a\x00b", "a\nb", strings.Repeat("a/", 200)} {
+		if got, ok := BoxCleanSubdir(in); ok {
+			t.Errorf("%q was accepted as %q", in, got)
+		}
+	}
+	req, _ := BoxNormalize(BoxRequest{Steps: []string{"secrets"}, Subdir: " ./crates//app/ "})
+	if req.Subdir != "crates/app" {
+		t.Errorf("normalized to %q", req.Subdir)
+	}
 }

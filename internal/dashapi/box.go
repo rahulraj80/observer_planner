@@ -42,6 +42,8 @@ type BoxQuery struct {
 	Root string
 	// RepoURL names a repository source ("" for the folder).
 	RepoURL string
+	// Subdir is a folder inside Root the run uses as its root ("" is the whole of Root).
+	Subdir string
 }
 
 // BoxEngine says whether a step's program can be used now.
@@ -99,8 +101,11 @@ type BoxFacts struct {
 
 // BoxRunIn is one assessment to run.
 type BoxRunIn struct {
-	RunID       string
+	RunID string
+	// Root is the project's folder; Subdir a folder inside it the run uses as its root ("" is
+	// all of Root).
 	Root        string
+	Subdir      string
 	Steps       []string
 	Sealed      bool
 	TestCommand string
@@ -181,6 +186,10 @@ type BoxReview struct {
 	CompletionTokens              int64
 	// KeyIsPlaceholder: the review box held the node's placeholder, not a key.
 	KeyIsPlaceholder bool
+	// HostMessage is a short excerpt of the host's error body when it refused the
+	// request (made by secassess.BoxReviewHostMessage: the key and the placeholder are
+	// already replaced); "" when the host answered or said nothing.
+	HostMessage string
 }
 
 // BoxWitness is the closed facts of SandHold's report of a box.

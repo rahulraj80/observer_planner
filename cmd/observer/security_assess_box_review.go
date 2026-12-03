@@ -8,10 +8,13 @@ import (
 	"io"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
+	"github.com/marmutapp/superbased-observer/internal/extrun"
+	"github.com/marmutapp/superbased-observer/internal/gitview"
 	"github.com/marmutapp/superbased-observer/internal/llmwire"
 	vocab "github.com/marmutapp/superbased-observer/internal/sandboxvocab"
 	"github.com/marmutapp/superbased-observer/internal/scrub"
@@ -56,6 +59,12 @@ const (
 	// boxReviewKeepComments bounds the comments kept in a checkpoint before the trust
 	// path caps them.
 	boxReviewKeepComments = 60
+	// boxReviewHeadFiles is how many of the best-named files have their text read for the
+	// ranking, boxReviewHeadBytes how much of each, and boxReviewRecentCommits how many of the
+	// last commits say which files changed lately.
+	boxReviewHeadFiles     = 1500
+	boxReviewHeadBytes     = 8 << 10
+	boxReviewRecentCommits = 150
 )
 
 // boxReviewState is the review box once it is made (or the reason it was not).
@@ -160,6 +169,12 @@ func (r *assessBoxRun) runReview(ctx context.Context) dashapi.BoxStepRaw {
 		}
 		if reason != "" {
 			raw.EngineReason = reason
+			// Say why the host refused, in its own words: the excerpt is made here from the
+			// body the box wrote to a file (the box never prints it), with the placeholder and
+			// anything key-shaped replaced (secassess.BoxReviewHostMessage).
+			if rerr == nil && ans.HTTP >= 400 {
+				rv.HostMessage = secassess.BoxReviewHostMessage(body2)
+			}
 			return raw
 		}
 		if rerr != nil {
@@ -213,10 +228,7 @@ func (r *assessBoxRun) readReply(rv *dashapi.BoxReview, body []byte, raw *dashap
 // It makes no box.
 func (r *assessBoxRun) prepareReview(ctx context.Context, choice secassess.BoxReviewChoice) (boxReviewPrep, error) {
 	prep := boxReviewPrep{choice: choice}
-	cands := make([]secassess.BoxReviewCand, 0, len(r.m.Files))
-	for _, f := range r.m.Files {
-		cands = append(cands, secassess.BoxReviewCand{Path: f.Path, Size: f.Size})
-	}
+	cands := r.reviewCandidates(ctx)
 	sel := secassess.BoxReviewSelect(cands, r.flagged, r.withheld, secassess.BoxReviewMaxFiles, secassess.BoxReviewMaxBytes, secassess.BoxReviewMaxFileBytes)
 	prep.skipped = sel.Skipped
 	sc := secdetect.Scanner{}
@@ -276,6 +288,58 @@ func (r *assessBoxRun) prepareReview(ctx context.Context, choice secassess.BoxRe
 		MaxTokens: prep.shape.RaiseReplyCap(secassess.BoxReviewMaxReplyTokens), Temperature: &temp,
 	})
 	return prep, nil
+}
+
+// reviewCandidates lists the project's files with what the selection ranks them by beyond
+// their names and sizes: whether git says each one changed lately, and the kinds of risky
+// handling (shell, SQL, requests, parsing, authentication, network) the head of its text
+// shows. Only the best-named files of a large project have their text read.
+func (r *assessBoxRun) reviewCandidates(ctx context.Context) []secassess.BoxReviewCand {
+	cands := make([]secassess.BoxReviewCand, 0, len(r.m.Files))
+	recent := boxRecentFiles(ctx, r.treeRoot(), boxReviewRecentCommits)
+	for _, f := range r.m.Files {
+		cands = append(cands, secassess.BoxReviewCand{Path: f.Path, Size: f.Size, Recent: recent[f.Path]})
+	}
+	for _, i := range secassess.BoxReviewShortlist(cands, boxReviewHeadFiles) {
+		if ctx.Err() != nil {
+			break
+		}
+		cands[i].Signals = secassess.BoxReviewSignals(readReviewHead(filepath.Join(r.treeRoot(), filepath.FromSlash(cands[i].Path)), boxReviewHeadBytes))
+	}
+	return cands
+}
+
+// boxRecentFiles are the files (relative to root) that the last commits (at most commits of them) touched; empty when
+// root is not a git working tree or git cannot answer. It is a read of history through the
+// hardened read-only git envelope and writes nothing.
+func boxRecentFiles(ctx context.Context, root string, commits int) map[string]bool {
+	out, _, err := gitview.RunReadOnlyEnv(ctx, root, 1<<20, 15*time.Second, extrun.GitHardeningEnv(""),
+		"log", "-n", strconv.Itoa(commits), "--no-merges", "--no-renames", "--relative", "--name-only", "--pretty=format:", "--", ".")
+	if err != nil {
+		return nil
+	}
+	recent := map[string]bool{}
+	for _, l := range strings.Split(string(out), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			recent[l] = true
+		}
+	}
+	return recent
+}
+
+// readReviewHead reads the first max bytes of one regular file (no symlink followed); "" for a
+// file that cannot be read or is binary.
+func readReviewHead(abs string, max int64) string {
+	rc, err := hostedOpenNoFollow(abs)()
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = rc.Close() }()
+	data, err := io.ReadAll(io.LimitReader(rc, max))
+	if err != nil || strings.IndexByte(string(data), 0) >= 0 {
+		return ""
+	}
+	return string(data)
 }
 
 // readReviewFile reads one regular file (no symlink followed), at most max bytes of

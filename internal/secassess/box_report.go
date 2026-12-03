@@ -258,6 +258,8 @@ type BoxDoc struct {
 	Source string
 	Repo   string
 	Commit string
+	// Subdir is the folder inside the project the run used as its root ("" for the whole project).
+	Subdir string
 	// Files, Bytes and Excluded describe the upload.
 	Files    int
 	Bytes    int64
@@ -477,9 +479,16 @@ func boxWriteHead(b *strings.Builder, d BoxDoc) {
 	} else {
 		if d.Files == 0 {
 			// Nothing went into a scan or run box: the steps that ran, ran on this machine (and the model review's selection, if any, is described in its own section).
-			b.WriteString("Observer ran its own detectors over this project's files on this machine; no file was copied into a scan or run box.")
+			if n := boxScannedFiles(d); n > 0 {
+				fmt.Fprintf(b, "Observer ran its own detectors over %d of this project's files on this machine; no file was copied into a scan or run box.", n)
+			} else {
+				b.WriteString("Observer ran its own detectors over this project's files on this machine; no file was copied into a scan or run box.")
+			}
 		} else {
 			fmt.Fprintf(b, "Observer copied %d files (%s) of this project into a SandHold box and ran its own scanners there.", d.Files, boxBytes(d.Bytes))
+		}
+		if d.Subdir != "" {
+			fmt.Fprintf(b, " The run used the folder `%s` inside the project as its root: only its files were scanned, copied and reviewed, and every path below is relative to it.", boxFence(d.Subdir))
 		}
 		if d.Excluded > 0 {
 			fmt.Fprintf(b, " %d files stayed home (no .git, no credential-shaped files, no links).", d.Excluded)
@@ -652,6 +661,11 @@ func boxWriteReview(b *strings.Builder, d BoxDoc, redact func(string) string) {
 	fmt.Fprintf(b, "A model wrote this section: `%s` through %s (%s). It is the model's opinion of the files it was shown, kept apart from the scanners' findings above, and it is not part of findings.sarif.\n\n", boxFence(r.Model), prov, boxCell(r.Host))
 	if step.Status != BoxStatusReviewed {
 		b.WriteString("The review gave no answer to keep: " + boxCell(BoxStatusWords(*step)) + ".\n\n")
+		// Why the host refused, in its own words (made on this machine from the body the box
+		// wrote to a file; the key and the placeholder are replaced).
+		if w := BoxReviewHostWords(r.HTTP, r.HostMessage); w != "" {
+			b.WriteString(boxCell(redact(w)) + " (an excerpt, cut to " + strconv.Itoa(BoxHostMessageMax) + " characters, with anything key-shaped replaced.)\n\n")
+		}
 	} else {
 		if r.Summary != "" {
 			b.WriteString("**Summary (written by the model):** " + boxCell(redact(r.Summary)) + "\n\n")
@@ -868,4 +882,17 @@ func cweTags(ids []string) []string {
 		out = append(out, "external/cwe/"+strings.ToLower(id))
 	}
 	return out
+}
+
+// boxScannedFiles is the most files any scanning step read (the review's files are its
+// own count): the true number of files a run's steps looked at, also when none was
+// copied into a box.
+func boxScannedFiles(d BoxDoc) int {
+	n := 0
+	for _, r := range d.Steps {
+		if r.Step != BoxReview {
+			n = max(n, r.Files)
+		}
+	}
+	return n
 }

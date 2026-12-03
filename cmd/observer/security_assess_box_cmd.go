@@ -158,17 +158,23 @@ func (c *boxCLIClient) do(ctx context.Context, method, p string, q url.Values, b
 	return raw, resp.StatusCode, err
 }
 
-// boxRootHash resolves the project folder to the root hash the daemon knows it by.
-func boxRootHash(dir string) (string, string, error) {
+// boxRootHash resolves the project folder to the root the daemon knows the project by (the git
+// root) and its hash, and the folder inside that root the person named: sub is "" when the
+// folder is the project's root, else the slash-separated path of the folder below it. The
+// assessment uses that folder as its root (Q6d); results are kept under the project's root.
+func boxRootHash(dir string) (root, sub, hash string, err error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	root, ok := git.FindRoot(abs)
 	if !ok {
 		root = abs
 	}
-	return root, secposture.ProjectRootHash(root), nil
+	if rel, rerr := filepath.Rel(root, abs); rerr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		sub = filepath.ToSlash(rel)
+	}
+	return root, sub, secposture.ProjectRootHash(root), nil
 }
 
 type boxPlanAnswer struct {
@@ -214,7 +220,7 @@ type boxPlanAnswer struct {
 }
 
 func runSecurityAssessBox(ctx context.Context, out io.Writer, f boxCLIFlags) error {
-	root, hash, err := boxRootHash(f.project)
+	root, sub, hash, err := boxRootHash(f.project)
 	if err != nil {
 		return err
 	}
@@ -242,6 +248,9 @@ func runSecurityAssessBox(ctx context.Context, out io.Writer, f boxCLIFlags) err
 	setIf("app_start", f.appStart)
 	setIf("app_path", f.appPath)
 	setIf("repo_url", f.repo)
+	if f.repo == "" {
+		setIf("subdir", sub)
+	}
 	setIf("commit", f.commit)
 	if f.appPort > 0 {
 		q.Set("app_port", strconv.Itoa(f.appPort))
@@ -263,7 +272,7 @@ func runSecurityAssessBox(ctx context.Context, out io.Writer, f boxCLIFlags) err
 		return fmt.Errorf("the daemon's plan is not what was expected: %w", err)
 	}
 	if !f.asJSON {
-		printBoxPlan(out, root, plan)
+		printBoxPlan(out, root, boxSubdirOf(f.repo, sub), plan)
 	}
 	if !plan.OK {
 		if f.asJSON {
@@ -282,7 +291,7 @@ func runSecurityAssessBox(ctx context.Context, out io.Writer, f boxCLIFlags) err
 		"box": secassess.BoxRequest{
 			Steps: f.steps, Sealed: f.sealed, TestCommand: f.testCommand, AppStart: f.appStart, AppPort: f.appPort, AppPath: f.appPath,
 			RunConfirm: f.runCode, DASTAccept: f.dastAccept, RepoURL: f.repo, Commit: f.commit, Confirm: plan.Box.ScopeKey,
-			ReviewModel: f.reviewModel, ReviewConfirm: f.reviewConfirm,
+			ReviewModel: f.reviewModel, ReviewConfirm: f.reviewConfirm, Subdir: boxSubdirOf(f.repo, sub),
 		},
 	}
 	lraw, status, err := c.do(ctx, http.MethodPost, "/api/security/assessments/launch", nil, body)
@@ -307,12 +316,32 @@ func runSecurityAssessBox(ctx context.Context, out io.Writer, f boxCLIFlags) err
 	return waitBoxRun(ctx, out, c, plan.RunID, f)
 }
 
-func printBoxPlan(out io.Writer, root string, p boxPlanAnswer) {
-	fmt.Fprintf(out, "Box assessment of %s\n", root)
+// boxSubdirOf is the folder inside the project a run uses as its root: none for a repository run.
+func boxSubdirOf(repo, sub string) string {
+	if repo != "" {
+		return ""
+	}
+	return sub
+}
+
+func printBoxPlan(out io.Writer, root, sub string, p boxPlanAnswer) {
+	if sub != "" {
+		fmt.Fprintf(out, "Box assessment of the folder %s inside the project %s\n", filepath.Join(root, filepath.FromSlash(sub)), root)
+		fmt.Fprintf(out, "  only that folder is scanned, copied and reviewed; paths in the report are relative to it; the results are kept under %s\n", filepath.Join(root, ".observer", "assessments"))
+	} else {
+		fmt.Fprintf(out, "Box assessment of %s\n", root)
+	}
 	if p.Box.Node != "" {
 		fmt.Fprintf(out, "  node: %s, isolation %s\n", p.Box.Node, p.Box.Tier)
 	}
-	fmt.Fprintf(out, "  upload: %d files, %d bytes, %d kept out\n", p.Box.Upload.Files, p.Box.Upload.Bytes, p.Box.Upload.Excluded)
+	if p.Box.ScanBox || p.Box.RunBox || !p.OK {
+		fmt.Fprintf(out, "  upload: %d files, %d bytes, %d kept out\n", p.Box.Upload.Files, p.Box.Upload.Bytes, p.Box.Upload.Excluded)
+	} else {
+		// No step of this plan puts the project's files in a box (the secrets step reads them on this
+		// machine, and the model review sends its own bounded selection): the folder's size is only
+		// what the steps will look at.
+		fmt.Fprintf(out, "  files in scope: %d files, %d bytes, %d kept out; no file is copied into a scan or run box by these steps\n", p.Box.Upload.Files, p.Box.Upload.Bytes, p.Box.Upload.Excluded)
+	}
 	for _, s := range p.Box.Steps {
 		switch {
 		case s.Runs:
@@ -366,6 +395,7 @@ type boxRunsAnswer struct {
 			StopWords string         `json:"stop_words"`
 			BoxesGone bool           `json:"boxes_gone"`
 			Files     int            `json:"files"`
+			Scanned   int            `json:"scanned"`
 			Results   []boxResultRow `json:"results"`
 			EndedAt   *time.Time     `json:"ended_at"`
 		} `json:"box"`
@@ -384,7 +414,7 @@ func waitBoxRun(ctx context.Context, out io.Writer, c *boxCLIClient, runID strin
 					if r.ID != runID || r.Box == nil || r.Box.Live || r.Box.EndedAt == nil {
 						continue
 					}
-					return printBoxResult(ctx, out, c, runID, r.Box.Results, r.Box.StopWords, r.Box.BoxesGone, r.Box.Files, f.asJSON, raw)
+					return printBoxResult(ctx, out, c, runID, r.Box.Results, r.Box.StopWords, r.Box.BoxesGone, boxFileCounts{Copied: r.Box.Files, Scanned: r.Box.Scanned}, f.asJSON, raw)
 				}
 			}
 		}
@@ -409,28 +439,48 @@ type boxResultRow struct {
 	Model     string `json:"model"`
 	Comments  int    `json:"comments"`
 	CostWords string `json:"cost_words"`
+	// HostWords is what the model's host said when it refused (status and a short excerpt);
+	// Files is how many files the step read, or for the review how many went to the model.
+	HostWords string `json:"host_words"`
+	Files     int    `json:"files"`
 }
 
-func printBoxResult(ctx context.Context, out io.Writer, c *boxCLIClient, runID string, results []boxResultRow, stopWords string, gone bool, files int, asJSON bool, rawList []byte,
+// boxFileCounts are the two true counts of a run's files: how many were copied into a box
+// and how many the steps read (a step that runs on this machine copies nothing).
+type boxFileCounts struct {
+	Copied, Scanned int
+}
+
+// boxEndLine is the first line printed when a run has ended. It says what happened to the
+// files as it was: a run whose steps all ran on this machine copied none into a box and
+// still read the project's files, and "0 files were copied" alone would read as "nothing
+// was looked at".
+func boxEndLine(runID string, n boxFileCounts, gone bool) string {
+	var files string
+	switch {
+	case n.Copied > 0 && n.Scanned > 0 && n.Scanned != n.Copied:
+		files = fmt.Sprintf("%d files were copied into a box (the steps read up to %d)", n.Copied, n.Scanned)
+	case n.Copied > 0:
+		files = fmt.Sprintf("%d files were copied into a box and scanned", n.Copied)
+	case n.Scanned > 0:
+		files = fmt.Sprintf("%d files were scanned on this machine and none was copied into a box", n.Scanned)
+	default:
+		files = "no file was copied into a box and no step read the files"
+	}
+	return fmt.Sprintf("Run %s ended; %s; boxes deleted: %v.", runID, files, gone)
+}
+
+func printBoxResult(ctx context.Context, out io.Writer, c *boxCLIClient, runID string, results []boxResultRow, stopWords string, gone bool, files boxFileCounts, asJSON bool, rawList []byte,
 ) error {
 	if asJSON {
 		_, _ = out.Write(append(rawList, '\n'))
 		return nil
 	}
-	fmt.Fprintf(out, "Run %s ended; %d files were copied; boxes deleted: %v.\n", runID, files, gone)
+	fmt.Fprintln(out, boxEndLine(runID, files, gone))
 	if stopWords != "" {
 		fmt.Fprintf(out, "  stopped: %s\n", stopWords)
 	}
-	for _, r := range results {
-		fmt.Fprintf(out, "  %-8s %s", r.Step, r.Words)
-		if r.Findings > 0 {
-			fmt.Fprintf(out, " (%d findings)", r.Findings)
-		}
-		fmt.Fprintln(out)
-		if r.CostWords != "" {
-			fmt.Fprintf(out, "           %s\n", r.CostWords)
-		}
-	}
+	printBoxRows(out, results)
 	q := url.Values{"run": {runID}}
 	if rep, st, err := c.do(ctx, http.MethodGet, "/api/security/assessments/report", q, nil); err == nil && st == http.StatusOK {
 		fmt.Fprintf(out, "\nThe report (%d bytes) is on the Code security page, and `observer security assess box --json` has the run's row.\n", len(rep))
@@ -439,6 +489,30 @@ func printBoxResult(ctx context.Context, out io.Writer, c *boxCLIClient, runID s
 		return errors.New("a box is not confirmed deleted: see `observer sandbox hosted leftovers`")
 	}
 	return nil
+}
+
+// printBoxRows prints one line per step: its words, what it found, how many files it read (for the
+// review, how many went to the model), what the model's host said when it refused, and the cost.
+func printBoxRows(out io.Writer, results []boxResultRow) {
+	for _, r := range results {
+		fmt.Fprintf(out, "  %-8s %s", r.Step, r.Words)
+		if r.Findings > 0 {
+			fmt.Fprintf(out, " (%d findings)", r.Findings)
+		}
+		switch {
+		case r.Files > 0 && r.Step == "review":
+			fmt.Fprintf(out, " (%d files went to the model)", r.Files)
+		case r.Files > 0:
+			fmt.Fprintf(out, " (%d files read)", r.Files)
+		}
+		fmt.Fprintln(out)
+		if r.HostWords != "" {
+			fmt.Fprintf(out, "           %s\n", r.HostWords)
+		}
+		if r.CostWords != "" {
+			fmt.Fprintf(out, "           %s\n", r.CostWords)
+		}
+	}
 }
 
 // boxHeldWords says a held launch in a sentence: it started from an agent's shell,

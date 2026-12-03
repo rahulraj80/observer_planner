@@ -137,7 +137,13 @@ func (r *assessBoxRun) planUpload(ctx context.Context, connErr error, fetchFaile
 		r.scan.code, r.run.code, r.review.code = fetchFailed, fetchFailed, fetchFailed
 		return
 	}
-	m, err := boxPlanManifest(ctx, r.treeRoot(), r.w.cfg)
+	var m sandboxremote.Manifest
+	var err error
+	if r.in.RepoURL != "" {
+		m, err = boxPlanManifest(ctx, r.treeRoot(), r.w.cfg)
+	} else {
+		m, err = boxPlanManifestSub(ctx, r.in.Root, r.in.Subdir, r.w.cfg)
+	}
 	if err != nil {
 		r.scan.code, r.run.code, r.review.code = "upload_failed", "upload_failed", "upload_failed"
 		return

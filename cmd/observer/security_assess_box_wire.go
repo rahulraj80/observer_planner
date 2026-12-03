@@ -77,7 +77,7 @@ func (w *boxWire) limits() boxLimits {
 
 // facts reads the machine's facts for a plan.
 func (w *boxWire) facts(ctx context.Context, q dashapi.BoxQuery) dashapi.BoxFacts {
-	key := q.Root + "\x00" + q.RepoURL
+	key := q.Root + "\x00" + q.RepoURL + "\x00" + q.Subdir
 	w.mu.Lock()
 	if e, ok := w.cache[key]; ok && time.Since(e.at) < boxFactsTTL {
 		w.mu.Unlock()
@@ -156,7 +156,7 @@ func (w *boxWire) readFacts(ctx context.Context, q dashapi.BoxQuery) dashapi.Box
 		f.PlanMemoryMiB = boxMemoryMiB(plan.FreeLimits.Memory)
 	}
 	if q.Root != "" && q.RepoURL == "" {
-		m, merr := boxPlanManifest(ctx, q.Root, w.cfg)
+		m, merr := boxPlanManifestSub(ctx, q.Root, q.Subdir, w.cfg)
 		switch {
 		case merr != nil:
 			f.ManifestRefused = boxManifestRefusal(merr)
@@ -239,6 +239,77 @@ func boxManifestRefusal(err error) string {
 		msg = msg[:300]
 	}
 	return "The upload rules refused this folder: " + msg
+}
+
+// errBoxSubdirNotFolder is a folder the request names that is not a folder inside the project.
+var errBoxSubdirNotFolder = errors.New("terminal_sandbox: that is not a folder inside the project: it must exist and stay under the project's root")
+
+// boxSubRoot resolves a folder inside a project to its real path. It must be an existing
+// directory whose real path (symlinks followed) stays under the project's real root.
+func boxSubRoot(root, sub string) (string, error) {
+	if sub == "" {
+		return root, nil
+	}
+	clean, ok := secassess.BoxCleanSubdir(sub)
+	if !ok || clean == "" {
+		return "", errBoxSubdirNotFolder
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", errBoxSubdirNotFolder
+	}
+	abs, err := filepath.EvalSymlinks(filepath.Join(realRoot, filepath.FromSlash(clean)))
+	if err != nil {
+		return "", errBoxSubdirNotFolder
+	}
+	if rel, err := filepath.Rel(realRoot, abs); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", errBoxSubdirNotFolder
+	}
+	if fi, err := os.Stat(abs); err != nil || !fi.IsDir() {
+		return "", errBoxSubdirNotFolder
+	}
+	return abs, nil
+}
+
+// boxPlanManifestSub plans the upload of a folder inside a project (sub), as if that folder were
+// the project's root: the project's own file listing (a git repository's tracked and
+// untracked-not-ignored files, a plain folder's listing) cut to that folder, with the paths
+// relative to it and the same exclusions (credential-shaped files, links, .git, size). With
+// sub empty it is the whole project. The scope key names the folder, so a confirmation of
+// the whole project does not cover a folder and the other way round.
+func boxPlanManifestSub(ctx context.Context, root, sub string, cfg config.Config) (sandboxremote.Manifest, error) {
+	if sub == "" {
+		return boxPlanManifest(ctx, root, cfg)
+	}
+	real, err := boxSubRoot(root, sub)
+	if err != nil {
+		return sandboxremote.Manifest{}, err
+	}
+	home, _ := os.UserHomeDir()
+	if h, err := filepath.EvalSymlinks(home); err == nil {
+		home = h
+	}
+	home = filepath.ToSlash(home)
+	realRoot, _ := filepath.EvalSymlinks(root)
+	cands, repo, lerr := hostedListWorkspace(ctx, realRoot)
+	if lerr != nil || !repo {
+		// Not a git working tree at its top: the folder is planned as a project of its own.
+		return boxPlanManifest(ctx, real, cfg)
+	}
+	prefix := strings.TrimSuffix(filepath.ToSlash(strings.TrimPrefix(real, realRoot)), "/")
+	prefix = strings.TrimPrefix(prefix, "/") + "/"
+	var inside []sandboxremote.Candidate
+	for _, c := range cands {
+		if rest, ok := strings.CutPrefix(c.Path, prefix); ok && rest != "" {
+			c.Path = rest
+			inside = append(inside, c)
+		}
+	}
+	m, err := sandboxremote.PlanManifest(sandboxremote.ManifestInput{Root: filepath.ToSlash(real), Home: home, Repository: true, Candidates: inside})
+	if err != nil {
+		return m, fmt.Errorf("terminal_sandbox: %w", err)
+	}
+	return m, nil
 }
 
 // boxPlanManifest plans the upload of a project's folder the way a hosted run

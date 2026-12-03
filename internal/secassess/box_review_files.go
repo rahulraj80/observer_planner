@@ -2,6 +2,7 @@ package secassess
 
 import (
 	"encoding/json"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,18 +15,26 @@ import (
 // (BoxReviewParse). The cmd layer reads the files, redacts them and sends the
 // request; nothing here touches a file or the network.
 
-// BoxReviewCand is a file the upload plan lists: its project-relative path and size.
+// BoxReviewCand is a file the upload plan lists: its project-relative path and size,
+// and what the cmd layer knows about it beyond that.
 type BoxReviewCand struct {
 	Path string
 	Size int64
+	// Recent says the file changed in the project's recent history (the cmd layer reads
+	// it from git; false when there is none to read).
+	Recent bool
+	// Signals is how many kinds of risky handling the file's own text shows (see
+	// BoxReviewSignals); 0 when its text was not read.
+	Signals int
 }
 
 // BoxReviewPick is a file chosen for the review.
 type BoxReviewPick struct {
 	Path string
-	// Why is "flagged" (a scanner of this run reported the file), "risk" (the path
-	// names something a review should look at: login, token, upload, query) or
-	// "source" (any other code).
+	// Why is "flagged" (a scanner of this run reported the file), "risk" (its path or its
+	// text names something a review should look at: login, token, upload, shell, query),
+	// "entry" (a file that starts a program), "recent" (changed lately) or "source" (any
+	// other code).
 	Why string
 }
 
@@ -56,6 +65,13 @@ var boxReviewCodeExt = map[string]bool{
 	".hs": true, ".ml": true, ".json": true, ".xml": true, ".proto": true, ".graphql": true, ".cfg": true, ".ini": true, ".conf": true,
 }
 
+// boxReviewDataExt are the endings of files that hold data or settings more than logic: they
+// count as reviewable but rank below source code.
+var boxReviewDataExt = map[string]bool{
+	".yaml": true, ".yml": true, ".toml": true, ".json": true, ".xml": true, ".ini": true, ".cfg": true, ".conf": true, ".html": true,
+	".sql": true, ".proto": true, ".graphql": true,
+}
+
 var boxReviewCodeName = map[string]bool{"dockerfile": true, "makefile": true, "jenkinsfile": true, "gemfile": true, "rakefile": true}
 
 // boxReviewDirs are path segments that mark vendored or built files.
@@ -64,37 +80,79 @@ var boxReviewDirs = map[string]bool{
 	"third_party": true, "bower_components": true, ".next": true, ".gradle": true, "site-packages": true, ".tox": true,
 }
 
+// boxReviewLowDirs are path segments of files that exist to support the code, not to be
+// it: test data, fixtures, migrations, samples, mocks, documentation. They are read last.
+var boxReviewLowDirs = map[string]bool{
+	"test": true, "tests": true, "testdata": true, "testing": true, "fixtures": true, "fixture": true, "mocks": true, "mock": true, "__mocks__": true,
+	"__snapshots__": true, "snapshots": true, "golden": true, "examples": true, "example": true, "samples": true, "sample": true, "demo": true,
+	"docs": true, "doc": true, "migrations": true, "migration": true, "e2e": true, "bench": true, "benchmarks": true, "stubs": true, "spec": true,
+	"specs": true, "testutil": true, "testsupport": true, "generated": true, "gen": true,
+}
+
 // boxReviewLocks are generated lock and sum files.
 var boxReviewLocks = map[string]bool{
 	"package-lock.json": true, "yarn.lock": true, "pnpm-lock.yaml": true, "go.sum": true, "cargo.lock": true, "poetry.lock": true, "composer.lock": true,
 	"gemfile.lock": true, "pipfile.lock": true, "bun.lockb": true, "uv.lock": true,
 }
 
-// boxReviewRiskTerms are path words a review should look at first.
+// boxReviewRiskTerms are path words a review should look at first: a path word matches
+// when it is the term or (for a term of four letters or more) starts with it, so
+// "handlers" matches "handler".
 var boxReviewRiskTerms = []string{
-	"auth", "login", "logout", "session", "token", "password", "passwd", "crypto", "secret", "oauth", "jwt", "permission", "acl", "admin",
-	"upload", "download", "exec", "shell", "sql", "query", "route", "handler", "controller", "api", "webhook", "deserial", "parse", "template",
+	"auth", "authn", "authz", "login", "logout", "session", "token", "password", "passwd", "crypto", "secret", "secrets", "oauth", "jwt", "permission", "permissions",
+	"acl", "rbac", "admin", "upload", "download", "exec", "shell", "sql", "query", "route", "router", "handler", "controller", "api", "webhook", "deserialize",
+	"deserializer", "parse", "parser", "template", "sandbox", "policy", "proxy", "cmd", "server", "gateway", "middleware", "credential", "credentials",
 }
 
 // boxReviewEntry are file names that start a program.
-var boxReviewEntry = map[string]bool{"main": true, "app": true, "server": true, "index": true, "manage": true, "wsgi": true, "asgi": true}
+var boxReviewEntry = map[string]bool{"main": true, "app": true, "server": true, "index": true, "manage": true, "wsgi": true, "asgi": true, "cli": true, "lib": true, "mod": true}
 
 const boxReviewMaxFileSize = 256 << 10
 
+// boxReviewDirCap is how many files of one folder the first pass of the selection takes, so one
+// busy folder does not use the whole review while other places go unread; a second pass
+// fills what is left of the budget without the cap.
+const boxReviewDirCap = 6
+
+// Scores of the ranking. They are a plain sum so a test can say why a file came first.
+const (
+	scoreFlagged   = 1000
+	scoreCode      = 40
+	scoreScript    = 35
+	scoreData      = 10
+	scoreRiskPath  = 25
+	scoreEntry     = 20
+	scoreRecent    = 15
+	scoreSignal    = 6
+	penaltyLowDir  = 45
+	penaltyTest    = 30
+	penaltyTiny    = 25
+	tinyFileBytes  = 400
+	scoreSizeBonus = 12
+)
+
+type boxReviewRanked struct {
+	c     BoxReviewCand
+	score int
+	why   string
+	// low marks a support file (tests, fixtures, test data, migrations, examples, docs) or a
+	// trivial one: it is read only after the files that are not low.
+	low bool
+}
+
 // BoxReviewSelect picks the files a review reads. flagged are paths a scanner of
 // this run reported; withheld are paths a secrets scan reported (never sent). Files
-// are ranked: flagged first, then paths that name a risky area, then entry points,
-// then other code, small files before large ones within a rank, then by path; each
-// file counts for at most perFile bytes (the cmd layer cuts it to that), and the
-// selection stops at maxBytes or maxFiles.
+// are ranked by relevance: flagged first, then by what a review should look at (entry
+// points, handlers, authentication, input parsing, shell, SQL and file use, files
+// changed lately), with fixtures, test data, migrations, tests and tiny files
+// ranked last and larger files ahead of trivial ones. A file counts for at most perFile
+// bytes (the cmd layer cuts it to that). The selection fills the byte budget: it stops
+// at maxBytes or maxFiles, takes at most boxReviewDirCap files of one folder in its first
+// pass, and a second pass uses what is left. Files held back, vendored or built files,
+// files that are not code, empty files and files over the size cap are never picked.
 func BoxReviewSelect(cands []BoxReviewCand, flagged, withheld map[string]bool, maxFiles int, maxBytes, perFile int64) BoxReviewSelection {
 	sel := BoxReviewSelection{Skipped: map[string]int{}}
-	type ranked struct {
-		c     BoxReviewCand
-		score int
-		why   string
-	}
-	var rs []ranked
+	var rs []boxReviewRanked
 	for _, c := range cands {
 		switch {
 		case withheld[c.Path]:
@@ -113,37 +171,140 @@ func BoxReviewSelect(cands []BoxReviewCand, flagged, withheld map[string]bool, m
 			sel.Skipped[SkipTooLarge]++
 			continue
 		}
-		score, why := 10, "source"
-		if t := boxReviewRisky(c.Path); t {
-			score, why = 40, "risk"
-		} else if boxReviewIsEntry(c.Path) {
-			score = 20
-		}
+		score, why := boxReviewScore(c, perFile)
+		low := boxReviewIsLow(c)
 		if flagged[c.Path] {
-			score, why = 100, "flagged"
+			score, why, low = score+scoreFlagged, "flagged", false
 		}
-		rs = append(rs, ranked{c, score, why})
+		rs = append(rs, boxReviewRanked{c, score, why, low})
 	}
 	sort.SliceStable(rs, func(i, j int) bool {
 		if rs[i].score != rs[j].score {
 			return rs[i].score > rs[j].score
 		}
 		if rs[i].c.Size != rs[j].c.Size {
-			return rs[i].c.Size < rs[j].c.Size
+			return rs[i].c.Size > rs[j].c.Size
 		}
 		return rs[i].c.Path < rs[j].c.Path
 	})
 	var used int64
-	for _, r := range rs {
-		cost := min(r.c.Size, perFile)
-		if len(sel.Picked) >= maxFiles || used+cost > maxBytes {
-			sel.Skipped[SkipOverBudget]++
-			continue
+	picked := make([]bool, len(rs))
+	perDir := map[string]int{}
+	n := 0
+	// Three passes, each in rank order: the files that are not low, a folder at most boxReviewDirCap
+	// files; the same files with no folder cap; then the low ones, only while the review is not
+	// already nearly full (the last bytes of a budget are not worth a fixture). A pass takes what the
+	// budget allows, so a file too big for what is left does not stop smaller ones behind it.
+	for pass := 0; pass < 3; pass++ {
+		if pass == 2 && used*10 >= maxBytes*9 {
+			break
 		}
-		used += cost
-		sel.Picked = append(sel.Picked, BoxReviewPick{Path: r.c.Path, Why: r.why})
+		for i, r := range rs {
+			if picked[i] || r.low != (pass == 2) {
+				continue
+			}
+			dir := boxReviewDir(r.c.Path)
+			cost := min(r.c.Size, perFile)
+			if n >= maxFiles || used+cost > maxBytes || (pass == 0 && r.why != "flagged" && perDir[dir] >= boxReviewDirCap) {
+				continue
+			}
+			picked[i] = true
+			perDir[dir]++
+			used += cost
+			n++
+		}
+	}
+	for i, r := range rs {
+		if picked[i] {
+			sel.Picked = append(sel.Picked, BoxReviewPick{Path: r.c.Path, Why: r.why})
+		} else {
+			sel.Skipped[SkipOverBudget]++
+		}
 	}
 	return sel
+}
+
+// boxReviewIsLow says a file is read last: it lives in a support folder (tests, fixtures, test
+// data, migrations, examples, docs), is a test, or is too small to say much. A file a scanner
+// flagged is never low.
+func boxReviewIsLow(c BoxReviewCand) bool {
+	return c.Size < tinyFileBytes || boxReviewLowDir(c.Path) || boxReviewIsTestFile(strings.ToLower(boxReviewBase(c.Path)))
+}
+
+// boxReviewScore ranks one reviewable file; the second result names the strongest reason.
+func boxReviewScore(c BoxReviewCand, perFile int64) (int, string) {
+	base := strings.ToLower(boxReviewBase(c.Path))
+	score, why := scoreCode, "source"
+	switch {
+	case boxReviewCodeName[base] || strings.HasSuffix(base, ".sh") || strings.HasSuffix(base, ".bash") || strings.HasSuffix(base, ".ps1") || strings.HasSuffix(base, ".tf") || strings.HasSuffix(base, ".hcl") || strings.HasSuffix(base, ".gradle"):
+		score = scoreScript
+	case boxReviewIsData(base):
+		score = scoreData
+	}
+	if boxReviewRisky(c.Path) {
+		score, why = score+scoreRiskPath, "risk"
+	}
+	if boxReviewIsEntry(c.Path) {
+		score += scoreEntry
+		if why == "source" {
+			why = "entry"
+		}
+	}
+	if c.Signals > 0 {
+		score += c.Signals * scoreSignal
+		if why == "source" || why == "entry" {
+			why = "risk"
+		}
+	}
+	if c.Recent {
+		score += scoreRecent
+		if why == "source" {
+			why = "recent"
+		}
+	}
+	switch {
+	case boxReviewLowDir(c.Path):
+		score -= penaltyLowDir
+	case boxReviewIsTestFile(base):
+		score -= penaltyTest
+	}
+	if c.Size < tinyFileBytes {
+		score -= penaltyTiny
+	} else {
+		score += int(min(c.Size, perFile) * scoreSizeBonus / max(perFile, 1))
+	}
+	return score, why
+}
+
+// BoxReviewShortlist returns the indexes of the files whose text is worth reading for signals,
+// at most n of them: the reviewable files (by the same rules BoxReviewSelect applies), best
+// path-only ranking first. The cmd layer reads the head of these files and fills Signals.
+func BoxReviewShortlist(cands []BoxReviewCand, n int) []int {
+	type item struct {
+		i, score int
+	}
+	var items []item
+	for i, c := range cands {
+		if boxReviewVendored(c.Path) || !boxReviewIsCode(c.Path) || c.Size <= 0 || c.Size > boxReviewMaxFileSize {
+			continue
+		}
+		score, _ := boxReviewScore(BoxReviewCand{Path: c.Path, Size: c.Size, Recent: c.Recent}, BoxReviewMaxFileBytes)
+		items = append(items, item{i, score})
+	}
+	sort.SliceStable(items, func(a, b int) bool {
+		if items[a].score != items[b].score {
+			return items[a].score > items[b].score
+		}
+		return cands[items[a].i].Path < cands[items[b].i].Path
+	})
+	if len(items) > n {
+		items = items[:n]
+	}
+	out := make([]int, len(items))
+	for k, it := range items {
+		out[k] = it.i
+	}
+	return out
 }
 
 func boxReviewBase(p string) string {
@@ -151,6 +312,13 @@ func boxReviewBase(p string) string {
 		return p[i+1:]
 	}
 	return p
+}
+
+func boxReviewDir(p string) string {
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
+		return p[:i]
+	}
+	return ""
 }
 
 func boxReviewVendored(p string) bool {
@@ -175,11 +343,52 @@ func boxReviewIsCode(p string) bool {
 	return false
 }
 
-func boxReviewRisky(p string) bool {
-	l := strings.ToLower(p)
-	for _, t := range boxReviewRiskTerms {
-		if strings.Contains(l, t) {
+func boxReviewIsData(base string) bool {
+	if i := strings.LastIndexByte(base, '.'); i >= 0 {
+		return boxReviewDataExt[base[i:]]
+	}
+	return false
+}
+
+// boxReviewLowDir says a folder of the path marks support files (tests, fixtures, test data,
+// migrations, examples, docs, mocks).
+func boxReviewLowDir(p string) bool {
+	segs := strings.Split(p, "/")
+	for _, s := range segs[:len(segs)-1] {
+		if boxReviewLowDirs[strings.ToLower(s)] {
 			return true
+		}
+	}
+	return false
+}
+
+// boxReviewIsTestFile says the file name is a test's (go, python, javascript, java conventions).
+func boxReviewIsTestFile(base string) bool {
+	stem := base
+	if i := strings.IndexByte(stem, '.'); i >= 0 {
+		stem = stem[:i]
+	}
+	if strings.HasSuffix(stem, "_test") || strings.HasPrefix(stem, "test_") || stem == "conftest" ||
+		strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") {
+		return true
+	}
+	return (strings.HasSuffix(base, ".java") || strings.HasSuffix(base, ".kt")) && strings.HasSuffix(stem, "test")
+}
+
+// boxReviewPathWords splits a path into lower-case words at every character that is not a letter
+// or a digit.
+func boxReviewPathWords(p string) []string {
+	return strings.FieldsFunc(strings.ToLower(p), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	})
+}
+
+func boxReviewRisky(p string) bool {
+	for _, w := range boxReviewPathWords(p) {
+		for _, t := range boxReviewRiskTerms {
+			if w == t || len(t) >= 4 && strings.HasPrefix(w, t) {
+				return true
+			}
 		}
 	}
 	return false
@@ -191,6 +400,39 @@ func boxReviewIsEntry(p string) bool {
 		base = base[:i]
 	}
 	return boxReviewEntry[base]
+}
+
+// boxReviewSignalSets are the kinds of risky handling a file's own text can show; each kind
+// counts once. They read the head of a file and run nothing.
+var boxReviewSignalSets = []*regexp.Regexp{
+	// the shell and other programs
+	regexp.MustCompile(`os/exec|exec\.Command|subprocess|os\.system|popen\(|child_process|execSync|execFile|Runtime\.getRuntime|ProcessBuilder|shell_exec|std::process::Command|Command::new|\beval\(|\bexec\(`),
+	// SQL
+	regexp.MustCompile(`(?i)\bselect\b[^;]{0,120}\bfrom\b|insert\s+into|delete\s+from|\.Query\(|\.QueryRow\(|\.Exec\(|database/sql|sqlx|sqlite|psycopg|createQuery|prepareStatement|\.execute\(`),
+	// requests, routes and handlers
+	regexp.MustCompile(`(?i)http\.HandleFunc|ServeMux|HandlerFunc|http\.Handler|@app\.route|@RequestMapping|@GetMapping|@PostMapping|\brouter\.|\bapp\.(get|post|put|delete|use)\(|fastapi|APIRouter|actix_web|axum::|tonic::|FormValue|request\.(args|form|json|body)|req\.(body|query|params)`),
+	// input parsing and files
+	regexp.MustCompile(`json\.Unmarshal|yaml\.(Unmarshal|load)|pickle\.|ObjectInputStream|unserialize|JSON\.parse|ParseForm|serde_json|xml\.Unmarshal|readObject|os\.Args|\bargv\b|filepath\.Join|os\.Open|os\.ReadFile|ReadAll\(|\bopen\(|readFile`),
+	// authentication, secrets and cryptography
+	regexp.MustCompile(`(?i)password|passwd|\bjwt\b|bearer|oauth|authoriz|authentic|permission|rbac|crypto/|hashlib|bcrypt|hmac|tls\.Config|InsecureSkipVerify|api[_-]?key|\bsecret|credential`),
+	// outgoing network
+	regexp.MustCompile(`http\.(Client|Get|Post|NewRequest)|requests\.(get|post|put)|\bfetch\(|net\.Dial|TcpStream|urllib|axios|reqwest|curl `),
+}
+
+// BoxReviewSignals counts the kinds of risky handling the head of a file's text shows (0 to
+// 6): shell use, SQL, request handling, input parsing and files, authentication and secrets,
+// outgoing network. It reads text and runs nothing.
+func BoxReviewSignals(head string) int {
+	if len(head) > 16<<10 {
+		head = head[:16<<10]
+	}
+	n := 0
+	for _, re := range boxReviewSignalSets {
+		if re.MatchString(head) {
+			n++
+		}
+	}
+	return n
 }
 
 // ---- the request ----
@@ -349,6 +591,9 @@ type BoxReviewRaw struct {
 	// KeyIsPlaceholder says the box's environment held the node's placeholder when
 	// the call was made.
 	KeyIsPlaceholder bool `json:"key_is_placeholder,omitempty"`
+	// HostMessage is a short, key-free excerpt of what the host said when it refused
+	// the request (BoxReviewHostMessage).
+	HostMessage string `json:"host_message,omitempty"`
 }
 
 // BoxReviewResult is the review as the daemon keeps it: cleaned, capped, redacted and
@@ -371,6 +616,10 @@ type BoxReviewResult struct {
 	Cost      BoxReviewCost   `json:"cost"`
 	// KeyIsPlaceholder: the box held a placeholder, not a key.
 	KeyIsPlaceholder bool `json:"key_is_placeholder,omitempty"`
+	// HTTP is the status the host answered (0 when none); HostMessage is a short excerpt
+	// of what it said when it refused, redacted and cut (BoxReviewHostMessage).
+	HTTP        int    `json:"http,omitempty"`
+	HostMessage string `json:"host_message,omitempty"`
 }
 
 // assembleReview is the trust path of a model's review: the summary and every
@@ -448,6 +697,11 @@ func cleanReviewHead(raw *BoxReviewRaw, redact func(string) string) *BoxReviewRe
 	r := &BoxReviewResult{
 		Provider: CleanText(raw.Provider, 40), Host: CleanText(raw.Host, 120), Model: CleanText(raw.Model, 80), Served: CleanText(raw.Served, 80),
 		Bytes: clampInt64(raw.Bytes, 0, 1<<30), Redacted: clampInt(raw.Redacted, 0, 1<<20), Truncated: raw.Truncated, Cost: raw.Cost, KeyIsPlaceholder: raw.KeyIsPlaceholder,
+		HTTP: clampInt(raw.HTTP, 0, 999),
+	}
+	// The host's words pass this package's key-shape scrub again and the daemon's redactor, then are cut.
+	if raw.HostMessage != "" {
+		r.HostMessage = BoxReviewCut(CleanText(redact(BoxReviewScrubKeyShapes(raw.HostMessage)), BoxHostMessageMax+3), BoxHostMessageMax)
 	}
 	for _, s := range raw.Seen {
 		if p := cleanBoxPath(s.Path); p != "" && len(r.Seen) < BoxReviewMaxFiles {

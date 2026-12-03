@@ -73,6 +73,15 @@ func (r *assessBoxRun) treeRoot() string {
 	if r.srcRoot != "" {
 		return r.srcRoot
 	}
+	if r.in.Subdir != "" {
+		// The folder inside the project the run was told to use as its root (it was
+		// checked to exist and stay inside the project when the plan was made; a folder
+		// that is gone or moved out now reads as no files, never as the whole project).
+		if real, err := boxSubRoot(r.in.Root, r.in.Subdir); err == nil {
+			return real
+		}
+		return filepath.Join(r.in.Root, ".observer-missing-subfolder")
+	}
 	return r.in.Root
 }
 

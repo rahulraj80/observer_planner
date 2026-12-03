@@ -48,6 +48,13 @@ type BoxStepRec struct {
 	Model    string                   `json:"model,omitempty"`
 	Comments int                      `json:"comments,omitempty"`
 	Cost     *secassess.BoxReviewCost `json:"cost,omitempty"`
+	// HostHTTP and HostMessage are what the model's host answered when it refused the
+	// request: its status and a short, key-free excerpt of its error (Q6a).
+	HostHTTP    int    `json:"host_http,omitempty"`
+	HostMessage string `json:"host_message,omitempty"`
+	// Files is how many files the step read (0 when it did not say): the true count
+	// of a step that ran on this machine, where no file was copied into a box (Q6c).
+	Files int `json:"files,omitempty"`
 }
 
 // BoxRecord is the part of a run the daemon's box job keeps. All fields are
@@ -67,6 +74,9 @@ type BoxRecord struct {
 	Source string `json:"source"`
 	Repo   string `json:"repo,omitempty"`
 	Commit string `json:"commit,omitempty"`
+	// Subdir is the folder inside the project the run used as its root ("" is the whole
+	// project); the files the steps read, and the places findings cite, are relative to it.
+	Subdir string `json:"subdir,omitempty"`
 	Sealed bool   `json:"sealed,omitempty"`
 	// Files, Bytes and Excluded describe the upload.
 	Files    int   `json:"files,omitempty"`

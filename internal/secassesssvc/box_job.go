@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -179,6 +180,8 @@ func StartBox(parent context.Context, l BoxLaunch, d BoxDeps) (Run, error) {
 	}
 	if l.Request.RepoURL != "" {
 		rec.Source, rec.Repo, rec.Commit = "repository", l.Request.RepoURL, l.Request.Commit
+	} else {
+		rec.Subdir = l.Request.Subdir
 	}
 	for _, s := range l.Steps {
 		rec.Planned = append(rec.Planned, string(s))
@@ -316,6 +319,11 @@ func FinishBox(ctx context.Context, d BoxDeps, projectRoot string, run Run, raw 
 	switch {
 	case b.Source == "folder":
 		refRoot = projectRoot
+		if projectRoot != "" && b.Subdir != "" {
+			// The steps read the folder the run was told to use, so the places findings cite
+			// are checked against it.
+			refRoot = filepath.Join(projectRoot, filepath.FromSlash(b.Subdir))
+		}
 	case out.RefRoot != "":
 		refRoot = out.RefRoot
 		defer func() { _ = os.RemoveAll(out.RefRoot) }()
@@ -349,7 +357,7 @@ func FinishBox(ctx context.Context, d BoxDeps, projectRoot string, run Run, raw 
 	}
 	doc := secassess.BoxDoc{
 		RunID: run.ID, Project: run.ProjectName, Source: b.Source, Repo: b.Repo, Commit: b.Commit,
-		Files: b.Files, Bytes: b.Bytes, Excluded: b.Excluded, Sealed: b.Sealed, Steps: steps, Witness: out.Witness,
+		Subdir: b.Subdir, Files: b.Files, Bytes: b.Bytes, Excluded: b.Excluded, Sealed: b.Sealed, Steps: steps, Witness: out.Witness,
 		Started: b.StartedAt, Ended: now, StopWhy: stopWhy, Interrupted: interrupted, BoxesDeleted: out.BoxesGone, ShowUSD: b.ShowUSD,
 	}
 	md := secassess.BoxReportMarkdown(doc, redact)
@@ -376,6 +384,10 @@ func FinishBox(ctx context.Context, d BoxDeps, projectRoot string, run Run, raw 
 		if s.Review != nil {
 			cost := s.Review.Cost
 			rec.Model, rec.Comments, rec.Cost = s.Review.Model, len(s.Review.Comments), &cost
+			rec.HostHTTP, rec.HostMessage = s.Review.HTTP, s.Review.HostMessage
+			rec.Files = len(s.Review.Seen)
+		} else {
+			rec.Files = s.Files
 		}
 		recs = append(recs, rec)
 	}
