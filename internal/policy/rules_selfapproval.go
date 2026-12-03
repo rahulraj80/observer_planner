@@ -272,6 +272,16 @@ var selfApprovalVerbs = []selfApprovalVerb{
 		path: []string{"security", "iac", "install"}, grant: true, desc: "downloads and installs an IaC engine (Trivy) on the developer's size consent",
 		when: func(args, _ []string) bool { return !boolFlagTrue(args, "--plan") },
 	},
+	// The box assessment (W2): its pinned nuclei is a program Observer later copies
+	// into a sandbox box and runs against the project's own app, which is the
+	// developer's call to install, never an agent's; and creating its sandbox
+	// profiles changes what its scans may run in on the person's SandHold node.
+	// Showing the profiles (no --create) stays a read.
+	{path: []string{"security", "assess", "box", "install-nuclei"}, grant: true, desc: "installs the pinned nuclei release that the box assessment's app scan copies into a sandbox box"},
+	{
+		path: []string{"security", "assess", "box", "profiles"}, grant: true, desc: "creates the sandbox profiles the box assessment runs in on the person's SandHold node",
+		when: func(args, _ []string) bool { return boolFlagTrue(args, "--create") },
+	},
 	// Lane sec-c3: a finding exception and a baseline approval lift a
 	// finding out of the commit gate's blocking set.
 	{path: []string{"security", "exception", "add"}, grant: true, desc: "excepts a code security finding"},
@@ -864,6 +874,10 @@ var guardGrantRoutes = []guardGrantRoute{
 	// snapshots of its own run is hiding what it did.
 	{path: "/api/security/assessments/stop", desc: "the security assessment stop route"},
 	{path: "/api/security/assessments/delete-data", desc: "the security assessment stored-evidence delete route"},
+	// The box assessment's offer of its sandbox profiles creates profiles on the
+	// person's SandHold node, which is theirs to approve: an agent that asks for it
+	// is changing what its own later scans may run in.
+	{path: "/api/security/assessments/box-profiles", desc: "the box assessment's sandbox profile offer route"},
 	// The HTTP forms of `observer config set guard.*` and `security.*`.
 	{path: "/api/config/section/guard", dotted: true, desc: "the [guard] settings section"},
 	{path: "/api/config/section/security", dotted: true, desc: "the [security] settings section"},

@@ -1031,6 +1031,8 @@ func (s *Server) registerSecurityRoutes(reg routeRegFunc) {
 	reg("/api/security/assessments/cancel", CapabilityLocal, SectionCodeSecurity.WithTab("overview"), s.handleSecurityAssessCancel)
 	reg("/api/security/assessments/stop", CapabilityLocal, SectionCodeSecurity.WithTab("overview"), s.handleSecurityAssessStop)
 	reg("/api/security/assessments/delete-data", CapabilityLocal, SectionCodeSecurity.WithTab("overview"), s.handleSecurityAssessDeleteData)
+	// The box assessment's profile offer (a person's action: R-165).
+	reg("/api/security/assessments/box-profiles", CapabilityLocal, SectionCodeSecurity.WithTab("overview"), s.handleSecurityAssessBoxProfiles)
 	reg("/api/security/assessments/validate", CapabilityLocal, SectionCodeSecurity.WithTab("overview"), s.handleSecurityAssessValidate)
 	reg("/api/security/assessments/model", CapabilityLocal, SectionCodeSecurity.WithTab("overview"), s.handleSecurityAssessModel)
 	// The fix of one checked item (a write-capable agent: the POST is a launch

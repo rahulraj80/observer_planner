@@ -77,7 +77,9 @@ type securityAssessKindJS struct {
 	// Runner says Observer runs the kind itself (no agent, no terminal, no
 	// sandbox); Disabled is why a runner kind cannot be planned now ("" when it
 	// can), so the card says so without a plan read.
-	Runner   bool   `json:"runner,omitempty"`
+	Runner bool `json:"runner,omitempty"`
+	// Box says Observer runs the kind itself in hosted sandbox boxes (the box assessment).
+	Box      bool   `json:"box,omitempty"`
 	Disabled string `json:"disabled,omitempty"`
 }
 
@@ -157,6 +159,8 @@ type securityAssessRunJS struct {
 	Relaxed *secassesssvc.RelaxedCount `json:"relaxed,omitempty"`
 	// Runner is an Observer-run job's part of the row (the LLM red team).
 	Runner *securityAssessRunnerJS `json:"runner,omitempty"`
+	// Box is a box assessment job's part of the row.
+	Box *securityAssessBoxJS `json:"box,omitempty"`
 }
 
 // securityAssessRelaxJS is one relaxation on a run, as the runs list shows it.
@@ -258,6 +262,8 @@ type securityAssessPlanJS struct {
 	// LLMRT is the plan of an Observer-run kind (the LLM red team): the target
 	// facts, the worst-case bound and the settings in force.
 	LLMRT *securityAssessLLMRTPlanJS `json:"llmrt,omitempty"`
+	// Box is the plan of the box assessment: the steps, engines, profiles, upload size and limits.
+	Box *securityAssessBoxPlanJS `json:"box,omitempty"`
 }
 
 // securityAssessRelaxRowJS is one relaxation row of the plan: the table's words
@@ -361,7 +367,7 @@ func securityAssessKindOf(k secassess.Kind) securityAssessKindJS {
 	return securityAssessKindJS{
 		ID: string(k.ID), Title: k.Title, Summary: k.Summary, Mode: k.Mode, Launchable: k.Launchable,
 		Reason: k.Reason, Pointer: k.Pointer, Sandbox: string(k.Sandbox), Target: string(k.Target), Files: files, Note: k.Note,
-		Exercise: k.Exercise, FromRun: k.FromRun(), Runner: k.Runner(),
+		Exercise: k.Exercise, FromRun: k.FromRun(), Runner: k.Runner(), Box: k.Box(),
 	}
 }
 
@@ -480,6 +486,9 @@ func (s *Server) securityAssessRunViewFull(ctx context.Context, r secassesssvc.R
 	if js.Runner != nil && js.Runner.Live {
 		js.CanStop = true // an Observer-run job has no terminal; Stop cancels the job
 	}
+	if js.Box = securityAssessBoxView(r, s.llmrtRunners()); js.Box != nil && js.Box.Live {
+		js.CanStop = true
+	}
 	side := secassesssvc.Shared(secassesssvc.Path(s.opts.DBPath)).Side()
 	js.HasData = side.Has(r.ID)
 	js.HasModel = side.HasFile(r.ID, secassesssvc.SideModel)
@@ -585,6 +594,10 @@ func (s *Server) handleSecurityAssessPlan(w http.ResponseWriter, r *http.Request
 	}
 	if k.Runner() {
 		s.securityAssessLLMRTPlan(w, r, &out, ref.Root)
+		return
+	}
+	if k.Box() {
+		s.securityAssessBoxPlan(w, r, &out, ref.Root)
 		return
 	}
 	src, ok := s.securityAssessPlanSourceOf(w, q, k, &out)
@@ -813,6 +826,8 @@ type securityAssessLaunchRequest struct {
 	// LLMRT is the target of an Observer-run kind (the LLM red team); the body of
 	// such a launch names no tool and starts no terminal.
 	LLMRT *secassess.LLMRTRequest `json:"llmrt"`
+	// Box is the steps and choices of the box assessment (an Observer-run kind).
+	Box *secassess.BoxRequest `json:"box"`
 	terminalLaunchRequest
 }
 

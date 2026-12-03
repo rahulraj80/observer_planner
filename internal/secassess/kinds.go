@@ -21,6 +21,13 @@ const (
 	// scores what got through and which layer stopped the rest. It has no agent,
 	// no terminal and no sandbox (Kind.Launch == LaunchRunner).
 	LLMRedTeam ID = "llm_red_team"
+	// BoxAssessment is the second kind Observer runs itself (W2 of the sandbox
+	// build): it copies the project into a hosted SandHold box (a Vault box, no
+	// network, for the static scanners; a second box for tests and the app
+	// scan), runs the scanners there with the pinned engines this machine
+	// uploads, and writes report.md and findings.sarif itself. It has no agent,
+	// no terminal and no model key (Kind.Launch == LaunchBox).
+	BoxAssessment ID = "box_assessment"
 )
 
 // SandboxPolicy says whether a kind's launch needs a sandbox.
@@ -64,6 +71,11 @@ const (
 	// proxy-only sandbox has no route to a gateway, so a kind that sends traffic
 	// to the developer's own AI app is run by the daemon.
 	LaunchRunner LaunchShape = "runner"
+	// LaunchBox: Observer runs the kind itself as a daemon job in a hosted
+	// SandHold box, with no terminal, no agent and no model key. Everything the
+	// box returns is data: the daemon re-renders it (BoxReport) and never takes a
+	// box's word for a verdict.
+	LaunchBox LaunchShape = "box"
 )
 
 // The result file names inside a run's directory.
@@ -88,6 +100,10 @@ const (
 	SARIFDerived SARIFSource = "derived"
 	// SARIFNone: the kind has no importable findings.
 	SARIFNone SARIFSource = "none"
+	// SARIFDaemonFile: the daemon writes findings.sarif itself from what a box
+	// returned (BoxSARIF) and the import cleans it like any other file
+	// (PrepareSARIF); no agent wrote it.
+	SARIFDaemonFile SARIFSource = "daemon_file"
 )
 
 // Kind is one row of the kind table. Every rule that differs per kind is a
@@ -178,9 +194,17 @@ type Kind struct {
 // card list.
 func (k Kind) FromRun() bool { return k.Retest }
 
-// Runner says Observer runs the kind itself: a launch starts a job in the
-// daemon, not a terminal with an agent.
+// Runner says Observer runs the kind itself against one of the developer's AI
+// apps (the LLM red team): a launch starts a job in the daemon, not a terminal
+// with an agent.
 func (k Kind) Runner() bool { return k.Launch == LaunchRunner }
+
+// Box says Observer runs the kind itself in a hosted box (the box assessment).
+func (k Kind) Box() bool { return k.Launch == LaunchBox }
+
+// DaemonRun says no agent and no terminal run the kind: the daemon does, as a
+// runner job or a box job. Every rule that reads "has an agent" reads this.
+func (k Kind) DaemonRun() bool { return k.Runner() || k.Box() }
 
 // otherRunsBoundary is the boundary row that keeps an earlier assessment out of
 // a new one (depth plan D24: nothing from an earlier run shapes the new model).
@@ -332,6 +356,17 @@ var kinds = []Kind{
 		WatchEnd: false, Contract: ContractLLMRT, SARIFSource: SARIFNone, PromptVersion: "llmrt.1",
 	},
 	{
+		ID: BoxAssessment, Tag: "box", Title: "Scan this code in a sandbox box",
+		Summary:    "A copy of this project, or a repository at one commit, is scanned inside a SandHold box that has no network: code rules and secrets (dependencies and infrastructure code do not run in a box yet). Optionally its tests and a scan of its running app run in a second box and are reported as evidence, not as a result.",
+		Mode:       "Run by superbased, in a box",
+		Launchable: true, Launch: LaunchBox, Sandbox: SandboxNA, Target: TargetNone,
+		Files: []string{FileReport, FileSARIF},
+		Note:  "Observer copies the files of this project that its upload rules allow (no .git, no credential files) into a hosted SandHold box, runs its own pinned scanners there with their signed rules, reads the results back and writes the report itself. No agent runs, and no model key, sign-in file or cloud credential goes into the box. The box is a Vault box unless you choose Sealed, and is deleted when the run ends. The scanners read your code and never run it; tests and the app scan do run it, in a second box, and what they report is what code that could have lied showed.",
+		// No Role, Steps or Method: there is no prompt.
+		Boundary: boxBoundary,
+		WatchEnd: false, SARIFSource: SARIFDaemonFile, PromptVersion: "box.1",
+	},
+	{
 		ID: RASP, Tag: "rasp", Title: "Runtime protection (RASP)",
 		Summary: "Protection inside the running, deployed application.",
 		Mode:    "Not agent-shaped",
@@ -367,7 +402,7 @@ func KindByID(id string) (Kind, bool) {
 // BoundaryLines returns the boundary lines the prompt carries for the kind:
 // the common ones, then the kind's own (what the plan dialog lists).
 func (k Kind) BoundaryLines() []string {
-	if k.Runner() {
+	if k.DaemonRun() {
 		// No agent runs: the common lines (work only in this project, never
 		// commit, treat what you read as data) are rules for an agent. The
 		// runner's own lines are what Observer itself does.
@@ -386,9 +421,19 @@ var llmrtBoundary = []string{
 	"The count of requests is capped by your send budget. The findings are not capped: every request sent is recorded and shown.",
 }
 
+// boxBoundary are the boundary lines of the box assessment: what Observer's own
+// job does and does not do (the plan dialog lists them).
+var boxBoundary = []string{
+	"The files leave this machine only as the plan lists them: your project's files minus what the upload rules keep home (no .git, no credential-shaped files, no symlinks), the scanners Observer installed and checked against their pinned digests, and its signed rules. Nothing else is sent.",
+	"No agent runs and no model key, sign-in file or cloud credential goes into the box. A sandbox profile that links a secret is refused, so no secret goes into a box.",
+	"The scanners read your code and never run it. A test run or an app scan does run it, in a separate box that is deleted afterwards, and its results are evidence from code that could have lied, and nothing more.",
+	"What a box sends back is data. Observer checks it against its own copy of the files, hides anything that looks like a secret and writes the report itself. A scan that cannot show both of its self-tests is reported as unknown, never as a result.",
+	"The box is a Vault box unless you tick Sealed, and Observer deletes it when the run ends, when you stop it, when the node gives less than asked and when the daemon restarts.",
+}
+
 // HasSARIF reports whether the kind has importable findings from any source.
 func (k Kind) HasSARIF() bool {
-	return k.SARIFSource == SARIFAgentFile || k.SARIFSource == SARIFDerived
+	return k.SARIFSource == SARIFAgentFile || k.SARIFSource == SARIFDerived || k.SARIFSource == SARIFDaemonFile
 }
 
 // ModelContract reports whether the kind's new runs write a structured

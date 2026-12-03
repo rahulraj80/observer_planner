@@ -1,0 +1,56 @@
+package sandhold
+
+import (
+	"context"
+	"strings"
+	"testing"
+)
+
+// TestContractSandboxReport: the report of a running sandbox reads as the
+// contract gives it, and its witness words count the node's own facts.
+func TestContractSandboxReport(t *testing.T) {
+	v := loadVector(t, "sandbox-report")
+	b := contractBox(t, v)
+	r, err := b.Report(context.Background(), contractID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.ID != contractID || r.Isolation != "shielded" || r.Network != "limited" || len(r.Allow) != 3 || len(r.Commands) != 8 || r.State != "running" {
+		t.Fatalf("%+v", r)
+	}
+	w := r.Witness()
+	if w.Isolation != "shielded" || w.Network != "limited" || !w.OOM || w.Refused != 0 || w.NonZero != 0 {
+		t.Errorf("%+v", w)
+	}
+	if !strings.Contains(r.Text, "Network: limited") {
+		t.Errorf("the node's text is not kept: %q", r.Text)
+	}
+	if len(r.JSON()) == 0 {
+		t.Error("no JSON")
+	}
+}
+
+func TestContractSandboxReportEnded(t *testing.T) {
+	b := contractBox(t, loadVector(t, "sandbox-report-ended"))
+	r, err := b.Report(context.Background(), contractID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Ended == nil || r.State != "ended" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestSandboxReportRefusesABadID(t *testing.T) {
+	b := contractBox(t)
+	if _, err := b.Report(context.Background(), "../x"); err == nil {
+		t.Fatal("a path in the id was accepted")
+	}
+}
+
+func TestWitnessOfNothing(t *testing.T) {
+	var r *SandboxReport
+	if w := r.Witness(); w != (Witness{}) {
+		t.Fatalf("%+v", w)
+	}
+}

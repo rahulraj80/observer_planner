@@ -112,6 +112,13 @@ func startSecurityAssessLLMRT(ctx context.Context, ng *gatedGroup, configPath, d
 		if n := dashboard.SecAssessLLMRTRestart(pctx, store.New(database), runs, cfg, time.Now(), llmrtStartToken); n > 0 {
 			slog.Default().Info("security assessments: an LLM red team run was interrupted by a restart", "runs", n)
 		}
+		// A box assessment the restart interrupted: its boxes are deleted and its
+		// checkpoint becomes its result.
+		bctx, bcancel := context.WithTimeout(ctx, 2*time.Minute)
+		if n := dashboard.SecAssessBoxRestart(bctx, store.New(database), runs, cfg, time.Now(), llmrtStartToken, boxCleanupFor()); n > 0 {
+			slog.Default().Info("security assessments: a box assessment was interrupted by a restart", "runs", n)
+		}
+		bcancel()
 		cancel()
 		<-ctx.Done()
 		if !dashboard.SecAssessLLMRTWait(runs, 15*time.Second) {

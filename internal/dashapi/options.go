@@ -879,6 +879,12 @@ type Options struct {
 	// cmd/observer/security_assess_llmrt_wire.go. Nil reads as "this machine
 	// cannot run an LLM red team".
 	LLMRT *LLMRT
+
+	// Box, when non-nil, is the box assessment's seam (W2, internal/dashapi/box.go):
+	// the facts a plan needs and the one function that runs an assessment in
+	// hosted SandHold boxes. Injected by cmd/observer/security_assess_box_wire.go.
+	// Nil reads as "this machine cannot run a box assessment".
+	Box *Box
 }
 
 // RuleRelaxationFact is Options.RuleRelaxation's answer for one rule: the

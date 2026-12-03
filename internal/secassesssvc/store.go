@@ -205,6 +205,11 @@ type Run struct {
 	// an Observer-run job, which has no terminal, no tool and no sandbox. nil for
 	// every other run. Tool, Handle and Backend stay empty for such a run.
 	Runner *RunnerRecord `json:"runner,omitempty"`
+
+	// Box belongs to the box assessment (W2): the record of the daemon's own job
+	// in a hosted SandHold box. nil for every other run. Tool, Handle and Backend
+	// stay empty for such a run.
+	Box *BoxRecord `json:"box,omitempty"`
 }
 
 // RunSets are the preset ids (the settings' own words) a model run was asked
@@ -577,6 +582,7 @@ func capRun(r Run) Run {
 	r.Objective = clip(r.Objective, secassess.MaxObjective*4) // characters in the bound, bytes in the clip
 	r.RetestOf, r.RetestFindings = clip(r.RetestOf, maxField), capRetestFindings(r.RetestFindings)
 	r.Runner = capRunner(r.Runner)
+	r.Box = capBox(r.Box)
 	// Start is never cut here: Record refuses a start choice over its bound
 	// (ErrStartTooLong), and a stored run was recorded under that check.
 	return r

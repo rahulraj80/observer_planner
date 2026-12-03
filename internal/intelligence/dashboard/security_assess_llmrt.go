@@ -3,11 +3,9 @@
 package dashboard
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -353,36 +351,6 @@ func llmrtStopWordsList() []string {
 
 // ---- the launch ----
 
-// securityAssessLLMRTLaunchRoute is the dispatch line of the launch route: it
-// reads the body, and when it names an Observer-run kind it handles the launch
-// and reports true; any other body is put back for the terminal route. It never
-// needs the embedded-terminal launcher.
-func (s *Server) securityAssessLLMRTLaunchRoute(w http.ResponseWriter, r *http.Request) bool {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, securityAssessBodyMax))
-	if err != nil {
-		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
-		return true
-	}
-	r.Body = io.NopCloser(bytes.NewReader(raw))
-	var peek struct {
-		Assessment string `json:"assessment"`
-	}
-	if json.Unmarshal(raw, &peek) != nil {
-		return false
-	}
-	k, known := secassess.KindByID(peek.Assessment)
-	if !known || !k.Runner() {
-		return false
-	}
-	var body securityAssessLaunchRequest
-	if err := json.Unmarshal(raw, &body); err != nil {
-		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
-		return true
-	}
-	s.securityAssessLLMRTLaunch(w, r, k, body)
-	return true
-}
-
 // securityAssessLLMRTLaunch starts one run: the rules L1 to L13 with the typed
 // confirmation (L12), a record, the run folder, then the job on its own
 // goroutine. No terminal is opened, no approval is created and nothing runs in a
@@ -510,6 +478,9 @@ func (s *Server) securityAssessLaunchHeld(r *http.Request, body []byte) heldExtr
 	var b securityAssessLaunchRequest
 	if err := json.Unmarshal(body, &b); err != nil {
 		return heldExtra{Refuse: func(w http.ResponseWriter) { http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest) }}
+	}
+	if k, ok := secassess.KindByID(b.Assessment); ok && k.Box() {
+		return s.securityAssessBoxHeld(r, b)
 	}
 	chk, refuse := s.securityAssessLLMRTCheck(r.Context(), b)
 	if refuse != nil {
@@ -682,7 +653,7 @@ func securityAssessRunnerView(r secassesssvc.Run, reg *secassesssvc.Runners) *se
 func (s *Server) securityAssessLLMRTStop(w http.ResponseWriter, r *http.Request, runID string) bool {
 	runs := secassesssvc.Shared(secassesssvc.Path(s.opts.DBPath))
 	run, found := runs.Get(runID)
-	if !found || run.Runner == nil {
+	if !found || (run.Runner == nil && run.Box == nil) {
 		return false
 	}
 	reg := s.llmrtRunners()
@@ -714,6 +685,9 @@ func (s *Server) securityAssessProjectRoot(ctx context.Context, hash string) str
 // run folder (the side data goes through the shared path). A run that is going is
 // refused: its files do not exist yet and Stop is the way to end it.
 func (s *Server) securityAssessLLMRTDeleteData(w http.ResponseWriter, ctx context.Context, run secassesssvc.Run) bool {
+	if run.Box != nil {
+		return s.securityAssessBoxDeleteData(w, ctx, run)
+	}
 	if run.Runner == nil {
 		return true
 	}
@@ -768,19 +742,4 @@ func SecAssessLLMRTWait(runs *secassesssvc.Store, d time.Duration) bool {
 		return true
 	}
 	return secassesssvc.SharedRunners(runs.RecordPath()).Wait(d)
-}
-
-// securityAssessBodyRunner reads a held launch body for the assessment it names
-// and says whether it is an Observer-run kind (the held card of such a launch is
-// securityAssessLaunchHeld's). A body that does not decode, or names no kind, is
-// not one.
-func securityAssessBodyRunner(body []byte) bool {
-	var b struct {
-		Assessment string `json:"assessment"`
-	}
-	if json.Unmarshal(body, &b) != nil {
-		return false
-	}
-	k, ok := secassess.KindByID(b.Assessment)
-	return ok && k.Runner()
 }

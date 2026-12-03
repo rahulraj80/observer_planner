@@ -37,6 +37,12 @@ const (
 // securityAssessRunnerDisabled says why a runner kind cannot be planned now, ""
 // when it can. The card shows the sentence beside the kind.
 func (s *Server) securityAssessRunnerDisabled(k secassess.Kind) string {
+	if k.Box() {
+		if s.boxSeam() == nil {
+			return boxUnavailableWords
+		}
+		return ""
+	}
 	if !k.Runner() {
 		return ""
 	}

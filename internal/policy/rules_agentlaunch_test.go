@@ -59,6 +59,13 @@ func TestAgentLaunchRuleR168(t *testing.T) {
 		// Confirming a held launch starts it: asked about like a launch
 		// (fixes-2, H-A), in both modes.
 		{name: "terminals confirm", line: `observer terminals confirm pend-1`, hit: true},
+		{name: "security assess box", line: `observer security assess box --steps sast`, hit: true},
+		{name: "security assess box profiles only prints", line: `observer security assess box profiles`},
+		{name: "security assess box profiles --create is R-165's", line: `observer security assess box profiles --create`},
+		{name: "security assess box install-nuclei is R-165's", line: `observer security assess box install-nuclei --zip /tmp/n.zip`},
+		{name: "security assess box with a test command", line: `observer security assess box --test-command "make test" --run-code`, hit: true},
+		{name: "security assess box help", line: `observer security assess box --help`},
+		{name: "security assess check is not a launch", line: `observer security assess check assessment.json`},
 		{name: "terminals confirm through npx", line: `npx -y @superbased/observer terminals confirm pend-1`, hit: true},
 		{name: "terminals reject is not a launch", line: `observer terminals reject pend-1`},
 		// A worker run starts the agent as its child (fold of the

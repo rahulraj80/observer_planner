@@ -1,0 +1,452 @@
+//go:build !sbo_omit_security && !sbo_omit_terminals_sandbox_sandhold && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/marmutapp/superbased-observer/internal/git"
+	"github.com/marmutapp/superbased-observer/internal/secassess"
+	"github.com/marmutapp/superbased-observer/internal/secengine"
+	"github.com/marmutapp/superbased-observer/internal/secposture"
+)
+
+// security_assess_box_cmd.go is `observer security assess box` (W2): the CLI of
+// the box assessment. It hands the work to the running daemon over the same routes
+// the Code security page uses (plan, then launch with the plan's own scope key as
+// the confirmation), because the daemon is the process that holds the SandHold
+// connection, the box-minute ledger and the single runner slot. It runs nothing
+// itself. A launch from an agent's shell is held for a person by the guard (R-168)
+// like every launch.
+
+const (
+	boxCLIKind        = "box_assessment"
+	boxCLIPollEvery   = 3 * time.Second
+	boxCLIHTTPTimeout = 60 * time.Second
+)
+
+// boxCLIFlags are the verb's flags.
+type boxCLIFlags struct {
+	configPath, project, repo, commit                   string
+	steps                                               []string
+	sealed, runCode, dastAccept, planOnly, wait, asJSON bool
+	testCommand, appStart, appPath                      string
+	appPort                                             int
+	timeout                                             time.Duration
+}
+
+func newSecurityAssessBoxCmd() *cobra.Command {
+	var f boxCLIFlags
+	cmd := &cobra.Command{
+		Use:   "box",
+		Short: "Assess a project inside SandHold sandbox boxes: scan it there, and with your ticks run its tests and app",
+		Long: "Copies the project's files (the upload rules: no .git folder, no credential-shaped file) into a SandHold\n" +
+			"sandbox box with no network, scans them there with the pinned scanners and Observer's own detectors, reads the\n" +
+			"results back, and deletes the box. It starts no agent and uses no model key. A static scan counts only when the\n" +
+			"scanner's own self-test AND Observer's per-run sample both come back flagged; otherwise the step reads unknown or\n" +
+			"not run, never clean. Steps that run the project's own code (tests, app scan) use a second box that reaches only\n" +
+			"the package hosts, and their output is evidence from code that could have lied, not a result.\n\n" +
+			"The daemon must be running (observer start) and this machine connected to a SandHold node. The command prints\n" +
+			"the plan, then launches it with the plan's upload scope key as the confirmation. Use --plan to stop at the plan.",
+		Args:          cobra.NoArgs,
+		SilenceUsage:  true,
+		SilenceErrors: false,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runSecurityAssessBox(cmd.Context(), cmd.OutOrStdout(), f)
+		},
+	}
+	fl := cmd.Flags()
+	fl.StringVar(&f.configPath, "config", "", "config file path (default: the usual lookup)")
+	fl.StringVar(&f.project, "project", ".", "the project folder (a project Observer knows)")
+	fl.StringSliceVar(&f.steps, "step", nil, "steps to run: sast, sca, iac, secrets, tests, dast (default: sast, sca, iac, secrets)")
+	fl.BoolVar(&f.sealed, "sealed", false, "ask for the Sealed isolation class (default: Vault)")
+	fl.StringVar(&f.testCommand, "test-command", "", "the command that runs the project's tests (step tests)")
+	fl.StringVar(&f.appStart, "app-start", "", "the command that starts the app inside the run box (step dast)")
+	fl.IntVar(&f.appPort, "app-port", 0, "the port the app listens on (step dast)")
+	fl.StringVar(&f.appPath, "app-path", "", "the path the app scan starts from (default /)")
+	fl.BoolVar(&f.runCode, "run-code", false, "confirm that the project's own code will run in a box (needed for tests and dast)")
+	fl.BoolVar(&f.dastAccept, "accept-dast", false, "accept an active scan of the app inside the box (needed for dast)")
+	fl.StringVar(&f.repo, "repo", "", "assess a repository (https address) at a pinned commit instead of the folder")
+	fl.StringVar(&f.commit, "commit", "", "the full 40-character commit of --repo")
+	fl.BoolVar(&f.planOnly, "plan", false, "print the plan and stop")
+	fl.BoolVar(&f.wait, "wait", false, "wait for the run to end and print its results")
+	fl.DurationVar(&f.timeout, "timeout", 60*time.Minute, "with --wait: how long to wait")
+	fl.BoolVar(&f.asJSON, "json", false, "print the answer as JSON")
+	cmd.AddCommand(newSecurityAssessBoxProfilesCmd(), newSecurityAssessBoxInstallNucleiCmd())
+	return cmd
+}
+
+// boxCLIClient is the daemon connection of one invocation.
+type boxCLIClient struct {
+	t     daemonTarget
+	http  *http.Client
+	token string
+}
+
+func newBoxCLIClient(ctx context.Context, configPath string) (*boxCLIClient, error) {
+	t := resolveDaemonHandoff(ctx, configPath)
+	if !t.Use {
+		return nil, errors.New("no daemon is running for this machine's database: start it with `observer start`, then run this again (the box assessment runs inside the daemon)")
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	return &boxCLIClient{t: t, http: &http.Client{Timeout: boxCLIHTTPTimeout}, token: hex.EncodeToString(b)}, nil
+}
+
+// do sends one request to the daemon and returns the body and status.
+func (c *boxCLIClient) do(ctx context.Context, method, p string, q url.Values, body any) ([]byte, int, error) {
+	u := c.t.Base + p
+	if len(q) > 0 {
+		u += "?" + q.Encode()
+	}
+	var rd io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return nil, 0, err
+		}
+		rd = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, rd) //nolint:gosec // G704: this node's own dashboard address from its config
+	if err != nil {
+		return nil, 0, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set(setupApplyConfirmHeader, c.token)
+	req.AddCookie(&http.Cookie{Name: setupApplyConfirmCookie, Value: c.token}) //nolint:gosec // G124: a request cookie (the double-submit half)
+	c.t.setDBIdentity(req)
+	resp, err := c.http.Do(req) //nolint:gosec // G704: the request built above
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if isDBIdentityRefusal(resp, c.t.DBIdentity) {
+		return nil, resp.StatusCode, errors.New("the daemon at this address serves another database")
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	return raw, resp.StatusCode, err
+}
+
+// boxRootHash resolves the project folder to the root hash the daemon knows it by.
+func boxRootHash(dir string) (string, string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", "", err
+	}
+	root, ok := git.FindRoot(abs)
+	if !ok {
+		root = abs
+	}
+	return root, secposture.ProjectRootHash(root), nil
+}
+
+type boxPlanAnswer struct {
+	ConfirmToken string `json:"confirm_token"`
+	RunID        string `json:"run_id"`
+	OK           bool   `json:"ok"`
+	Rule         string `json:"rule"`
+	Code         string `json:"code"`
+	Reason       string `json:"reason"`
+	Box          struct {
+		Available        bool   `json:"available"`
+		Connected        bool   `json:"connected"`
+		Node             string `json:"node"`
+		ScopeKey         string `json:"scope_key"`
+		Minutes          int    `json:"minutes"`
+		DailyMinutes     int    `json:"daily_minutes"`
+		UsedMinutes      int    `json:"used_minutes"`
+		ScanBox          bool   `json:"scan_box"`
+		RunBox           bool   `json:"run_box"`
+		Tier             string `json:"tier"`
+		CanOfferProfiles bool   `json:"can_offer_profiles"`
+		Upload           struct {
+			Files    int    `json:"files"`
+			Bytes    int64  `json:"bytes"`
+			Excluded int    `json:"excluded"`
+			Refused  string `json:"refused"`
+		} `json:"upload"`
+		Steps []struct {
+			ID      string `json:"id"`
+			Title   string `json:"title"`
+			Runs    bool   `json:"runs"`
+			Skip    string `json:"skip"`
+			SkipWhy string `json:"skip_why"`
+		} `json:"steps"`
+	} `json:"box"`
+}
+
+func runSecurityAssessBox(ctx context.Context, out io.Writer, f boxCLIFlags) error {
+	root, hash, err := boxRootHash(f.project)
+	if err != nil {
+		return err
+	}
+	c, err := newBoxCLIClient(ctx, f.configPath)
+	if err != nil {
+		return err
+	}
+	q := url.Values{"kind": {boxCLIKind}, "project": {hash}}
+	if len(f.steps) > 0 {
+		q.Set("steps", strings.Join(f.steps, ","))
+	}
+	setIf := func(k, v string) {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	setIf("test_command", f.testCommand)
+	setIf("app_start", f.appStart)
+	setIf("app_path", f.appPath)
+	setIf("repo_url", f.repo)
+	setIf("commit", f.commit)
+	if f.appPort > 0 {
+		q.Set("app_port", strconv.Itoa(f.appPort))
+	}
+	for k, v := range map[string]bool{"sealed": f.sealed, "run_confirm": f.runCode, "dast_accept": f.dastAccept} {
+		if v {
+			q.Set(k, "1")
+		}
+	}
+	raw, status, err := c.do(ctx, http.MethodGet, "/api/security/assessments/plan", q, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("the daemon refused the plan (%d): %s", status, strings.TrimSpace(string(raw)))
+	}
+	var plan boxPlanAnswer
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		return fmt.Errorf("the daemon's plan is not what was expected: %w", err)
+	}
+	if !f.asJSON {
+		printBoxPlan(out, root, plan)
+	}
+	if !plan.OK {
+		if f.asJSON {
+			_, _ = out.Write(append(raw, '\n'))
+		}
+		return fmt.Errorf("not started (%s): %s", plan.Code, plan.Reason)
+	}
+	if f.planOnly {
+		if f.asJSON {
+			_, _ = out.Write(append(raw, '\n'))
+		}
+		return nil
+	}
+	body := map[string]any{
+		"assessment": boxCLIKind, "project_root_hash": hash, "run_id": plan.RunID,
+		"box": secassess.BoxRequest{
+			Steps: f.steps, Sealed: f.sealed, TestCommand: f.testCommand, AppStart: f.appStart, AppPort: f.appPort, AppPath: f.appPath,
+			RunConfirm: f.runCode, DASTAccept: f.dastAccept, RepoURL: f.repo, Commit: f.commit, Confirm: plan.Box.ScopeKey,
+		},
+	}
+	lraw, status, err := c.do(ctx, http.MethodPost, "/api/security/assessments/launch", nil, body)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusAccepted {
+		return fmt.Errorf("the launch was held for a person to confirm (it was started from an agent's shell): %s", strings.TrimSpace(string(lraw)))
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("the launch was refused (%d): %s", status, strings.TrimSpace(string(lraw)))
+	}
+	if !f.asJSON {
+		fmt.Fprintf(out, "Started run %s. It copies the files into a box and deletes the box when it is done.\n", plan.RunID)
+	}
+	if !f.wait {
+		if f.asJSON {
+			_, _ = out.Write(append(lraw, '\n'))
+		}
+		return nil
+	}
+	return waitBoxRun(ctx, out, c, plan.RunID, f)
+}
+
+func printBoxPlan(out io.Writer, root string, p boxPlanAnswer) {
+	fmt.Fprintf(out, "Box assessment of %s\n", root)
+	if p.Box.Node != "" {
+		fmt.Fprintf(out, "  node: %s, isolation %s\n", p.Box.Node, p.Box.Tier)
+	}
+	fmt.Fprintf(out, "  upload: %d files, %d bytes, %d kept out\n", p.Box.Upload.Files, p.Box.Upload.Bytes, p.Box.Upload.Excluded)
+	for _, s := range p.Box.Steps {
+		switch {
+		case s.Runs:
+			fmt.Fprintf(out, "  [x] %s\n", s.Title)
+		case s.Skip != "":
+			fmt.Fprintf(out, "  [ ] %s: %s\n", s.Title, s.SkipWhy)
+		}
+	}
+	fmt.Fprintf(out, "  box minutes at most: %d (today %d of %d used)\n", p.Box.Minutes, p.Box.UsedMinutes, p.Box.DailyMinutes)
+	if !p.OK {
+		return
+	}
+}
+
+type boxRunsAnswer struct {
+	Runs []struct {
+		ID    string `json:"id"`
+		State string `json:"state"`
+		Box   *struct {
+			Live      bool   `json:"live"`
+			StopWhy   string `json:"stop_why"`
+			StopWords string `json:"stop_words"`
+			BoxesGone bool   `json:"boxes_gone"`
+			Files     int    `json:"files"`
+			Results   []struct {
+				Step     string `json:"step"`
+				Status   string `json:"status"`
+				Reason   string `json:"reason"`
+				Words    string `json:"words"`
+				Findings int    `json:"findings"`
+			} `json:"results"`
+			EndedAt *time.Time `json:"ended_at"`
+		} `json:"box"`
+	} `json:"runs"`
+}
+
+// waitBoxRun polls the run until it ends and prints what it found.
+func waitBoxRun(ctx context.Context, out io.Writer, c *boxCLIClient, runID string, f boxCLIFlags) error {
+	deadline := time.Now().Add(f.timeout)
+	for {
+		raw, status, err := c.do(ctx, http.MethodGet, "/api/security/assessments", nil, nil)
+		if err == nil && status == http.StatusOK {
+			var l boxRunsAnswer
+			if json.Unmarshal(raw, &l) == nil {
+				for _, r := range l.Runs {
+					if r.ID != runID || r.Box == nil || r.Box.Live || r.Box.EndedAt == nil {
+						continue
+					}
+					return printBoxResult(ctx, out, c, runID, r.Box.Results, r.Box.StopWords, r.Box.BoxesGone, r.Box.Files, f.asJSON, raw)
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("run %s is still going after %s; it keeps running in the daemon (see the Code security page)", runID, f.timeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(boxCLIPollEvery):
+		}
+	}
+}
+
+func printBoxResult(ctx context.Context, out io.Writer, c *boxCLIClient, runID string, results []struct {
+	Step     string `json:"step"`
+	Status   string `json:"status"`
+	Reason   string `json:"reason"`
+	Words    string `json:"words"`
+	Findings int    `json:"findings"`
+}, stopWords string, gone bool, files int, asJSON bool, rawList []byte,
+) error {
+	if asJSON {
+		_, _ = out.Write(append(rawList, '\n'))
+		return nil
+	}
+	fmt.Fprintf(out, "Run %s ended; %d files were copied; boxes deleted: %v.\n", runID, files, gone)
+	if stopWords != "" {
+		fmt.Fprintf(out, "  stopped: %s\n", stopWords)
+	}
+	for _, r := range results {
+		fmt.Fprintf(out, "  %-8s %s", r.Step, r.Words)
+		if r.Findings > 0 {
+			fmt.Fprintf(out, " (%d findings)", r.Findings)
+		}
+		fmt.Fprintln(out)
+	}
+	q := url.Values{"run": {runID}}
+	if rep, st, err := c.do(ctx, http.MethodGet, "/api/security/assessments/report", q, nil); err == nil && st == http.StatusOK {
+		fmt.Fprintf(out, "\nThe report (%d bytes) is on the Code security page, and `observer security assess box --json` has the run's row.\n", len(rep))
+	}
+	if !gone {
+		return errors.New("a box is not confirmed deleted: see `observer sandbox hosted leftovers`")
+	}
+	return nil
+}
+
+func newSecurityAssessBoxProfilesCmd() *cobra.Command {
+	var configPath string
+	var create bool
+	cmd := &cobra.Command{
+		Use:   "profiles",
+		Short: "Show, or with --create make, the sandbox profiles the box assessment uses",
+		Long: "The box assessment uses three profiles on your SandHold node: \"" + secassess.BoxProfileScan + "\" (Vault, no network, no packages),\n" +
+			"\"" + secassess.BoxProfileRun + "\" (Vault, reaches only the package hosts, with git, make, python, node and go) and\n" +
+			"\"" + secassess.BoxProfileFetch + "\" (Vault, reaches only the git hosts; it fetches one repository commit). A box made from a profile\n" +
+			"gets the network the node derives for it (the profile's hosts plus any bound secret's hosts), and the plan refuses a profile that\n" +
+			"links a secret, because an assessment box carries none. Creating them is a person's action: this asks the daemon to make the\n" +
+			"ones that are missing.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, err := newBoxCLIClient(cmd.Context(), configPath)
+			if err != nil {
+				return err
+			}
+			if !create {
+				for _, s := range secassess.BoxProfileOffers() {
+					fmt.Fprintf(cmd.OutOrStdout(), "%s: %s (network %s, %s memory)\n", s.Name, s.About, s.Network, s.Memory)
+				}
+				fmt.Fprintln(cmd.OutOrStdout(), "Run with --create to make the ones missing on your node.")
+				return nil
+			}
+			raw, status, err := c.do(cmd.Context(), http.MethodPost, "/api/security/assessments/box-profiles", nil, map[string]any{})
+			if err != nil {
+				return err
+			}
+			if status != http.StatusOK {
+				return fmt.Errorf("the daemon refused (%d): %s", status, strings.TrimSpace(string(raw)))
+			}
+			_, _ = cmd.OutOrStdout().Write(append(raw, '\n'))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&configPath, "config", "", "config file path (default: the usual lookup)")
+	cmd.Flags().BoolVar(&create, "create", false, "create the missing profiles on the node")
+	return cmd
+}
+
+func newSecurityAssessBoxInstallNucleiCmd() *cobra.Command {
+	var zipPath string
+	cmd := &cobra.Command{
+		Use:   "install-nuclei",
+		Short: "Put the pinned nuclei release on this machine (from a zip you downloaded), for the app scan step",
+		Long: "The app scan step uses nuclei " + secengine.NucleiVersion + ", pinned to one release. Observer never downloads it: download\n" +
+			secengine.NucleiURL() + "\nyourself, then run this with --zip. The zip is checked against the pinned size and sha256 and only then unpacked\n" +
+			"(the one program). The program is checked again, and again inside the box, before every scan.",
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if zipPath == "" {
+				return errors.New("--zip FILE is required")
+			}
+			dst, err := installNuclei(zipPath)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "nuclei %s installed at %s\n", secengine.NucleiVersion, dst)
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&zipPath, "zip", "", "the downloaded "+secengine.NucleiAsset)
+	return cmd
+}
+
+// securityAssessBoxCommands is the box verb of `observer security assess`.
+func securityAssessBoxCommands() []*cobra.Command { return []*cobra.Command{newSecurityAssessBoxCmd()} }

@@ -136,6 +136,7 @@ func securityAssessSubcommands() []*cobra.Command {
 			"`check` is the self-check a threat model, penetration test, red team or retest agent is told to run on its own assessment.json.",
 	}
 	assess.AddCommand(newSecurityAssessCheckCmd())
+	assess.AddCommand(securityAssessBoxCommands()...)
 	return []*cobra.Command{assess}
 }
 

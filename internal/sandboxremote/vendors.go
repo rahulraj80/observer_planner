@@ -620,6 +620,12 @@ var vendors = map[string]Vendor{
 		// start as with no profile (its network must reach the tool's
 		// registry).
 		TemplateIsSetup: true,
+		// The live tree uploaded, or a public repository the box clones itself
+		// (the internet tier, over the profile's own allow list: a profile that
+		// does not reach the git host fails the clone, never widens it). The box
+		// assessment's fetch box (security_assess_box_fetch.go) is the one other
+		// reader of this row's remote_clone.
+		Deliveries: []string{"upload_snapshot", "remote_clone"},
 	},
 	// Docker's cloud sandboxes (lane SBX-DOCKER): the Docker Agentic
 	// Platform's pay-as-you-go hosted microVMs, driven through the Sandboxes

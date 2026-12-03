@@ -1,0 +1,528 @@
+//go:build !sbo_omit_security
+
+package dashboard
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/marmutapp/superbased-observer/internal/componentstate"
+	"github.com/marmutapp/superbased-observer/internal/dashapi"
+	"github.com/marmutapp/superbased-observer/internal/secassess"
+	"github.com/marmutapp/superbased-observer/internal/secassesssvc"
+	"github.com/marmutapp/superbased-observer/internal/store"
+)
+
+// fakeBox is the seam of the box assessment: it answers the facts and runs a
+// script in place of boxes, and can hold the run until released.
+type fakeBox struct {
+	mu    sync.Mutex
+	facts dashapi.BoxFacts
+	runs  []dashapi.BoxRunIn
+	// script answers one run; the default reports a SAST step with the planted
+	// finding and both canaries.
+	script func(ctx context.Context, in dashapi.BoxRunIn, h dashapi.BoxRunHooks) dashapi.BoxRunOut
+	hold   chan struct{}
+	seen   chan struct{}
+	once   sync.Once
+	// cleaned records the runs Cleanup was asked about; offered counts the offers.
+	cleaned []string
+	offered int
+}
+
+func newFakeBox() *fakeBox {
+	f := &fakeBox{seen: make(chan struct{}), facts: dashapi.BoxFacts{
+		Connected: true, Node: "https://node.example", Scan: dashapi.BoxProfile{Exists: true, MemoryMiB: 2048, Network: "none"},
+		Run:   dashapi.BoxProfile{Exists: true, MemoryMiB: 2048, Network: "limited"},
+		Fetch: dashapi.BoxProfile{Exists: true, MemoryMiB: 1024, Network: "limited", Hosts: []string{"github.com", "gitlab.com"}}, SealedOffered: true, PlanMemoryMiB: 2048,
+		DailyMinutes: 240, UsedMinutes: 0, ManifestCount: 3, ManifestBytes: 900, ScopeKey: "scope-aaaa",
+		Engines: map[string]dashapi.BoxEngine{"sast": {Available: true}, "sca": {Available: false, Code: "box_no_engine", Reason: "osv-scanner has no vulnerability data on this machine."}, "iac": {Available: true}, "dast": {Available: true}},
+	}}
+	f.script = func(ctx context.Context, in dashapi.BoxRunIn, h dashapi.BoxRunHooks) dashapi.BoxRunOut {
+		spec, _ := secassess.BoxCanaryFor(secassess.BoxSAST, in.Nonce)
+		h.Upload(3, 900, 0)
+		h.Boxes("hw_vm")
+		for _, st := range in.Steps {
+			h.Start(st)
+			if st == "sast" {
+				h.Done(dashapi.BoxStepRaw{Step: "sast", Ran: true, EngineOutcome: "findings", EngineCanary: true, Engine: "opengrep", Version: "1.30.1", Findings: []dashapi.BoxFinding{
+					{Step: "sast", Engine: "opengrep", RuleID: "python.eval-request-input", Level: "error", Message: "eval of request input", Path: "app.py", Line: 2},
+					{Step: "sast", Engine: "opengrep", RuleID: spec.RuleIDs[0], Level: "error", Path: spec.File, Line: 5},
+				}})
+				continue
+			}
+			h.Done(dashapi.BoxStepRaw{Step: st, Ran: true, EngineOutcome: "clean", EngineCanary: true})
+		}
+		return dashapi.BoxRunOut{BoxesGone: true, Witness: []dashapi.BoxWitness{{Box: "scan", Isolation: "hw_vm", Network: "none", Read: true}}, WitnessJSON: map[string][]byte{"scan": []byte(`{"ok":true}`)}}
+	}
+	return f
+}
+
+func (f *fakeBox) seam(ctx context.Context) *dashapi.Box {
+	return &dashapi.Box{
+		Ctx:   ctx,
+		Facts: func(context.Context, dashapi.BoxQuery) dashapi.BoxFacts { return f.facts },
+		Run: func(c context.Context, in dashapi.BoxRunIn, h dashapi.BoxRunHooks) dashapi.BoxRunOut {
+			f.mu.Lock()
+			f.runs = append(f.runs, in)
+			f.mu.Unlock()
+			f.once.Do(func() { close(f.seen) })
+			if f.hold != nil {
+				select {
+				case <-f.hold:
+				case <-c.Done():
+					return dashapi.BoxRunOut{StopWhy: secassess.StopCancelled, BoxesGone: true}
+				}
+			}
+			return f.script(c, in, h)
+		},
+		Cleanup: func(_ context.Context, id string) error {
+			f.mu.Lock()
+			f.cleaned = append(f.cleaned, id)
+			f.mu.Unlock()
+			return nil
+		},
+		OfferProfiles: func(context.Context) ([]dashapi.BoxProfileResult, error) {
+			f.mu.Lock()
+			f.offered++
+			f.mu.Unlock()
+			return []dashapi.BoxProfileResult{{Name: "assess-scan", Existed: true}, {Name: "assess-run", Created: true}}, nil
+		},
+	}
+}
+
+func boxHarness(t *testing.T, cfg string) (*relaxHarness, *fakeBox) {
+	t.Helper()
+	h := newRelaxHarness(t, cfg)
+	f := newFakeBox()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		h.s.llmrtRunners().Wait(10 * time.Second)
+	})
+	h.s.opts.Box = f.seam(ctx)
+	// The project folder holds the files the planted findings cite.
+	if err := os.WriteFile(h.root+"/app.py", []byte("import flask\neval(request.args['x'])\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return h, f
+}
+
+const boxRun = "0123456789abcdef"
+
+func (h *relaxHarness) boxLaunch(id string, box map[string]any) (int, map[string]any) {
+	h.t.Helper()
+	w := postAssess(h.t, h.s.handleSecurityAssessLaunch, "/api/security/assessments/launch", map[string]any{"assessment": "box_assessment", "project_root_hash": h.hash, "run_id": id, "box": box}, true)
+	var out map[string]any
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	return w.Code, out
+}
+
+func (h *relaxHarness) boxWait() {
+	h.t.Helper()
+	if !h.s.llmrtRunners().Wait(30 * time.Second) {
+		h.t.Fatal("the job did not finish")
+	}
+}
+
+func TestSecurityAssessBoxPlan(t *testing.T) {
+	h, f := boxHarness(t, "")
+	p := h.planFor("box_assessment", "&steps=sast,sca,iac,secrets")
+	b := p.Box
+	if b == nil || !b.Available || !b.Connected || !p.OK || b.ScopeKey != "scope-aaaa" || !b.ScanBox || b.RunBox || b.Tier != "Vault" || b.Minutes != secassess.BoxScanMinutes {
+		t.Fatalf("plan: ok=%v %+v", p.OK, b)
+	}
+	byID := map[string]securityAssessBoxStepJS{}
+	for _, s := range b.Steps {
+		byID[s.ID] = s
+	}
+	if !byID["sast"].Runs || byID["sca"].Runs || byID["sca"].Skip != secassess.BoxReasonNotInBox || byID["sca"].SkipWhy == "" || !byID["secrets"].Runs || byID["tests"].Selected {
+		t.Fatalf("steps: %+v", byID)
+	}
+	if len(b.Measures) == 0 || b.Upload.Files != 3 {
+		t.Fatalf("measures %v upload %+v", b.Measures, b.Upload)
+	}
+	// A missing profile is a refusal with the offer.
+	f.facts.Scan.Exists = false
+	p = h.planFor("box_assessment", "")
+	if p.OK || p.Code != secassess.BoxRefusalProfileMissing || !p.Box.CanOfferProfiles || p.Box.Scan.Exists {
+		t.Fatalf("missing profile: ok=%v code=%s %+v", p.OK, p.Code, p.Box)
+	}
+	// Not connected.
+	f.facts.Scan.Exists, f.facts.Connected = true, false
+	if p = h.planFor("box_assessment", ""); p.OK || p.Code != secassess.BoxRefusalNotConnected {
+		t.Fatalf("not connected: %v %s", p.OK, p.Code)
+	}
+	// No seam at all: the plan says so and the kind is disabled on the list.
+	h.s.opts.Box = nil
+	if p = h.planFor("box_assessment", ""); p.OK || p.Code != codeBoxUnavailable {
+		t.Fatalf("no seam: %v %s", p.OK, p.Code)
+	}
+}
+
+func TestSecurityAssessBoxLaunchRunsAndWritesTheFiles(t *testing.T) {
+	h, f := boxHarness(t, "report_to_org = true\n")
+	h.managed(true)
+	code, body := h.boxLaunch(boxRun, map[string]any{"steps": []string{"sast", "secrets"}, "confirm": "scope-aaaa"})
+	if code != http.StatusOK || body["run_id"] != boxRun {
+		t.Fatalf("launch: %d %v", code, body)
+	}
+	if h.lm.lastFreshSpec.Tool != "" || h.approvals() != 0 {
+		t.Errorf("a terminal was opened or an approval created: %+v", h.lm.lastFreshSpec)
+	}
+	h.boxWait()
+	row := h.runRow(boxRun)
+	if row.Kind != "box_assessment" || row.Tool != "" || row.Handle != "" || row.Box == nil || row.State != "findings_ready" {
+		t.Fatalf("row: %+v %+v", row, row.Box)
+	}
+	bx := row.Box
+	if bx.Phase != "ended" || bx.Live || bx.Tier != "Vault" || bx.Isolation != "hw_vm" || !bx.BoxesGone || len(bx.Results) != 2 || bx.Files != 3 {
+		t.Fatalf("box part: %+v", bx)
+	}
+	if bx.Results[0].Step != "sast" || bx.Results[0].Status != "found" || bx.Results[0].Findings != 1 {
+		t.Errorf("sast row: %+v", bx.Results[0])
+	}
+	// The secrets step has no daemon engine in this fake: planned, reported as not run.
+	if len(f.runs) != 1 || f.runs[0].Nonce == "" || strings.Join(f.runs[0].Steps, ",") != "sast,secrets" {
+		t.Fatalf("seam runs: %+v", f.runs)
+	}
+	if !row.Files.Report {
+		t.Errorf("files: %+v", row.Files)
+	}
+	// The audit rows are content free, and the private build adds the tier and profiles.
+	if rows := h.auditRows(); rows["launch"] != 1 || rows["end"] != 1 {
+		t.Errorf("audit rows %v", rows)
+	}
+	// Only the private build has the tail (boxAuditTail is set by a file the shared build lacks).
+	privateTail := boxAuditTail(secassesssvc.Run{Box: &secassesssvc.BoxRecord{ScanProfile: "assess-scan"}}) != ""
+	for _, phase := range []string{"launch", "end"} {
+		d := h.auditDetail(phase)
+		for _, banned := range []string{h.root, "app.py", "eval", "node.example", "scope-aaaa", "python."} {
+			if strings.Contains(d, banned) {
+				t.Errorf("the %s row carries %q: %s", phase, banned, d)
+			}
+		}
+		if !strings.Contains(d, boxRun) || !strings.Contains(d, "box_assessment") {
+			t.Errorf("the %s row: %s", phase, d)
+		}
+		if privateTail && (!strings.Contains(d, "tier=vault") || !strings.Contains(d, "profiles=assess-scan")) {
+			t.Errorf("the %s row lacks the private tail: %s", phase, d)
+		}
+		if !privateTail && (strings.Contains(d, "tier=") || strings.Contains(d, "profiles=")) {
+			t.Errorf("the %s row has a tail the shared build does not write: %s", phase, d)
+		}
+	}
+	// The report reads through the existing route, and the findings import through the existing seam.
+	rw := httptest.NewRecorder()
+	h.s.handleSecurityAssessReport(rw, httptest.NewRequest(http.MethodGet, "/api/security/assessments/report?run="+boxRun, nil))
+	if rw.Code != http.StatusOK {
+		t.Fatalf("report: %d", rw.Code)
+	}
+	rep := struct{ Text string }{Text: rw.Body.String()}
+	if !strings.Contains(rep.Text, "3 files") || !strings.Contains(rep.Text, "python.eval-request-input") || strings.Contains(rep.Text, "observer-canary") {
+		t.Errorf("report text:\n%s", rep.Text)
+	}
+	// The same run id cannot start twice.
+	if code, _ := h.boxLaunch(boxRun, map[string]any{"steps": []string{"sast"}, "confirm": "scope-aaaa"}); code != http.StatusConflict {
+		t.Errorf("a repeated run id: %d", code)
+	}
+}
+
+func TestSecurityAssessBoxImportsThroughTheSARIFSeam(t *testing.T) {
+	h, _ := boxHarness(t, "")
+	var got []byte
+	h.s.opts.SARIFImport = &dashapi.SARIFImport{
+		Tools: []dashapi.SARIFImportTool{{ID: "other", Label: "Another tool"}}, MaxBytes: 1 << 20,
+		Import: func(_ context.Context, _, _ string, data []byte) (any, error) {
+			got = data
+			return map[string]any{"findings": 1, "new": 1, "with_lineage": 0}, nil
+		},
+	}
+	h.s.opts.SecuritySelected = sarifRule("security.code", "security.scan.sarif-import")
+	h.s.comps.svc = sarifSnapSvc{snap: componentstate.Snapshot{Configured: true}}
+	if code, body := h.boxLaunch(boxRun, map[string]any{"steps": []string{"sast"}, "confirm": "scope-aaaa"}); code != http.StatusOK {
+		t.Fatalf("launch: %d %v", code, body)
+	}
+	h.boxWait()
+	w, run := h.importRun(boxRun)
+	if w.Code != http.StatusOK || run.Import == nil {
+		t.Fatalf("import: %d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(string(got), "python.eval-request-input") || strings.Contains(string(got), "observer-canary") {
+		t.Errorf("sarif handed to the seam:\n%s", got)
+	}
+}
+
+func TestSecurityAssessBoxLaunchRefusals(t *testing.T) {
+	h, f := boxHarness(t, "")
+	cases := []struct {
+		name string
+		box  map[string]any
+		code int
+		why  string
+	}{
+		{"stale scope key", map[string]any{"steps": []string{"sast"}, "confirm": "old"}, http.StatusConflict, secassess.BoxRefusalStaleScope},
+		{"tests need the tick", map[string]any{"steps": []string{"tests"}, "test_command": "make test", "confirm": "scope-aaaa"}, http.StatusConflict, secassess.BoxRefusalNeedsConfirm},
+		{"tests need a command", map[string]any{"steps": []string{"tests"}, "run_confirm": true, "confirm": "scope-aaaa"}, http.StatusConflict, secassess.BoxRefusalNeedsInput},
+		{"app scan needs its own tick", map[string]any{"steps": []string{"dast"}, "app_start": "python3 app.py", "app_port": 5000, "run_confirm": true, "confirm": "scope-aaaa"}, http.StatusConflict, secassess.BoxRefusalNeedsConfirm},
+		{"a step that is not one", map[string]any{"steps": []string{"x"}, "confirm": "scope-aaaa"}, http.StatusConflict, secassess.BoxRefusalBadStep},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			code, body := h.boxLaunch(boxRun, c.box)
+			if code != c.code || body["code"] != c.why {
+				t.Fatalf("%d %v", code, body)
+			}
+		})
+	}
+	if len(f.runs) != 0 {
+		t.Fatalf("a refused launch started a run: %+v", f.runs)
+	}
+	if _, ok := h.runs.Get(boxRun); ok {
+		t.Fatal("a refused launch left a record")
+	}
+	// No box member at all.
+	w := postAssess(t, h.s.handleSecurityAssessLaunch, "/api/security/assessments/launch", map[string]any{"assessment": "box_assessment", "project_root_hash": h.hash, "run_id": boxRun}, true)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("no member: %d", w.Code)
+	}
+	// Without the seam: unavailable.
+	h.s.opts.Box = nil
+	if code, body := h.boxLaunch(boxRun, map[string]any{"steps": []string{"sast"}}); code != http.StatusServiceUnavailable || body["code"] != codeBoxUnavailable {
+		t.Errorf("no seam: %d %v", code, body)
+	}
+}
+
+func TestSecurityAssessBoxStopAndDeleteData(t *testing.T) {
+	h, f := boxHarness(t, "")
+	f.hold = make(chan struct{})
+	if code, body := h.boxLaunch(boxRun, map[string]any{"steps": []string{"sast"}, "confirm": "scope-aaaa"}); code != http.StatusOK {
+		t.Fatalf("launch: %d %v", code, body)
+	}
+	<-f.seen
+	if row := h.runRow(boxRun); row.State != "running" || row.Box == nil || !row.Box.Live || !row.CanStop {
+		t.Fatalf("running row: %+v %+v", row, row.Box)
+	}
+	// A second launch while one is going is busy.
+	if code, body := h.boxLaunch("aaaaaaaaaaaaaaaa", map[string]any{"steps": []string{"sast"}, "confirm": "scope-aaaa"}); code != http.StatusConflict {
+		t.Fatalf("a second launch: %d %v", code, body)
+	}
+	// delete-data while going is refused.
+	if w := postAssess(t, h.s.handleSecurityAssessDeleteData, "/api/security/assessments/delete-data", map[string]any{"run": boxRun}, true); w.Code != http.StatusConflict {
+		t.Errorf("delete while going: %d", w.Code)
+	}
+	if w := postAssess(t, h.s.handleSecurityAssessStop, "/api/security/assessments/stop", map[string]any{"run": boxRun}, true); w.Code != http.StatusOK {
+		t.Fatalf("stop: %d %s", w.Code, w.Body)
+	}
+	h.boxWait()
+	row := h.runRow(boxRun)
+	if row.Box == nil || row.Box.StopWhy != "cancelled" || row.Box.Phase != "ended" || row.Box.Live || row.EndedAt == nil || !row.Box.BoxesGone {
+		t.Fatalf("after stop: %+v", row.Box)
+	}
+	if len(row.Box.Results) != 1 || row.Box.Results[0].Status != "not_run" {
+		t.Errorf("a stopped step reads as not run, never as nothing found: %+v", row.Box.Results)
+	}
+	if w := postAssess(t, h.s.handleSecurityAssessStop, "/api/security/assessments/stop", map[string]any{"run": boxRun}, true); w.Code != http.StatusConflict {
+		t.Errorf("a second stop: %d", w.Code)
+	}
+	if h.lm.lastFreshSpec.Tool != "" {
+		t.Error("Stop touched the terminal launcher")
+	}
+	if w := postAssess(t, h.s.handleSecurityAssessDeleteData, "/api/security/assessments/delete-data", map[string]any{"run": boxRun}, true); w.Code != http.StatusOK {
+		t.Fatalf("delete-data: %d %s", w.Code, w.Body)
+	}
+	if row := h.runRow(boxRun); row.Files.Report {
+		t.Errorf("the report survived delete-data: %+v", row.Files)
+	}
+}
+
+func TestSecurityAssessBoxProfilesRoute(t *testing.T) {
+	h, f := boxHarness(t, "")
+	w := postAssess(t, h.s.handleSecurityAssessBoxProfiles, "/api/security/assessments/box-profiles", map[string]any{}, false)
+	if w.Code != http.StatusForbidden || f.offered != 0 {
+		t.Fatalf("without the confirm token: %d, offers %d", w.Code, f.offered)
+	}
+	w = postAssess(t, h.s.handleSecurityAssessBoxProfiles, "/api/security/assessments/box-profiles", map[string]any{}, true)
+	var out securityAssessBoxProfilesJS
+	_ = json.Unmarshal(w.Body.Bytes(), &out)
+	if w.Code != http.StatusOK || len(out.Results) != 2 || !out.Results[1].Created || f.offered != 1 {
+		t.Fatalf("%d %s offers %d", w.Code, w.Body, f.offered)
+	}
+	h.s.opts.Box = nil
+	if w = postAssess(t, h.s.handleSecurityAssessBoxProfiles, "/api/security/assessments/box-profiles", map[string]any{}, true); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("no seam: %d", w.Code)
+	}
+}
+
+// TestSecurityAssessBoxHeldLaunch: an agent's launch is held for a person, with a
+// card in plain words; nothing starts, and a launch the rules would refuse is
+// refused at the hold.
+func TestSecurityAssessBoxHeldLaunch(t *testing.T) {
+	h, f := boxHarness(t, "")
+	body := map[string]any{"assessment": "box_assessment", "project_root_hash": h.hash, "run_id": boxRun, "box": map[string]any{"steps": []string{"sast"}, "confirm": "scope-aaaa"}}
+	rec, p := newLLMRTHold(t, h).post(body)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("held = %d %s", rec.Code, rec.Body)
+	}
+	labels := map[string]string{}
+	for _, d := range p.Details {
+		labels[d.Label] = d.Value
+	}
+	if labels["Isolation"] != "Vault" || !strings.Contains(labels["Steps"], "Code rules") || labels["Runs the project's code"] != "no" {
+		t.Errorf("card rows: %v", labels)
+	}
+	if strings.Contains(p.What, "an agent assesses") || p.Sandbox != "" {
+		t.Errorf("the card reads as an agent launch: %q %q", p.What, p.Sandbox)
+	}
+	if len(f.runs) != 0 || h.approvals() != 0 {
+		t.Errorf("the held launch started something: runs %d", len(f.runs))
+	}
+	if _, ok := h.runs.Get(boxRun); ok {
+		t.Error("a held launch left a record")
+	}
+	// The rules apply at the hold too.
+	body["box"] = map[string]any{"steps": []string{"sast"}, "confirm": "stale"}
+	if rec, _ = newLLMRTHold(t, h).post(body); rec.Code != http.StatusConflict {
+		t.Errorf("a stale launch at the hold: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestSecurityAssessBodyRunnerNamesTheBoxKind(t *testing.T) {
+	if !securityAssessBodyRunner([]byte(`{"assessment":"box_assessment","box":{}}`)) {
+		t.Error("a box body is an Observer-run kind")
+	}
+}
+
+// TestSecAssessBoxRestartFinishesAnOrphanedRun: a record that says running whose
+// owner is gone gets its boxes deleted and its result written, and never reads
+// running again.
+func TestSecAssessBoxRestartFinishesAnOrphanedRun(t *testing.T) {
+	h, f := boxHarness(t, "")
+	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	if _, err := secassesssvc.PrepareRunDir(h.root, boxRun); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.runs.Record(secassesssvc.Run{ID: boxRun, Kind: "box_assessment", ProjectRootHash: h.hash, ProjectName: "p", ConfirmedAt: now, Box: &secassesssvc.BoxRecord{
+		Phase: "running", Planned: []string{"sast"}, Source: "folder", Nonce: "0123456789abcdef", StartedAt: now, Owner: &secassesssvc.RunnerOwner{PID: 999999, Start: "gone"},
+	}}, now); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(h.s.db())
+	n := SecAssessBoxRestart(context.Background(), st, h.runs, h.s.securityAssessConfig(), now, func(int) (string, bool) { return "", false }, f.seam(context.Background()).Cleanup)
+	if n != 1 || len(f.cleaned) != 1 {
+		t.Fatalf("finished %d, cleaned %v", n, f.cleaned)
+	}
+	row := h.runRow(boxRun)
+	if row.Box == nil || row.Box.Phase != "interrupted" || row.State != "interrupted" || !row.Box.BoxesGone {
+		t.Fatalf("%+v", row.Box)
+	}
+}
+
+func TestSecurityAssessBoxPlanSaysScaAndIacDoNotRunInABoxYet(t *testing.T) {
+	h, f := boxHarness(t, "")
+	f.facts.Engines["sca"] = dashapi.BoxEngine{Available: true}
+	p := h.planFor("box_assessment", "&steps=sast,sca,iac")
+	byID := map[string]securityAssessBoxStepJS{}
+	for _, s := range p.Box.Steps {
+		byID[s.ID] = s
+	}
+	for _, id := range []string{"sca", "iac"} {
+		if byID[id].Runs || byID[id].Skip != secassess.BoxReasonNotInBox || byID[id].SkipWhy == "" {
+			t.Errorf("%s: %+v", id, byID[id])
+		}
+	}
+	if !byID["sast"].Runs {
+		t.Errorf("sast: %+v", byID["sast"])
+	}
+}
+
+func TestSecurityAssessBoxPlanOfARepository(t *testing.T) {
+	h, f := boxHarness(t, "")
+	f.facts.RemoteCloneAllowed, f.facts.RepoHostListed = true, true
+	q := "&repo_url=https://github.com/acme/app&commit=" + strings.Repeat("a", 40)
+	p := h.planFor("box_assessment", q)
+	if !p.OK || p.Box == nil || !p.Box.FetchBox || !p.Box.ScanBox || p.Box.Fetch.Exists != true || len(p.Box.Fetch.Hosts) != 2 {
+		t.Fatalf("plan: ok=%v code=%s %+v", p.OK, p.Code, p.Box)
+	}
+	// Minutes count the fetch box too.
+	if p.Box.Minutes != secassess.BoxScanMinutes+secassess.BoxFetchMinutes {
+		t.Errorf("minutes %d", p.Box.Minutes)
+	}
+	// Each rule of phase 4 refuses with its own code.
+	for name, c := range map[string]struct {
+		set  func()
+		code string
+	}{
+		"clone off":        {func() { f.facts.RemoteCloneAllowed = false }, secassess.BoxRefusalRepoNotAllowed},
+		"host not listed":  {func() { f.facts.RemoteCloneAllowed, f.facts.RepoHostListed = true, false }, secassess.BoxRefusalRepoHost},
+		"no fetch profile": {func() { f.facts.RepoHostListed, f.facts.Fetch = true, dashapi.BoxProfile{} }, secassess.BoxRefusalProfileMissing},
+		"profile lacks host": {func() {
+			f.facts.Fetch = dashapi.BoxProfile{Exists: true, MemoryMiB: 1024, Network: "limited", Hosts: []string{"gitlab.com"}}
+		}, secassess.BoxRefusalRepoHost},
+		"profile with secret": {func() {
+			f.facts.Fetch = dashapi.BoxProfile{Exists: true, MemoryMiB: 1024, Network: "limited", Hosts: []string{"github.com"}, Secrets: 1}
+		}, secassess.BoxRefusalProfileSecrets},
+	} {
+		c.set()
+		if p := h.planFor("box_assessment", q); p.OK || p.Code != c.code || p.Reason == "" {
+			t.Errorf("%s: ok=%v code=%q want %q reason=%q", name, p.OK, p.Code, c.code, p.Reason)
+		}
+	}
+}
+
+func TestSecurityAssessBoxLaunchOfARepositoryReachesTheSeam(t *testing.T) {
+	h, f := boxHarness(t, "")
+	f.facts.RemoteCloneAllowed, f.facts.RepoHostListed = true, true
+	var got dashapi.BoxRunIn
+	inner := f.script
+	f.script = func(ctx context.Context, in dashapi.BoxRunIn, hk dashapi.BoxRunHooks) dashapi.BoxRunOut {
+		got = in
+		return inner(ctx, in, hk)
+	}
+	commit := strings.Repeat("c", 40)
+	code, body := h.boxLaunch(boxRun, map[string]any{"steps": []string{"sast"}, "repo_url": "https://github.com/acme/app", "commit": commit, "confirm": "scope-aaaa"})
+	if code != http.StatusOK && code != http.StatusAccepted {
+		t.Fatalf("%d %v", code, body)
+	}
+	h.boxWait()
+	if got.RepoURL != "https://github.com/acme/app" || got.Commit != commit {
+		t.Fatalf("the seam got %+v", got)
+	}
+	run, ok := h.runs.Get(boxRun)
+	if !ok || run.Box == nil || run.Box.Source != "repository" || run.Box.Commit != commit {
+		t.Fatalf("record: %+v", run.Box)
+	}
+}
+
+func TestSecurityAssessBoxHeldCardNamesWhatWouldRun(t *testing.T) {
+	h, f := boxHarness(t, "")
+	f.facts.Engines["dast"] = dashapi.BoxEngine{Available: true}
+	body := map[string]any{"assessment": "box_assessment", "project_root_hash": h.hash, "run_id": boxRun, "box": map[string]any{
+		"steps": []string{"sast", "tests", "dast"}, "test_command": "make test", "app_start": "python3 app.py", "app_port": 5000,
+		"run_confirm": true, "dast_accept": true, "confirm": "scope-aaaa",
+	}}
+	rec, p := newLLMRTHold(t, h).post(body)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("held = %d %s", rec.Code, rec.Body)
+	}
+	labels := map[string]string{}
+	for _, d := range p.Details {
+		labels[d.Label] = d.Value
+	}
+	if labels["Runs the project's code"] != "yes" || labels["Test command"] != "make test" || !strings.Contains(labels["App command"], "python3 app.py on port 5000") || labels["Active app scan inside the box"] != "yes" {
+		t.Errorf("card rows: %v", labels)
+	}
+	if !strings.Contains(p.What, "evidence, never a result") {
+		t.Errorf("what: %q", p.What)
+	}
+	if len(f.runs) != 0 {
+		t.Errorf("the held launch started a run")
+	}
+}

@@ -84,6 +84,17 @@ var agentLaunchCommands = []agentLaunchCommand{
 	// `sandbox restore` restarts a checkpointed agent run; it is R-165's
 	// already (the readopt rows, lane GATES-SBX), which denies it under
 	// enforce, so it is not repeated here.
+	// The box assessment (`security assess box`, and its `profiles` verb) copies a
+	// project into SandHold sandbox boxes and runs scanners, and with the person's
+	// ticks its tests and app in a second box: no agent runs, but it spends box
+	// minutes and sends the project's files to a hosted node, so an agent's shell is
+	// asked about it like any launch.
+	{
+		path: []string{"security", "assess", "box"}, desc: "copies a project into SandHold sandbox boxes and scans it there",
+		// Its two setup verbs start no run: install-nuclei and profiles --create are
+		// R-165's (rules_selfapproval.go), and plain profiles only prints.
+		when: func(args []string) bool { return !boxAssessSetupVerb(args) },
+	},
 }
 
 // agentLaunchHelpFlags only print help; nothing is launched.
@@ -115,7 +126,7 @@ var agentLaunchRoutes = []struct {
 	{match: func(p string) bool { return p == "/api/tools/launch" }, desc: "the Tools card's launch route, which opens a terminal window running the agent"},
 	{match: func(p string) bool { return p == "/api/security/fix/launch" }, desc: "the Code security page's Fix with an agent route, which starts an agent on findings"},
 	{match: func(p string) bool { return p == "/api/setup/agent/launch" }, desc: "the Settings page's Set up with my agent route, which starts an agent on a setup task"},
-	{match: func(p string) bool { return p == "/api/security/assessments/launch" }, desc: "the Code security page's Security assessments route, which starts an agent on an assessment of a project"},
+	{match: func(p string) bool { return p == "/api/security/assessments/launch" }, desc: "the Code security page's Security assessments route, which starts an agent on an assessment of a project, or a box assessment of it in SandHold sandboxes"},
 	{match: func(p string) bool { return p == "/api/security/assessments/fix" }, desc: "the Code security page's fix route for a security assessment item, which starts an agent that edits the project"},
 	{match: pendingConfirmRoute.MatchString, desc: "the held launches' confirm route, which starts the held launch"},
 	{
@@ -133,6 +144,18 @@ func launchVerb(cfg *Config, word string) bool {
 	for _, v := range cfg.LaunchVerbs {
 		if v == word {
 			return true
+		}
+	}
+	return false
+}
+
+// boxAssessSetupVerb reports whether args run one of the box assessment's setup
+// verbs (the word after "box" is install-nuclei or profiles), which start no run.
+func boxAssessSetupVerb(args []string) bool {
+	words := cliWords(args)
+	for i, w := range words {
+		if w == "box" && i+1 < len(words) {
+			return words[i+1] == "install-nuclei" || words[i+1] == "profiles"
 		}
 	}
 	return false

@@ -91,7 +91,7 @@ func TestSecurityAssessList(t *testing.T) {
 	if code := getAssessJSON(t, s.handleSecurityAssess, "/api/security/assessments", &out); code != http.StatusOK {
 		t.Fatalf("list: %d", code)
 	}
-	if len(out.Kinds) != 8 || !out.Launch || len(out.Runs) != 0 || out.ImportAvailable {
+	if len(out.Kinds) != 9 || !out.Launch || len(out.Runs) != 0 || out.ImportAvailable {
 		t.Fatalf("list = %+v", out)
 	}
 	byID := map[string]securityAssessKindJS{}

@@ -97,6 +97,7 @@ var expectedTabRoutes = map[string]string{
 	"/api/security/assessments/cancel":        "code-security/overview",
 	"/api/security/assessments/stop":          "code-security/overview",
 	"/api/security/assessments/delete-data":   "code-security/overview",
+	"/api/security/assessments/box-profiles":  "code-security/overview",
 	"/api/security/assessments/validate":      "code-security/overview",
 	"/api/security/assessments/model":         "code-security/overview",
 	"/api/security/assessments/fix":           "code-security/overview",
