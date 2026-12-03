@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/marmutapp/superbased-observer/internal/cloudclient"
+	"github.com/marmutapp/superbased-observer/internal/cloudgateway"
 	"github.com/marmutapp/superbased-observer/internal/config"
 )
 
@@ -26,9 +26,9 @@ func TestFillTelemetryLinkViewKeepsTheCodeInStep(t *testing.T) {
 	base := telemetryLinkView{Supported: true, WebURL: telemetryLinkWebURL(cfg, "")}
 	code := "sbl-00000-11111-22222-33333"
 
-	issued := cloudclient.TelemetryLinkState{
+	issued := cloudgateway.TelemetryLinkState{
 		Linked: true, Self: "inst-aaaaaaaaaaaa", Code: code, CodeHint: telemetryLinkCodeHint(code), ViewPath: "/machines",
-		Machines: []cloudclient.TelemetryLinkMachine{{InstallID: "inst-aaaaaaaaaaaa"}, {InstallID: "inst-bbbbbbbbbbbb"}},
+		Machines: []cloudgateway.TelemetryLinkMachine{{InstallID: "inst-aaaaaaaaaaaa"}, {InstallID: "inst-bbbbbbbbbbbb"}},
 	}
 	v := fillTelemetryLinkView(cfg, base, issued)
 	if v.Code != code || readTelemetryLinkCode(cfg) != code {
@@ -53,7 +53,7 @@ func TestFillTelemetryLinkViewKeepsTheCodeInStep(t *testing.T) {
 	}
 	// Not linked: nothing kept.
 	_ = writeTelemetryLinkCode(cfg, code)
-	if v := fillTelemetryLinkView(cfg, base, cloudclient.TelemetryLinkState{}); v.Linked || readTelemetryLinkCode(cfg) != "" {
+	if v := fillTelemetryLinkView(cfg, base, cloudgateway.TelemetryLinkState{}); v.Linked || readTelemetryLinkCode(cfg) != "" {
 		t.Errorf("unlinked: %+v file %q", v, readTelemetryLinkCode(cfg))
 	}
 }

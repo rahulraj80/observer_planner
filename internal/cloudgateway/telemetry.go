@@ -146,6 +146,14 @@ func TelemetryErrorCode(err error) (status int, code string, ok bool) {
 // the group, leaving it and removing another machine are the user's own
 // actions on their own data and pass without it (Own*).
 
+// TelemetryLinkState and TelemetryLinkMachine are the server's answer on
+// linked machines, re-exported so callers compose this seam and never import
+// the cloud network package themselves (tests/invariant cloud_egress_test).
+type (
+	TelemetryLinkState   = cloudclient.TelemetryLinkState
+	TelemetryLinkMachine = cloudclient.TelemetryLinkMachine
+)
+
 // LinkSupported reports whether the server serves linking (its config lists
 // the "link" feature). Gated: reading the config is a request.
 func (l *TelemetryLane) LinkSupported(ctx context.Context) (bool, error) {

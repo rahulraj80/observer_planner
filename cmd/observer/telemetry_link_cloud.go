@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/url"
 
-	"github.com/marmutapp/superbased-observer/internal/cloudclient"
 	"github.com/marmutapp/superbased-observer/internal/cloudgateway"
 	"github.com/marmutapp/superbased-observer/internal/config"
 )
@@ -48,7 +47,7 @@ func telemetryLinkLane(ctx context.Context, cfg config.Config) (*cloudgateway.Te
 // fillTelemetryLinkView copies the server's answer into v and keeps the
 // local copy of the code in step with it: a fresh code is saved, a code the
 // server says was replaced is dropped.
-func fillTelemetryLinkView(cfg config.Config, v telemetryLinkView, st cloudclient.TelemetryLinkState) telemetryLinkView {
+func fillTelemetryLinkView(cfg config.Config, v telemetryLinkView, st cloudgateway.TelemetryLinkState) telemetryLinkView {
 	v.Linked, v.Self, v.Days = st.Linked, st.Self, st.Days
 	if st.ViewPath != "" {
 		v.WebURL = telemetryLinkWebURL(cfg, st.ViewPath)

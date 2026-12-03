@@ -82,7 +82,7 @@ export async function telemetryPost<T>(path: string, body: unknown = {}): Promis
     parsed = null;
   }
   if (res.status === 404) {
-    throw new Error("This dashboard is not served by the Observer daemon, so it cannot change this. Use observer telemetry in a terminal.");
+    throw new Error("This dashboard is not served by the Observer daemon, so it cannot change this. In a terminal, run observer telemetry show, observer telemetry consent or observer telemetry link.");
   }
   if (!res.ok) {
     const msg = (parsed as { error?: string } | null)?.error ?? text.trim();
