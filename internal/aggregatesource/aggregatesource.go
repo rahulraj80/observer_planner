@@ -48,6 +48,12 @@ func mapRows(rows []cost.Row) []aggregate.ModelToolStat {
 	out := make([]aggregate.ModelToolStat, 0, len(rows))
 	for _, r := range rows {
 		model, tool := cost.SplitModelToolKey(r.Key)
+		// A free OpenCode Zen call has no tokens and no cost; the Cost page shows it, but this
+		// rail shares measured usage only, so it is neither counted as a turn nor given a row.
+		r.TurnCount -= r.FreeCallCount
+		if r.TurnCount <= 0 && r.FreeCallCount > 0 {
+			continue
+		}
 		out = append(out, aggregate.ModelToolStat{
 			Model:             model,
 			Tool:              tool,

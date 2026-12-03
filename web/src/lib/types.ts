@@ -1033,6 +1033,9 @@ export type CostRow = {
   // fast_cost_usd already carries the 2x FastMultiplier premium.
   fast_turn_count?: number;
   fast_cost_usd?: number;
+  // Calls OpenCode Zen's free tier answered through the keyless pass-through:
+  // inside turn_count, $0, no token counts, never in cost_usd.
+  free_call_count?: number;
 };
 
 export type CostSummary = {
@@ -1051,6 +1054,8 @@ export type CostSummary = {
   // small stat line when fast_turn_count > 0.
   fast_turn_count?: number;
   total_fast_cost_usd?: number;
+  // Window-wide free OpenCode Zen calls (inside turn_count, $0, not spend).
+  free_call_count?: number;
   // Per-row cache annotations (spec §13 cost-view-annotation). Keyed by
   // row.key (model name or session_id depending on group_by). Absent when
   // the grouping isn't indexable by cache_events (project / tool) or when

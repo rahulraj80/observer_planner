@@ -58,6 +58,7 @@ import {
   withoutDollars,
 } from "@/lib/format";
 import { MixCell, Td, Th } from "@/components/tableCells";
+import { FreeCallsPill } from "@/components/FreeCallsPill";
 import type {
   AnalysisCacheSavingsTrend,
   CostSummary,
@@ -316,6 +317,7 @@ export function CostPage() {
                 </span>
               </Tooltip>
             )}
+            <FreeCallsPill free={models.data?.free_call_count} summary />
             {(models.data?.unknown_model_count ?? 0) > 0 && (
               <Tooltip content="Open Settings → Pricing to add overrides">
                 <Link
@@ -521,6 +523,7 @@ const MODEL_CSV_COLUMNS: CsvColumn<ModelCsvRow>[] = [
   { header: "output_tokens", value: (r) => r.tokens.output },
   { header: "reasoning_tokens", value: (r) => r.tokens.reasoning || 0 },
   { header: "turn_count", value: (r) => r.turn_count },
+  { header: "free_call_count", value: (r) => r.free_call_count || 0 },
   { header: "ai_cost_usd", value: (r) => r.ai_cost_usd },
   { header: "tool_cost_usd", value: (r) => r.tool_cost_usd },
   { header: "total_cost_usd", value: (r) => r.cost_usd },
@@ -704,6 +707,7 @@ function ModelRow({
               </span>
             </Tooltip>
           )}
+          <FreeCallsPill free={row.free_call_count} turns={row.turn_count} />
           {cache && cache.event_count > 0 && (
             <CacheAnnotationPill cache={cache} />
           )}
