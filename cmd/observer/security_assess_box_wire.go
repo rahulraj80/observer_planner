@@ -49,7 +49,7 @@ func dashboardBox(ctx context.Context, cfg config.Config, configPath string, dat
 		w.managed = managedTenancyLookup(store.New(database))
 	}
 	return &dashapi.Box{
-		Ctx: ctx, Facts: w.facts, Run: w.run, Cleanup: w.cleanup, OfferProfiles: w.offerProfiles, StartToken: llmrtStartToken,
+		Ctx: ctx, Facts: w.facts, Run: w.runBoxAssessment, Cleanup: w.cleanup, OfferProfiles: w.offerProfiles, StartToken: llmrtStartToken,
 	}
 }
 

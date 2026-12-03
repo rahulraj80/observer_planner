@@ -94,8 +94,8 @@ type boxRunState struct {
 	code string
 }
 
-// run does a whole assessment.
-func (w *boxWire) run(ctx context.Context, in dashapi.BoxRunIn, h dashapi.BoxRunHooks) dashapi.BoxRunOut {
+// runBoxAssessment does a whole assessment. Its name is not "run": the hook-path invariant follows methods by name, and a method called run is one the hook command names.
+func (w *boxWire) runBoxAssessment(ctx context.Context, in dashapi.BoxRunIn, h dashapi.BoxRunHooks) dashapi.BoxRunOut {
 	r := &assessBoxRun{w: w, in: in, h: h, now: time.Now, witnessJSON: map[string][]byte{}}
 	// A panic must not leave a box behind: the deferred delete runs on its own
 	// context.

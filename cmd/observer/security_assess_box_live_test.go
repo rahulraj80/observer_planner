@@ -164,7 +164,7 @@ func TestLiveBoxAssess(t *testing.T) {
 	defer cancel()
 	f := w.facts(ctx, dashapi.BoxQuery{Root: root})
 	t.Logf("facts: connected=%v node=%s scan=%+v run=%+v engines=%+v manifest=%d/%d scope=%q plan_mem=%d used=%d/%d", f.Connected, f.Node, f.Scan, f.Run, f.Engines, f.ManifestCount, f.ManifestBytes, f.ScopeKey, f.PlanMemoryMiB, f.UsedMinutes, f.DailyMinutes)
-	out := w.run(ctx, dashapi.BoxRunIn{RunID: fmt.Sprintf("%016x", time.Now().UnixNano()), Root: root, Steps: steps, Nonce: "0123456789abcdef", TestCommand: os.Getenv("OBSERVER_LIVE_TEST_COMMAND")}, dashapi.BoxRunHooks{
+	out := w.runBoxAssessment(ctx, dashapi.BoxRunIn{RunID: fmt.Sprintf("%016x", time.Now().UnixNano()), Root: root, Steps: steps, Nonce: "0123456789abcdef", TestCommand: os.Getenv("OBSERVER_LIVE_TEST_COMMAND")}, dashapi.BoxRunHooks{
 		Start:  func(s string) { t.Logf("start %s", s) },
 		Boxes:  func(iso string) { t.Logf("box isolation: %s", iso) },
 		Upload: func(n int, b int64, ex int) { t.Logf("upload files=%d bytes=%d excluded=%d", n, b, ex) },
@@ -277,7 +277,7 @@ func TestLiveBoxJob(t *testing.T) {
 	deps := secassesssvc.BoxDeps{
 		Runs: runs, Runners: secassesssvc.SharedRunners(runs.RecordPath()),
 		Execute: func(ctx context.Context, in secassesssvc.BoxExecIn, h secassesssvc.BoxHooks) secassesssvc.BoxExecOut {
-			out := w.run(ctx, dashapi.BoxRunIn{
+			out := w.runBoxAssessment(ctx, dashapi.BoxRunIn{
 				RunID: in.RunID, Root: in.ProjectRoot, Steps: stepStrings(in.Steps), Sealed: in.Request.Sealed, TestCommand: in.Request.TestCommand,
 				AppStart: in.Request.AppStart, AppPort: in.Request.AppPort, AppPath: in.Request.AppPath, RepoURL: in.Request.RepoURL, Commit: in.Request.Commit, Nonce: in.Nonce,
 			}, dashapi.BoxRunHooks{
