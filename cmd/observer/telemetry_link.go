@@ -204,7 +204,7 @@ func newTelemetryLinkCmd() *cobra.Command {
 			if err != nil {
 				return printTelemetryLink(cmd.OutOrStdout(), v, err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Link code: %s\n\nOn your other machines run:  observer telemetry link join %s\n(or paste it in the dashboard: Settings, Usage telemetry). See them together at %s\nAny earlier code no longer works.\n\n", v.Code, v.Code, v.WebURL)
+			fmt.Fprintf(cmd.OutOrStdout(), "Link code: %s\n\nOn your other machines run:  observer telemetry link join %s\n(or paste it in the dashboard: Settings, Account, Usage telemetry). See them together at %s\nAny earlier code no longer works.\n\n", v.Code, v.Code, v.WebURL)
 			return printTelemetryLink(cmd.OutOrStdout(), v, nil)
 		},
 	})
