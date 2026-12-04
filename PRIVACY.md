@@ -4,8 +4,8 @@ SuperBased Observer is **a local Go binary that stores everything on
 your machine** until you connect it to a dashboard. It needs no
 account. By default it sends us content-free usage
 telemetry (counts, sizes and timings; never text, code or file paths)
-about every 15 minutes, so you can see and compare your linked machines on cloud.superbased.app, and `observer telemetry consent off` turns
-it off (below). It sends no analytics or crash reports, and none of your
+about every 15 minutes, and `observer telemetry consent off` turns it off (below); where the
+telemetry server offers it, you can see and compare your linked machines there. It sends no crash reports, and none of your
 session content. By default observer makes a few small requests of its
 own that carry none of your data; they are listed under "When observer
 DOES make a network call" below, with usage telemetry. If you sign in
@@ -48,7 +48,7 @@ never touches.
   sends a batch about every 15 minutes while it runs, to
   cloud.superbased.app (or to a telemetry server your organization runs,
   once you register with it), under an install id made on your machine,
-  with no account. With it on, you can see your machines' usage there: copy the link code from one machine (`observer telemetry link new`, or Settings, Account in the dashboard) and paste it on the others (`observer telemetry link join`) to see and compare them from any device. The code only shows these counts and lets machines join; it cannot change or delete anything. To turn it off, use the switch in Settings, Account, run `observer telemetry consent off`,
+  with no account. Where the telemetry server offers it, you can see your machines' usage there: copy the link code from one machine (`observer telemetry link new`, or Settings, Account in the dashboard) and paste it on the others (`observer telemetry link join`) to see and compare them from any device. The code only shows these counts and lets machines join; it cannot change or delete anything. To turn it off, use the switch in Settings, Account, run `observer telemetry consent off`,
   start Observer with `OBSERVER_TELEMETRY=off`, or set `enabled = false`
   under `[telemetry]` in `~/.observer/config.toml` and restart. An
   organization's policy cannot turn it on or change it.
@@ -58,7 +58,7 @@ never touches.
   published contract that refuses every other field; `enrichment` and
   `deep` are never on without your own consent. A one-time notice in
   the daemon output and the dashboard says so before the first batch.
-  It sends no analytics or crash reports. The anonymous monthly totals
+  It sends no crash reports. The anonymous monthly totals
   command (`observer aggregate enable`) is off by default, and the
   server that would receive them is not running.
 - **No accounts required.** You can run observer offline, behind an

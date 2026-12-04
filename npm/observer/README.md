@@ -149,10 +149,12 @@ Click any session to open its detail view. Four of its tabs:
 ## Privacy
 
 No account needed. Your session content is never uploaded without your explicit consent, and no
-analytics or crash reports are sent: your sessions leave your computer only when you connect. By
-default superbased sends content-free usage telemetry (counts, sizes and timings; never text, code
-or file paths) to cloud.superbased.app about every 15 minutes, so you can see and compare your linked machines there, and `observer telemetry consent off`
-turns it off. superbased stores paths, commands and short excerpts, scrubs secrets before writing, and
+crash reports are sent: your sessions leave your computer only when you connect. Usage telemetry
+is on by default: superbased sends content-free usage counts (counts, sizes and timings; never
+text, code or file paths) to cloud.superbased.app about every 15 minutes. Leaving it on helps us
+improve superbased, and where the telemetry server offers it you can see and compare your linked
+machines there. To turn it off, use the switch in Settings, Account or run
+`observer telemetry consent off`. superbased stores paths, commands and short excerpts, scrubs secrets before writing, and
 binds the proxy and dashboard to `127.0.0.1` by default. The proxy forwards your own requests,
 unchanged, to the provider you already use. See
 [PRIVACY.md](https://github.com/superbasedapp/observer/blob/main/PRIVACY.md).

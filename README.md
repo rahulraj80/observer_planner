@@ -256,7 +256,7 @@ everything else on this page describes the upstream product. The fork adds:
 
 ## Privacy
 
-SuperBased needs no account, sends no analytics or crash reports, and never uploads your session
+SuperBased needs no account, sends no crash reports, and never uploads your session
 content without your explicit consent. It stores paths, commands and short excerpts, scrubs secrets
 before anything is written, and binds the proxy and dashboard to `127.0.0.1` by default. The proxy
 forwards your own requests, unchanged, to the provider you already use. By default it also makes a
@@ -269,7 +269,7 @@ counts, sizes and timings, such as sessions and how long they ran, tool-use coun
 model, error classes, and the app version and OS. At this default level it never sends prompt or output text, code, file
 contents, file paths, project names or commands. It sends a batch about every 15 minutes while it
 runs, to cloud.superbased.app (or to a telemetry server your organization runs, once you register
-with it), under an install id made on your machine, with no account. With it on, you can see your machines' usage there: copy the link code from one machine (`observer telemetry link new`, or Settings, Account in the dashboard) and paste it on the others (`observer telemetry link join`) to see and compare them from any device. The code only shows these counts and lets machines join; it cannot change or delete anything. To turn it off, use the switch in Settings, Account, run
+with it), under an install id made on your machine, with no account. Leaving it on helps us improve Observer; we never sell these counts or use them for advertising. Where the telemetry server offers it, you can also see your machines' usage there and link your other machines to compare them (`observer telemetry link`). To turn it off, use the switch in Settings, Account, run
 `observer telemetry consent off`, start Observer with `OBSERVER_TELEMETRY=off`, or set
 `enabled = false` under `[telemetry]` in `~/.observer/config.toml` and restart. An organization's
 policy cannot turn it on or change it. `observer telemetry data` shows what the server holds, and
