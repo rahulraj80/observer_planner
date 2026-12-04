@@ -1569,6 +1569,10 @@ func (s *Server) registerEnrolmentRoutes(reg routeRegFunc) {
 	// probe to an arbitrary host.
 	reg("/api/config/llm/key/", CapabilityLocal, SectionSettings.WithSettings("intelligence"), s.handleConfigLLMKey)
 	reg("/api/config/llm/test/", CapabilityLocal, SectionSettings.WithSettings("intelligence"), s.handleConfigLLMTest)
+	// Policy families: `observer org policy` from the dashboard
+	// (policyfamilies.go). Owner-local; the GET mints the confirm token.
+	reg("/api/enrolment/policy-families", CapabilityLocal, SectionSettings.WithSettings("enrolment"), s.handlePolicyFamilies)
+	reg("/api/enrolment/policy-families/decide", CapabilityLocal, SectionSettings.WithSettings("enrolment"), s.handlePolicyFamiliesDecide)
 }
 
 // registerRemoteRoutes registers remote access, the terminal workspace layout
