@@ -224,3 +224,13 @@ func TestBoxSCASampleEcosystemMatchesTheDaemonsSample(t *testing.T) {
 		t.Errorf("the sample is a requirements.txt, whose data is %s, not %s", depscan.CanaryFileEcosystem("requirements.txt"), boxSCASampleEcosystem)
 	}
 }
+
+// Trivy does not create the folder it writes its SARIF into: the driver's self-test writes
+// into <out>/canary, so the box must have made it (a box without it read "engine crashed").
+func TestBoxIaCMakesTheSelfTestsOutputFolder(t *testing.T) {
+	got := boxIaCMakeDirs("/c/trivy", "/o/trivy")
+	want := []string{"/c/trivy", "/o/trivy", "/o/trivy/canary"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("dirs %v, want %v", got, want)
+	}
+}

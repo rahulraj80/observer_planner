@@ -69,7 +69,7 @@ func (s *boxSession) prepareIaC(ctx context.Context, in boxIaCIn) error {
 		return err
 	}
 	cache, out, canary := s.boxIaCDirs()
-	if err := s.mkdirs(ctx, cache, out); err != nil {
+	if err := s.mkdirs(ctx, boxIaCMakeDirs(cache, out)...); err != nil {
 		return err
 	}
 	files := map[string][]byte{}
@@ -80,6 +80,14 @@ func (s *boxSession) prepareIaC(ctx context.Context, in boxIaCIn) error {
 		return err
 	}
 	return s.uploadBytes(ctx, out, map[string][]byte{"empty-config.json": []byte("{}\n")})
+}
+
+// boxIaCMakeDirs are the directories the box needs before the driver starts: Trivy does not
+// create the folder it writes its SARIF into, and the driver's self-test writes it into a
+// "canary" folder of the output directory (the local scan opens it itself), so a box that
+// lacked it ended the step as "engine crashed" (found live, Q4).
+func boxIaCMakeDirs(cache, out string) []string {
+	return []string{cache, out, path.Join(out, "canary")}
 }
 
 // boxIaCDecide is the local decision table over the program's digest, for the linux
