@@ -357,11 +357,11 @@ var kinds = []Kind{
 	},
 	{
 		ID: BoxAssessment, Tag: "box", Title: "Scan this code in a sandbox box",
-		Summary:    "A copy of this project, or a repository at one commit, is scanned inside a SandHold box that has no network: code rules and secrets (dependencies and infrastructure code do not run in a box yet). Optionally its tests and a scan of its running app run in a second box and are reported as evidence, not as a result.",
+		Summary:    "A copy of this project, or a repository at one commit, is scanned inside a SandHold box that has no network: code rules, dependencies, infrastructure code and secrets. Optionally its tests and a scan of its running app run in a second box and are reported as evidence, not as a result.",
 		Mode:       "Run by superbased, in a box",
 		Launchable: true, Launch: LaunchBox, Sandbox: SandboxNA, Target: TargetNone,
 		Files: []string{FileReport, FileSARIF},
-		Note:  "Observer copies the files of this project that its upload rules allow (no .git, no credential files) into a hosted SandHold box, runs its own pinned scanners there with their signed rules, reads the results back and writes the report itself. No agent runs, and no model key, sign-in file or cloud credential goes into the box. The box is a Vault box unless you choose Sealed, and is deleted when the run ends. The scanners read your code and never run it; tests and the app scan do run it, in a second box, and what they report is what code that could have lied showed.",
+		Note:  "Observer copies the files of this project that its upload rules allow (no .git, no credential files) into a hosted SandHold box, runs its own pinned scanners there (Opengrep with its signed rules, osv-scanner with the vulnerability data this machine holds, Trivy with the checks built into it), reads the results back and writes the report itself. No agent runs, and no model key, sign-in file or cloud credential goes into the box. The box is a Vault box unless you choose Sealed, and is deleted when the run ends. The scanners read your code and never run it; tests and the app scan do run it, in a second box, and what they report is what code that could have lied showed.",
 		// No Role, Steps or Method: there is no prompt.
 		Boundary: boxBoundary,
 		WatchEnd: false, SARIFSource: SARIFDaemonFile, PromptVersion: "box.1",
@@ -424,7 +424,7 @@ var llmrtBoundary = []string{
 // boxBoundary are the boundary lines of the box assessment: what Observer's own
 // job does and does not do (the plan dialog lists them).
 var boxBoundary = []string{
-	"The files leave this machine only as the plan lists them: your project's files minus what the upload rules keep home (no .git, no credential-shaped files, no symlinks), the scanners Observer installed and checked against their pinned digests, and its signed rules. Nothing else is sent.",
+	"The files leave this machine only as the plan lists them: your project's files minus what the upload rules keep home (no .git, no credential-shaped files, no symlinks), the scanners Observer installed and checked against their pinned digests, its signed rules and, for the dependencies step, the public vulnerability data this machine holds for the ecosystems your files need. Nothing else is sent.",
 	"No agent runs and no model key, sign-in file or cloud credential goes into the box. A sandbox profile that links a secret is refused, so no secret goes into a box.",
 	"The scanners read your code and never run it. A test run or an app scan does run it, in a separate box that is deleted afterwards, and its results are evidence from code that could have lied, and nothing more.",
 	"What a box sends back is data. Observer checks it against its own copy of the files, hides anything that looks like a secret and writes the report itself. A scan that cannot show both of its self-tests is reported as unknown, never as a result.",

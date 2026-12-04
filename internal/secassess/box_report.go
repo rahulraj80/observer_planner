@@ -147,9 +147,21 @@ func BoxJudgeScan(in BoxJudgeIn) (BoxStatus, string) {
 		return BoxStatusUnknown, "daemon_canary_missing"
 	case in.Findings > 0:
 		return BoxStatusFound, ""
+	case in.EngineOutcome == "findings" && in.EngineReason == BoxReasonPartial:
+		// The engine reports findings because of the daemon's own sample, which
+		// sits in every dependency or infrastructure scan: with that finding taken
+		// out nothing is left, and the engine itself said part of the project was
+		// not matched in full. That is not a clean result.
+		return BoxStatusUnknown, BoxReasonPartial
 	}
 	return BoxStatusNoneReported, ""
 }
+
+// BoxReasonPartial is the engine's closed reason for a run that matched only part
+// of the project (a dependency file it could not read, an ecosystem it held no
+// data for): findings in the part it did match still count, a missing finding in
+// the rest does not mean none.
+const BoxReasonPartial = "partial_coverage"
 
 func orWordBox(v, alt string) string {
 	if v == "" {
@@ -185,7 +197,7 @@ func BoxCanaryFor(step BoxStep, nonce string) (BoxCanarySpec, bool) {
 		}, true
 	case BoxIaC:
 		return BoxCanarySpec{
-			Dir: dir, File: dir + "/Dockerfile", RuleIDs: []string{"DS002", "AVD-DS-0002"},
+			Dir: dir, File: dir + "/Dockerfile", RuleIDs: []string{"DS-0002", "DS002", "AVD-DS-0002"},
 			Content: []byte("# Observer's self-test for this run; it is removed from every result.\nFROM alpine:3.20\nUSER root\nCMD [\"/bin/true\"]\n"),
 		}, true
 	case BoxSCA:
@@ -302,7 +314,11 @@ func BoxReasonWords(code string) string {
 	case "driver_unverified":
 		return "the program on this machine is not one of the builds Observer pins, so it was not sent to the box"
 	case "database_missing":
-		return "the vulnerability data this step needs is not installed on this machine"
+		return "the vulnerability data this step needs is not installed on this machine (observer security scan db refresh)"
+	case BoxReasonPartial:
+		return "part of the project's files could not be matched in full (a file the program could not read, or an ecosystem with no data), so no finding in them does not mean none"
+	case "self_test_failed", "no_self_test_for_ecosystem":
+		return "the program's own self-test for an ecosystem in the project did not come back flagged, so its result is not counted"
 	case "output_missing":
 		return "the box returned no readable output"
 	case "timeout", "budget_exceeded":

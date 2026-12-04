@@ -179,6 +179,11 @@ func assembleScan(res *BoxStepResult, raw BoxStepRaw, in BoxAssembleIn, redact f
 	res.Status = BoxStatusNoneReported
 	if len(kept) > 0 {
 		res.Status = BoxStatusFound
+		if raw.EngineOutcome == "findings" && raw.EngineReason == BoxReasonPartial && len(res.Notes) < 8 {
+			// The findings are real, but the engine said part of the project was not
+			// matched in full: a file with no finding listed may not have been checked.
+			res.Notes = append(res.Notes, "Part of the project's files could not be matched in full, so a file with no finding listed here may not have been checked.")
+		}
 	}
 	if len(kept) == 0 && len(res.Dropped) > 0 {
 		// Everything the box reported cited places the files do not have: that is

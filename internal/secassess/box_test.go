@@ -109,27 +109,46 @@ func TestBoxEligibleSkipsAStepWithoutItsProgram(t *testing.T) {
 	}
 }
 
-// Dependencies and Infrastructure code do not run in a box in this version, whatever
-// the machine has: they are skipped with their own closed reason and never reported
-// as clean, and a plan of nothing else is refused.
-func TestBoxEligibleSaysScaAndIacDoNotRunInABoxYet(t *testing.T) {
+// Dependencies and Infrastructure code run in the scan box when their program is
+// available on this machine; without it they are skipped with the program's own
+// closed reason (never reported as clean), and a plan of nothing else is refused.
+func TestBoxEligibleRunsScaAndIacWhenTheirProgramIsThere(t *testing.T) {
 	f := boxGoodFacts()
-	f.Engines[BoxSCA] = BoxEngineFact{Available: true}
-	f.Engines[BoxIaC] = BoxEngineFact{Available: true}
 	g := BoxEligible(f, BoxRequest{Steps: []string{"sast", "sca", "iac"}}, false)
+	if !g.OK || len(g.Run) != 3 || len(g.Skipped) != 0 || !g.ScanBox || g.RunBox || g.FetchBox {
+		t.Fatalf("%+v", g)
+	}
+	if g.Minutes != BoxScanMinutes {
+		t.Errorf("one scan box serves all three steps: %d minutes", g.Minutes)
+	}
+	f.Engines[BoxSCA] = BoxEngineFact{Available: false, Code: "database_missing", Reason: "The vulnerability data is not installed on this machine."}
+	f.Engines[BoxIaC] = BoxEngineFact{Available: false}
+	g = BoxEligible(f, BoxRequest{Steps: []string{"sast", "sca", "iac"}}, false)
 	if !g.OK || len(g.Run) != 1 || g.Run[0] != BoxSAST || len(g.Skipped) != 2 {
 		t.Fatalf("%+v", g)
 	}
-	for _, sk := range g.Skipped {
-		if sk.Code != BoxReasonNotInBox || !strings.Contains(sk.Reason, "does not run in a box") {
-			t.Errorf("%+v", sk)
-		}
+	if sk := g.Skipped[0]; sk.Step != BoxSCA || sk.Code != "database_missing" || !strings.Contains(sk.Reason, "vulnerability data") {
+		t.Errorf("sca skip: %+v", sk)
 	}
-	if g := BoxEligible(f, BoxRequest{Steps: []string{"sca"}}, false); g.OK || g.Rule != "B6" || g.Code != BoxReasonNotInBox {
-		t.Errorf("a plan of only a step that does not run: %+v", g)
+	if sk := g.Skipped[1]; sk.Step != BoxIaC || sk.Code != BoxRefusalNoEngine || !strings.Contains(sk.Reason, "Trivy is not available") {
+		t.Errorf("iac skip: %+v", sk)
 	}
+	if g := BoxEligible(f, BoxRequest{Steps: []string{"sca"}}, false); g.OK || g.Rule != "B6" || g.Code != "database_missing" {
+		t.Errorf("a plan of only a step with no data: %+v", g)
+	}
+	// Neither is a default step: a launch that names no steps runs the two that
+	// need nothing installed beyond Observer's own signed rules.
+	if r, _ := BoxNormalize(BoxRequest{}); strings.Contains(strings.Join(r.Steps, ","), "sca") || strings.Contains(strings.Join(r.Steps, ","), "iac") {
+		t.Errorf("defaults: %v", r.Steps)
+	}
+	// Words from a run recorded before these steps ran in a box still read.
 	if w := BoxReasonWords(BoxReasonNotInBox); !strings.Contains(w, "does not run in a box") {
 		t.Errorf("words: %q", w)
+	}
+	for _, row := range BoxSteps() {
+		if row.Phase == 5 || strings.Contains(row.Words, "does not run in a box") {
+			t.Errorf("%s still reads as a step that does not run in a box: %+v", row.ID, row)
+		}
 	}
 }
 
@@ -406,6 +425,7 @@ func TestBoxWordsAreNotAClearance(t *testing.T) {
 		"engine_canary_missing", "daemon_canary_missing", "engine_failed", "engine_unknown", "not_installed", BoxRefusalNoEngine, "driver_unverified",
 		"database_missing", "output_missing", "timeout", "budget_exceeded", "cancelled", "daemon_stopped", "box_failed", "upload_failed", "not_selected",
 		BoxRefusalStepUnavailable, BoxReasonNotInBox, "fetch_failed", "no_findings_file", "app_not_ready", "scan_incomplete", "not_run",
+		BoxReasonPartial, "self_test_failed", "no_self_test_for_ecosystem",
 	} {
 		check("reason "+code, BoxReasonWords(code))
 	}
@@ -435,7 +455,10 @@ func TestBoxWordsAreNotAClearance(t *testing.T) {
 			r.RepoURL, r.Commit, f.RemoteCloneAllowed = "https://github.com/a/b", strings.Repeat("a", 40), true
 		},
 		"profile secret": func(f *BoxFacts, r *BoxRequest) { f.Scan.Secrets = 1 },
-		"nothing runs":   func(f *BoxFacts, r *BoxRequest) { r.Steps = []string{"sca"} },
+		"nothing runs": func(f *BoxFacts, r *BoxRequest) {
+			f.Engines[BoxSCA] = BoxEngineFact{Code: "database_missing", Reason: "The vulnerability data is not installed on this machine."}
+			r.Steps = []string{"sca"}
+		},
 		"memory":         func(f *BoxFacts, r *BoxRequest) { f.Scan.MemoryMiB = 512 },
 	} {
 		f, r := good, BoxRequest{}

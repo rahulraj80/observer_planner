@@ -184,3 +184,81 @@ func TestBoxAssembleUnknownStepIsNotRun(t *testing.T) {
 		t.Fatalf("%+v", out)
 	}
 }
+
+// scaRaw is a dependency step as the cmd layer returns it: the engine's outcome is
+// "findings" whenever the daemon's own sample (a known-vulnerable package) came
+// back, so a project with nothing wrong still reads as findings until the sample
+// is taken out.
+func scaRaw(reason string, fs ...BoxFinding) BoxStepRaw {
+	return BoxStepRaw{Step: BoxSCA, Ran: true, EngineOutcome: "findings", EngineReason: reason, EngineCanary: true, Engine: "osv-scanner", Version: "2.6.0", Findings: fs}
+}
+
+func scaCanary(t *testing.T) BoxFinding {
+	t.Helper()
+	c, ok := BoxCanaryFor(BoxSCA, testNonce)
+	if !ok {
+		t.Fatal("no dependency sample")
+	}
+	return BoxFinding{Path: c.File, RuleID: "GHSA-hf6r-cwx9-9x4w", Level: "error", Line: 1}
+}
+
+// TestBoxAssembleDependencyPartialCoverageIsNeverClean: the sample makes the engine
+// say "findings" even for a clean project, so the engine's own "partial coverage"
+// must still turn a project with no finding of its own into unknown. Only the sample
+// and a partial run is the false clean this guards against.
+func TestBoxAssembleDependencyPartialCoverageIsNeverClean(t *testing.T) {
+	real := BoxFinding{Path: "package-lock.json", RuleID: "GHSA-r9p9-mrjm-926w", Level: "error", Line: 0, Message: "Known vulnerability in a npm dependency (GHSA-r9p9-mrjm-926w)."}
+	cases := []struct {
+		name       string
+		raw        BoxStepRaw
+		wantStatus BoxStatus
+		wantReason string
+		wantKept   int
+	}{
+		{"complete, nothing of its own", scaRaw("", scaCanary(t)), BoxStatusNoneReported, "", 0},
+		{"complete, one finding", scaRaw("", scaCanary(t), real), BoxStatusFound, "", 1},
+		{"partial, nothing of its own", scaRaw(BoxReasonPartial, scaCanary(t)), BoxStatusUnknown, BoxReasonPartial, 0},
+		{"partial, one finding still counts", scaRaw(BoxReasonPartial, scaCanary(t), real), BoxStatusFound, "", 1},
+		{"sample missing", scaRaw("", real), BoxStatusUnknown, "daemon_canary_missing", 0},
+	}
+	for _, c := range cases {
+		r := one(t, c.raw, BoxAssembleIn{})
+		if r.Status != c.wantStatus || r.Reason != c.wantReason || len(r.Findings) != c.wantKept {
+			t.Errorf("%s: got %s/%q with %d findings, want %s/%q with %d", c.name, r.Status, r.Reason, len(r.Findings), c.wantStatus, c.wantReason, c.wantKept)
+		}
+		for _, f := range r.Findings {
+			if strings.HasPrefix(f.Path, "observer-canary-") {
+				t.Errorf("%s: the sample's finding reached the result", c.name)
+			}
+		}
+		partialNote := strings.Contains(strings.Join(r.Notes, " "), "could not be matched in full")
+		if partialNote != (c.wantStatus == BoxStatusFound && c.raw.EngineReason == BoxReasonPartial) {
+			t.Errorf("%s: partial-coverage note present=%v (notes %v)", c.name, partialNote, r.Notes)
+		}
+	}
+}
+
+// TestBoxAssembleIaCSampleIsTrivysOwnRule: the infrastructure sample is flagged by the
+// rule Trivy really reports for it (DS-0002 in v0.75.0, found by running the pinned
+// program on the sample), not by any finding in the file.
+func TestBoxAssembleIaCSampleIsTrivysOwnRule(t *testing.T) {
+	c, ok := BoxCanaryFor(BoxIaC, testNonce)
+	if !ok {
+		t.Fatal("no infrastructure sample")
+	}
+	if !c.Flagged([]BoxFinding{{Path: c.File, RuleID: "DS-0002"}}) {
+		t.Fatal("Trivy's DS-0002 on the sample did not flag it")
+	}
+	if c.Flagged([]BoxFinding{{Path: c.File, RuleID: "DS-0026"}}) {
+		t.Fatal("another rule on the sample flagged it")
+	}
+	raw := BoxStepRaw{Step: BoxIaC, Ran: true, EngineOutcome: "findings", EngineCanary: true, Engine: "Trivy",
+		Findings: []BoxFinding{{Path: c.File, RuleID: "DS-0002", Level: "error", Line: 3}}}
+	if r := one(t, raw, BoxAssembleIn{}); r.Status != BoxStatusNoneReported || len(r.Findings) != 0 {
+		t.Fatalf("a project with no weak setting of its own: %+v", r)
+	}
+	raw.Findings = []BoxFinding{{Path: "deploy/Dockerfile", RuleID: "DS-0002", Level: "error", Line: 3}}
+	if r := one(t, raw, BoxAssembleIn{}); r.Status != BoxStatusUnknown || r.Reason != "daemon_canary_missing" {
+		t.Fatalf("without the sample the step cannot count: %+v", r)
+	}
+}

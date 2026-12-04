@@ -82,8 +82,7 @@ type BoxStepRow struct {
 	Trust  BoxTrust
 	// Default says a launch that names no steps runs it.
 	Default bool
-	// Phase is the build phase that added the step (1 to 4); 5 marks a step whose
-	// engine does not run in a box yet (its row is kept so the plan says so).
+	// Phase is the build phase that added the step (1 to 7).
 	Phase int
 	// Words says in one sentence what the step does.
 	Words string
@@ -95,12 +94,12 @@ var boxSteps = []BoxStepRow{
 		Words: "Opengrep reads the files with Observer's signed rules.",
 	},
 	{
-		ID: BoxSCA, Title: "Dependencies", Engine: "osv-scanner", Where: BoxInScanBox, Trust: BoxTrustScan, Phase: 5,
-		Words: "osv-scanner matches the project's lock files against the vulnerability data this machine holds. It does not run in a box yet.",
+		ID: BoxSCA, Title: "Dependencies", Engine: "osv-scanner", Where: BoxInScanBox, Trust: BoxTrustScan, Phase: 7,
+		Words: "osv-scanner matches the project's lock files against the vulnerability data this machine holds; the program and the data for the ecosystems the files need are sent to the scan box, which has no network, so nothing is fetched there.",
 	},
 	{
-		ID: BoxIaC, Title: "Infrastructure code", Engine: "Trivy", Where: BoxInScanBox, Trust: BoxTrustScan, Phase: 5,
-		Words: "Trivy checks Dockerfiles, Kubernetes files and Terraform for weak settings. It does not run in a box yet.",
+		ID: BoxIaC, Title: "Infrastructure code", Engine: "Trivy", Where: BoxInScanBox, Trust: BoxTrustScan, Phase: 7,
+		Words: "Trivy checks Dockerfiles, Kubernetes files and Terraform for weak settings, with the checks built into the program sent to the scan box, which has no network.",
 	},
 	{
 		ID: BoxSecrets, Title: "Secrets in files", Where: BoxOnDaemon, Trust: BoxTrustScan, Default: true, Phase: 1,
@@ -366,8 +365,9 @@ const (
 	BoxRefusalRepoHost        = "box_repo_host"
 	BoxRefusalStaleScope      = "box_stale_scope"
 	BoxRefusalStepUnavailable = "box_step_unavailable"
-	// BoxReasonNotInBox is the closed reason of a step this version does not run in a
-	// box (Phase 5): it is said, never reported as clean.
+	// BoxReasonNotInBox is the closed reason a plan or run recorded, before the
+	// dependency and infrastructure steps ran in a box, for a step that did not.
+	// Nothing sets it now; a run recorded earlier still reads in words.
 	BoxReasonNotInBox = "not_in_box"
 )
 
@@ -639,16 +639,11 @@ func boxCheckSource(f BoxFacts, req BoxRequest, bad string) (BoxGate, bool) {
 }
 
 // boxPickSteps is the first half of rule B6: every selected step either runs or is
-// skipped with its closed reason (a step this version does not run in a box, or one
-// whose program is missing).
+// skipped with its closed reason (a program that is missing, or unusable here).
 func boxPickSteps(f BoxFacts, req BoxRequest, g *BoxGate) {
 	for _, id := range req.Steps {
 		row, _ := BoxStepByID(id)
 		step := row.ID
-		if row.Phase == 5 {
-			g.Skipped = append(g.Skipped, BoxSkip{step, BoxReasonNotInBox, row.Title + " does not run in a box in this version."})
-			continue
-		}
 		if row.Engine != "" {
 			if e, ok := f.Engines[step]; !ok || !e.Available {
 				code, reason := BoxRefusalNoEngine, row.Engine+" is not available on this machine."
