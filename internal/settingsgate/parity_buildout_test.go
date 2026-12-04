@@ -55,6 +55,7 @@ var notBuildOutKeys = map[string]string{
 	"security.assessments.llmrt_allowed_hosts":           llmrtKeyReason,
 	"security.assessments.llmrt_request_timeout_seconds": llmrtKeyReason,
 	"security.assessments.llmrt_stop_after_errors":       llmrtKeyReason,
+	"security.assessments.box_extra_hosts":               "the box assessment's extra hosts switch (Q2, a local Code security setting in [security.assessments]), not a Plane A build-out key; its surfaces are Settings > Code security, the plan's tick and --no-extra-hosts",
 }
 
 // llmrtKeyReason: the LLM red team's ten local settings (lane
