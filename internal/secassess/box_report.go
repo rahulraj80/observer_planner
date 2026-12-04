@@ -336,7 +336,7 @@ func BoxReasonWords(code string) string {
 	case BoxRefusalStepUnavailable:
 		return "it does not apply to this source"
 	case BoxReasonNotInBox:
-		return "it does not run in a box in this version"
+		return "it did not run in a box in the version that made this run"
 	case "fetch_failed":
 		return "the repository could not be fetched at that commit"
 	case "no_findings_file":

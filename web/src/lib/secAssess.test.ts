@@ -300,6 +300,14 @@ test("import outcome words: counts when imported, the reason otherwise", () => {
     assessImportLine({ at: "t", outcome: "imported", prepared: 1, findings: 1, new: 1, with_lineage: 0, truncated: true }),
     /1 finding imported \(1 new\)\. The file held more/,
   );
+  assert.equal(
+    assessImportLine({ at: "t", outcome: "imported", prepared: 1, findings: 1, new: 1, with_lineage: 0, known: 2 }),
+    "1 finding imported (1 new). 2 findings were left out because a scan on this machine already holds them.",
+  );
+  assert.equal(
+    assessImportLine({ at: "t", outcome: "imported", prepared: 0, findings: 0, new: 0, with_lineage: 0, known: 1 }),
+    "0 findings imported (0 new). 1 finding was left out because a scan on this machine already holds it.",
+  );
   assert.match(assessImportLine({ at: "t", outcome: "failed", reason: "not_sarif", prepared: 0, findings: 0, new: 0, with_lineage: 0 }), /not a SARIF file/);
   assert.match(
     assessImportLine({ at: "t", outcome: "unavailable", reason: "component_not_selected", prepared: 0, findings: 0, new: 0, with_lineage: 0 }),

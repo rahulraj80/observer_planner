@@ -71,6 +71,10 @@ type ImportInput struct {
 	Side *SideData
 	// Derive are the settings the derivation of a model's findings runs under.
 	Derive DeriveSettings
+	// Known are the dependency and infrastructure findings a scan on this machine
+	// already holds for the project; a box assessment's import leaves out its own
+	// finding of the same advisory or check in the same file (secassess.BoxDropKnown).
+	Known []secassess.BoxKnown
 }
 
 // DeriveSettings are the import settings in force: plain values the caller
@@ -120,6 +124,17 @@ func RunImport(ctx context.Context, in ImportInput) (ImportRecord, error) {
 	case err != nil:
 		rec.Outcome, rec.Reason = string(secassess.ImportFailed), ReasonUnreadable
 		return rec, nil
+	}
+	if secassess.ID(in.Run.Kind) == secassess.BoxAssessment {
+		var left []byte
+		left, rec.Known = secassess.BoxDropKnown(data, in.Known)
+		if left == nil && rec.Known > 0 {
+			// Every scanner finding of the run is already held: nothing is added, and that
+			// is an import that happened, not a failure.
+			rec.Outcome = string(secassess.ImportDone)
+			return rec, nil
+		}
+		data = left
 	}
 	prep, err := secassess.PrepareSARIF(data, secassess.ID(in.Run.Kind), in.Run.ID)
 	rec.Prepared, rec.PrepRefused, rec.Dropped, rec.Truncated = prep.Kept, prep.Refused, prep.Dropped, prep.Truncated

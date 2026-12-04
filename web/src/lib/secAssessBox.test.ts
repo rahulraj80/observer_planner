@@ -36,7 +36,6 @@ import {
   boxStatusLabel,
   boxStepFilesWords,
   boxStatusTone,
-  boxStepNotInBox,
   type AssessBoxRun,
   type BoxForm,
   type BoxPlan,
@@ -88,12 +87,10 @@ const nvidia = (over: Partial<BoxReviewProvider> = {}): BoxReviewProvider => ({
 const zenFree = (): BoxReviewProvider => ({ id: "zen-free", title: "OpenCode Zen free models", host: "opencode.ai", free: true, models: [], key: "unsupported", key_words: "w", profile: profile("assess-review-zen-free", false), can_offer_profile: false });
 const reviewForm: BoxForm = { ...BOX_FORM_EMPTY, steps: ["sast", "review"], reviewProvider: "nvidia", reviewModel: " nvidia/x " };
 
-test("the default steps are the static scan and the secrets step: dependencies and infrastructure code do not run in a box yet", () => {
+test("the default steps are the static scan and the secrets step: dependencies and infrastructure code are offered, ticked by the person", () => {
   assert.deepEqual([...BOX_DEFAULT_STEPS], ["sast", "secrets"]);
   assert.deepEqual(BOX_FORM_EMPTY.steps, ["sast", "secrets"]);
   assert.equal(BOX_FORM_EMPTY.source, "folder");
-  assert.equal(boxStepNotInBox({ phase: 5 }), true);
-  assert.equal(boxStepNotInBox({ phase: 3 }), false);
 });
 
 test("the plan's address carries only what a chosen step uses", () => {
@@ -241,8 +238,9 @@ test("the box card's help entry exists, is related to the assessments entries an
   assert.ok((entry.related ?? []).includes("card.code_security_assess"));
   for (const id of entry.related ?? []) assert.ok(HELP_REGISTRY.some((e) => e.id === id), `${id} is not an entry`);
   for (const s of [entry.title, entry.oneLiner, entry.detail ?? ""]) assert.doesNotMatch(s, banned, s.slice(0, 80));
-  // It says the honest things: dependencies do not run, a profile with a secret is refused, repository needs the switch.
-  assert.match(entry.detail ?? "", /do not run in a box in this version/);
+  // It says the honest things: what the two steps send and that the box fetches nothing, a profile with a secret is refused, repository needs the switch.
+  assert.match(entry.detail ?? "", /Dependencies \(osv-scanner\) and Infrastructure code \(Trivy\)/);
+  assert.match(entry.detail ?? "", /The box has no network and fetches nothing/);
   assert.match(entry.detail ?? "", /links a secret is refused/);
   assert.match(entry.detail ?? "", /Allow remote clone/);
 });

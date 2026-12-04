@@ -45,7 +45,7 @@ func newFakeBox() *fakeBox {
 		Run:   dashapi.BoxProfile{Exists: true, MemoryMiB: 2048, Network: "limited"},
 		Fetch: dashapi.BoxProfile{Exists: true, MemoryMiB: 1024, Network: "limited", Hosts: []string{"github.com", "gitlab.com"}}, SealedOffered: true, PlanMemoryMiB: 2048,
 		DailyMinutes: 240, UsedMinutes: 0, ManifestCount: 3, ManifestBytes: 900, ScopeKey: "scope-aaaa",
-		Engines: map[string]dashapi.BoxEngine{"sast": {Available: true}, "sca": {Available: false, Code: "box_no_engine", Reason: "osv-scanner has no vulnerability data on this machine."}, "iac": {Available: true}, "dast": {Available: true}},
+		Engines: map[string]dashapi.BoxEngine{"sast": {Available: true}, "sca": {Available: false, Code: "database_missing", Reason: "The vulnerability data for PyPI is not installed on this machine (observer security scan db refresh)."}, "iac": {Available: true}, "dast": {Available: true}},
 	}}
 	f.script = func(ctx context.Context, in dashapi.BoxRunIn, h dashapi.BoxRunHooks) dashapi.BoxRunOut {
 		spec, _ := secassess.BoxCanaryFor(secassess.BoxSAST, in.Nonce)
@@ -151,7 +151,7 @@ func TestSecurityAssessBoxPlan(t *testing.T) {
 	for _, s := range b.Steps {
 		byID[s.ID] = s
 	}
-	if !byID["sast"].Runs || byID["sca"].Runs || byID["sca"].Skip != secassess.BoxReasonNotInBox || byID["sca"].SkipWhy == "" || !byID["secrets"].Runs || byID["tests"].Selected {
+	if !byID["sast"].Runs || byID["sca"].Runs || byID["sca"].Skip != "database_missing" || byID["sca"].SkipWhy == "" || byID["sca"].Available || !byID["iac"].Runs || !byID["secrets"].Runs || byID["tests"].Selected {
 		t.Fatalf("steps: %+v", byID)
 	}
 	if len(b.Measures) == 0 || b.Upload.Files != 3 {
@@ -442,7 +442,9 @@ func TestSecAssessBoxRestartFinishesAnOrphanedRun(t *testing.T) {
 	}
 }
 
-func TestSecurityAssessBoxPlanSaysScaAndIacDoNotRunInABoxYet(t *testing.T) {
+// Dependencies and Infrastructure code run in the scan box when their program is
+// there; without it the plan says why, in the program's own closed reason.
+func TestSecurityAssessBoxPlanRunsScaAndIacWhenTheirProgramIsThere(t *testing.T) {
 	h, f := boxHarness(t, "")
 	f.facts.Engines["sca"] = dashapi.BoxEngine{Available: true}
 	p := h.planFor("box_assessment", "&steps=sast,sca,iac")
@@ -450,13 +452,26 @@ func TestSecurityAssessBoxPlanSaysScaAndIacDoNotRunInABoxYet(t *testing.T) {
 	for _, s := range p.Box.Steps {
 		byID[s.ID] = s
 	}
-	for _, id := range []string{"sca", "iac"} {
-		if byID[id].Runs || byID[id].Skip != secassess.BoxReasonNotInBox || byID[id].SkipWhy == "" {
+	for _, id := range []string{"sast", "sca", "iac"} {
+		if !byID[id].Runs || !byID[id].Available || byID[id].Skip != "" || byID[id].SkipWhy != "" {
 			t.Errorf("%s: %+v", id, byID[id])
 		}
+		if byID[id].Phase == 5 {
+			t.Errorf("%s still carries the phase that meant it does not run in a box", id)
+		}
 	}
-	if !byID["sast"].Runs {
-		t.Errorf("sast: %+v", byID["sast"])
+	if !p.OK || !p.Box.ScanBox || p.Box.RunBox || p.Box.Minutes != secassess.BoxScanMinutes {
+		t.Errorf("one scan box serves the three steps: %+v", p.Box)
+	}
+	// With Trivy missing, only that step is skipped, with its reason.
+	f.facts.Engines["iac"] = dashapi.BoxEngine{Code: "not_installed", Reason: "Trivy is not installed on this machine (observer security code iac install trivy)."}
+	p = h.planFor("box_assessment", "&steps=sast,sca,iac")
+	byID = map[string]securityAssessBoxStepJS{}
+	for _, s := range p.Box.Steps {
+		byID[s.ID] = s
+	}
+	if byID["iac"].Runs || byID["iac"].Skip != "not_installed" || !strings.Contains(byID["iac"].SkipWhy, "Trivy is not installed") || !byID["sca"].Runs {
+		t.Errorf("iac %+v sca %+v", byID["iac"], byID["sca"])
 	}
 }
 

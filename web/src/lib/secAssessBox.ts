@@ -246,11 +246,8 @@ export type BoxForm = {
 /** The model review step's id. */
 export const BOX_REVIEW_STEP = "review";
 
-/** The steps a plan with no choice runs (the server's default steps). Dependencies and Infrastructure code do not run in a box in this version. */
+/** The steps a plan with no choice runs (the server's default steps). Dependencies and Infrastructure code are offered too, and ticked by the person: each needs its program (and, for Dependencies, the vulnerability data) on this machine. */
 export const BOX_DEFAULT_STEPS: readonly string[] = ["sast", "secrets"];
-
-/** The build phase that marks a step this version does not run in a box (the server's Phase 5). */
-export const BOX_NOT_IN_BOX_PHASE = 5;
 
 export const BOX_FORM_EMPTY: BoxForm = {
   source: "folder",
@@ -400,11 +397,6 @@ export function boxProfileOfferWords(profiles: BoxProfileOffer[] | null | undefi
       return p.created ? `${p.name}: created.` : `${p.name}: was already there.`;
     })
     .join(" ");
-}
-
-/** Whether a step is one this version does not run in a box (it is shown, not offered). */
-export function boxStepNotInBox(s: Pick<BoxStep, "phase">): boolean {
-  return s.phase === BOX_NOT_IN_BOX_PHASE;
 }
 
 /** The sentence under the repository inputs: what the fetch does and which hosts it reaches. */

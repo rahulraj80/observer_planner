@@ -238,6 +238,9 @@ func securityAssessRefBudget(a config.SecurityAssessmentsConfig) secassesssvc.Re
 // outcome words and counts, never a finding, a path or any text from the model.
 func securityAssessImportDetail(runID string, rec secassesssvc.ImportRecord) string {
 	d := fmt.Sprintf("run %s outcome %s; %d findings, %d new, %d with lineage", runID, rec.Outcome, rec.Findings, rec.New, rec.WithLineage)
+	if rec.Known > 0 {
+		d += fmt.Sprintf("; %d already held from a scan on this machine", rec.Known)
+	}
 	if x := rec.Derived; x != nil {
 		d += fmt.Sprintf("; derived %d of %d (no_location %d, under_min_band %d, duplicate %d, over_cap %d, over_ceiling %d)",
 			x.Kept, x.Considered, x.NoLocation, x.UnderMinBand, x.Duplicate, x.OverCap, x.OverCeiling)

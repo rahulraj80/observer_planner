@@ -46,8 +46,8 @@ function boxPlan(over: Partial<BoxPlan> = {}): BoxPlan {
     request: {},
     steps: [
       step("sast", "Code rules", { selected: true, runs: true }),
-      step("sca", "Dependencies", { phase: 5, selected: false, skip: "not_in_box", skip_why: "Dependencies does not run in a box in this version." }),
-      step("iac", "Infrastructure code", { phase: 5, skip: "not_in_box", skip_why: "Infrastructure code does not run in a box in this version." }),
+      step("sca", "Dependencies", { phase: 7, selected: false, available: false, skip_why: "The vulnerability data for PyPI is not installed on this machine (observer security scan db refresh)." }),
+      step("iac", "Infrastructure code", { phase: 7, selected: false, runs: false }),
       step("secrets", "Secrets in files", { where: "daemon", selected: true, runs: true }),
       step("tests", "Tests", { where: "run_box", trust: "observed", phase: 2 }),
       step("dast", "App scan", { where: "run_box", trust: "observed", phase: 3 }),
@@ -91,17 +91,20 @@ function dialog(form: BoxForm): string {
   );
 }
 
-test("the plan for a folder offers the scan steps and shows the two that do not run in a box yet as not offered", async () => {
+test("the plan for a folder offers the scan steps; Dependencies and Infrastructure code can be ticked and say why one is unavailable", async () => {
   await seed(BOX_FORM_EMPTY, planAnswer(boxPlan()));
   const html = dialog(BOX_FORM_EMPTY);
   assert.match(html, /data-testid="assess-box-plan"/);
   assert.match(html, /data-testid="assess-box-source-folder"/);
-  // The default steps are ticked; Dependencies and Infrastructure code are present but cannot be ticked.
+  // The default steps are ticked; Dependencies and Infrastructure code are offered, unticked, and can be ticked.
   assert.match(html, /<input[^>]*checked=""[^>]*data-testid="assess-box-step-sast"|<input[^>]*data-testid="assess-box-step-sast"[^>]*checked=""/);
-  assert.match(html, /<input[^>]*disabled=""[^>]*data-testid="assess-box-step-sca"|<input[^>]*data-testid="assess-box-step-sca"[^>]*disabled=""/);
-  assert.match(html, /<input[^>]*disabled=""[^>]*data-testid="assess-box-step-iac"|<input[^>]*data-testid="assess-box-step-iac"[^>]*disabled=""/);
-  assert.match(html, /data-testid="assess-box-skip-sca"[^>]*>Dependencies does not run in a box in this version\./);
-  assert.match(html, /data-testid="assess-box-skip-iac"/);
+  for (const id of ["sca", "iac"]) {
+    assert.match(html, new RegExp(`<input[^>]*data-testid="assess-box-step-${id}"`));
+    assert.doesNotMatch(html, new RegExp(`<input[^>]*disabled=""[^>]*data-testid="assess-box-step-${id}"|<input[^>]*data-testid="assess-box-step-${id}"[^>]*disabled=""`));
+  }
+  // An unavailable step says why where it is listed; one that could run says nothing.
+  assert.match(html, /data-testid="assess-box-skip-sca"[^>]*>The vulnerability data for PyPI is not installed on this machine/);
+  assert.doesNotMatch(html, /data-testid="assess-box-skip-iac"/);
   assert.doesNotMatch(html, /data-testid="assess-box-repo-url"/);
   assert.doesNotMatch(html, /data-testid="assess-box-code-ticks"/);
   assert.match(html, /3 files, 900 B; 1 kept out/);

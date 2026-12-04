@@ -64,6 +64,10 @@ type ImportRecord struct {
 	WithLineage int            `json:"with_lineage"`
 	Refused     map[string]int `json:"refused,omitempty"`
 	Truncated   bool           `json:"truncated,omitempty"`
+	// Known is how many of a box assessment's dependency and infrastructure findings were
+	// left out because a scan on this machine already holds the same finding (same
+	// advisory or check, same file; secassess.BoxDropKnown).
+	Known int `json:"known,omitempty"`
 	// Derived is set for the import of a checked model: how many findings
 	// Observer derived from it and how many it left out, by reason.
 	Derived *DerivedRecord `json:"derived,omitempty"`

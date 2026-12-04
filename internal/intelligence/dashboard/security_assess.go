@@ -1418,6 +1418,7 @@ func (s *Server) handleSecurityAssessImport(w http.ResponseWriter, r *http.Reque
 	}
 	rec, err := secassesssvc.RunImport(ctx, secassesssvc.ImportInput{
 		ProjectRoot: root, Run: run, Selected: s.securityAssessImportSelected(r), Seam: securityAssessSeam(s.opts.SARIFImport), Now: time.Now(),
+		Known: s.securityAssessKnown(ctx, run),
 		Side: secassesssvc.Shared(secassesssvc.Path(s.opts.DBPath)).Side(), Derive: securityAssessDeriveSettings(s.securityAssessConfig().Security.Assessments),
 	})
 	if err != nil {

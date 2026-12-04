@@ -29,7 +29,6 @@ import {
   boxReviews,
   boxRunReachWords,
   boxRunsCode,
-  boxStepNotInBox,
   type BoxForm,
   type BoxPlan,
   type BoxProfileOffer,
@@ -299,13 +298,13 @@ export function AssessBoxPlan({
               {box.steps.map((s) => (
                 <div key={s.id} className="space-y-0.5">
                   <label className="flex cursor-pointer items-start gap-2 text-fg-1">
-                    <input type="checkbox" className="mt-0.5" checked={form.steps.includes(s.id)} disabled={boxStepNotInBox(s)} onChange={(e) => toggleStep(s.id, e.target.checked)} data-testid={`assess-box-step-${s.id}`} />
+                    <input type="checkbox" className="mt-0.5" checked={form.steps.includes(s.id)} onChange={(e) => toggleStep(s.id, e.target.checked)} data-testid={`assess-box-step-${s.id}`} />
                     <span>
                       <span className="font-medium">{s.title}</span>
                       <span className="text-fg-3">{` — ${s.words}`}</span>
                     </span>
                   </label>
-                  {(boxStepNotInBox(s) || (s.selected && !s.runs)) && s.skip_why && (
+                  {(!s.available || (s.selected && !s.runs)) && s.skip_why && (
                     <p className="m-0 pl-6 text-[11.5px] text-warn" data-testid={`assess-box-skip-${s.id}`}>
                       {s.skip_why}
                     </p>

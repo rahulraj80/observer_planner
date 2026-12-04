@@ -138,6 +138,8 @@ export type AssessImport = {
   with_lineage: number;
   refused?: Record<string, number>;
   truncated?: boolean;
+  /** A box run's dependency and infrastructure findings left out because a scan on this machine already holds them. */
+  known?: number;
   /** Set for the import of a checked model. */
   derived?: AssessDerived;
 };
@@ -1043,8 +1045,9 @@ export function assessImportLine(imp: AssessImport | null | undefined): string {
     const fresh = imp.new;
     const base = `${n} ${n === 1 ? "finding" : "findings"} imported (${fresh} new)`;
     const left = assessDerivedLine(imp.derived);
-    if (!imp.truncated && !left) return base;
-    return `${base}.${imp.truncated ? " The file held more than the import keeps." : ""}${left ? ` ${left}` : ""}`;
+    const held = imp.known && imp.known > 0 ? ` ${imp.known} ${imp.known === 1 ? "finding was" : "findings were"} left out because a scan on this machine already holds ${imp.known === 1 ? "it" : "them"}.` : "";
+    if (!imp.truncated && !left && !held) return base;
+    return `${base}.${imp.truncated ? " The file held more than the import keeps." : ""}${left ? ` ${left}` : ""}${held}`;
   }
   if (imp.outcome === "no_findings") {
     const d = imp.derived;
@@ -2426,7 +2429,7 @@ export const ASSESS_REFUSALS: Readonly<Record<string, AssessRefusal>> = {
   box_review_profile_missing: { words: "The review profile for that provider is not on the node yet. Create it from the plan, then plan again.", own: true },
   box_review_profile_wrong: { words: "The review profile must link the provider's key and no other secret, and reach only the provider's host. Fix it in Terminals, Sandboxes, Profiles, then plan again.", own: true },
   box_review_needs_confirm: { words: "Tick that the selected files go to the model's provider, through a review box, with your key for it.", own: true },
-  not_in_box: { words: "This step does not run in a box in this version.", own: true },
+  not_in_box: { words: "This step did not run in a box in the version that made this run.", own: true },
   no_selection: { words: "Tick at least one candidate to export." },
 };
 

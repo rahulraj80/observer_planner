@@ -142,7 +142,7 @@ func TestBoxEligibleRunsScaAndIacWhenTheirProgramIsThere(t *testing.T) {
 		t.Errorf("defaults: %v", r.Steps)
 	}
 	// Words from a run recorded before these steps ran in a box still read.
-	if w := BoxReasonWords(BoxReasonNotInBox); !strings.Contains(w, "does not run in a box") {
+	if w := BoxReasonWords(BoxReasonNotInBox); !strings.Contains(w, "did not run in a box") {
 		t.Errorf("words: %q", w)
 	}
 	for _, row := range BoxSteps() {
@@ -459,7 +459,7 @@ func TestBoxWordsAreNotAClearance(t *testing.T) {
 			f.Engines[BoxSCA] = BoxEngineFact{Code: "database_missing", Reason: "The vulnerability data is not installed on this machine."}
 			r.Steps = []string{"sca"}
 		},
-		"memory":         func(f *BoxFacts, r *BoxRequest) { f.Scan.MemoryMiB = 512 },
+		"memory": func(f *BoxFacts, r *BoxRequest) { f.Scan.MemoryMiB = 512 },
 	} {
 		f, r := good, BoxRequest{}
 		mut(&f, &r)

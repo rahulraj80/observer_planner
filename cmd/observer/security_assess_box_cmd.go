@@ -63,11 +63,14 @@ func newSecurityAssessBoxCmd() *cobra.Command {
 		Use:   "box",
 		Short: "Assess a project inside SandHold sandbox boxes: scan it there, and with your ticks run its tests and app",
 		Long: "Copies the project's files (the upload rules: no .git folder, no credential-shaped file) into a SandHold\n" +
-			"sandbox box with no network, scans them there with the pinned scanners and Observer's own detectors, reads the\n" +
+			"sandbox box with no network, scans them there with the pinned scanners (Opengrep, osv-scanner, Trivy) and Observer's own detectors, reads the\n" +
 			"results back, and deletes the box. It starts no agent and uses no model key unless you ask for the model review (below). A static scan counts only when the\n" +
 			"scanner's own self-test AND Observer's per-run sample both come back flagged; otherwise the step reads unknown or\n" +
 			"not run, never clean. Steps that run the project's own code (tests, app scan) use a second box that reaches only\n" +
 			"the package hosts, and their output is evidence from code that could have lied, not a result.\n\n" +
+			"Dependencies (--step sca) send the pinned osv-scanner and, from this machine's own verified store, the vulnerability data of only the\n" +
+			"ecosystems the project's files need; the box fetches nothing. Infrastructure code (--step iac) sends the pinned Trivy, whose checks are built in.\n" +
+			"Both need their program installed on this machine and, for sca, the data (observer security scan db refresh); neither is a default step.\n\n" +
 			"Extra hosts: beyond those strict lists, a box may reach proxy.golang.org and sum.golang.org (Go modules for a Go\n" +
 			"project's tests) and gitlab.com or bitbucket.org (to fetch a repository from there), each only where it applies;\n" +
 			"the plan names the ones a run allows. --no-extra-hosts leaves them all out for this run, and the setting\n" +
@@ -90,7 +93,7 @@ func newSecurityAssessBoxCmd() *cobra.Command {
 	fl := cmd.Flags()
 	fl.StringVar(&f.configPath, "config", "", "config file path (default: the usual lookup)")
 	fl.StringVar(&f.project, "project", ".", "the project folder (a project Observer knows)")
-	fl.StringSliceVar(&f.steps, "step", nil, "steps to run: sast, sca, iac, secrets, tests, dast (default: sast, sca, iac, secrets)")
+	fl.StringSliceVar(&f.steps, "step", nil, "steps to run: sast, sca, iac, secrets, tests, dast (default: sast, secrets)")
 	fl.BoolVar(&f.sealed, "sealed", false, "ask for the Sealed isolation class (default: Vault)")
 	fl.StringVar(&f.testCommand, "test-command", "", "the command that runs the project's tests (step tests)")
 	fl.StringVar(&f.appStart, "app-start", "", "the command that starts the app inside the run box (step dast)")
