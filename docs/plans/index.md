@@ -19,6 +19,10 @@ Single entry point for baseline telemetry implementation planning. Each sub-plan
 - `docs/plans/giveaways-partner-providers.md` — giveaways / partner API provider program.
 - `docs/plans/privacy-disclosure-rewrite.md` — remove "No telemetry" claims + rewrite privacy text.
 
+## Hand-overs
+
+- `docs/plans/upstream-sync-handover-2026-12-04.md` — what upstream merges from this fork (`85859cd5be` over `235481ad28`), the backend-neutral SDK sandbox offer, the node fork-track migrations, defaults, draft release notes, known runner failures and the blockers to settle first.
+
 ## Conventions
 
 - Plans live under `docs/plans/`, not the repo root.
