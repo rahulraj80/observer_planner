@@ -65,7 +65,9 @@ func (r q4Remote) meta(eco string) osvdb.Meta {
 	b := r.body[eco]
 	return osvdb.Meta{LastModified: "Tue, 01 Dec 2026 10:00:00 GMT", CRC32C: osvdb.CRC32CString(crc32.Checksum(b, crc32.MakeTable(crc32.Castagnoli))), Size: int64(len(b))}
 }
+
 func (r q4Remote) Head(_ context.Context, eco string) (osvdb.Meta, error) { return r.meta(eco), nil }
+
 func (r q4Remote) Get(_ context.Context, eco string) (osvdb.Meta, io.ReadCloser, error) {
 	return r.meta(eco), io.NopCloser(bytes.NewReader(r.body[eco])), nil
 }

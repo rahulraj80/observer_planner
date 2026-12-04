@@ -252,8 +252,10 @@ func TestBoxAssembleIaCSampleIsTrivysOwnRule(t *testing.T) {
 	if c.Flagged([]BoxFinding{{Path: c.File, RuleID: "DS-0026"}}) {
 		t.Fatal("another rule on the sample flagged it")
 	}
-	raw := BoxStepRaw{Step: BoxIaC, Ran: true, EngineOutcome: "findings", EngineCanary: true, Engine: "Trivy",
-		Findings: []BoxFinding{{Path: c.File, RuleID: "DS-0002", Level: "error", Line: 3}}}
+	raw := BoxStepRaw{
+		Step: BoxIaC, Ran: true, EngineOutcome: "findings", EngineCanary: true, Engine: "Trivy",
+		Findings: []BoxFinding{{Path: c.File, RuleID: "DS-0002", Level: "error", Line: 3}},
+	}
 	if r := one(t, raw, BoxAssembleIn{}); r.Status != BoxStatusNoneReported || len(r.Findings) != 0 {
 		t.Fatalf("a project with no weak setting of its own: %+v", r)
 	}

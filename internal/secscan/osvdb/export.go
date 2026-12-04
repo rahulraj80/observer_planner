@@ -141,7 +141,7 @@ func (s Store) ExportFile(eco string) (ExportFile, error) {
 		return ExportFile{}, ErrExportUnusable
 	}
 	if err := checkZip(p, -1); err != nil {
-		return ExportFile{}, fmt.Errorf("%w: %v", ErrExportUnusable, err)
+		return ExportFile{}, fmt.Errorf("%w: %w", ErrExportUnusable, err)
 	}
 	return ExportFile{Ecosystem: eco, Path: p, Size: fi.Size(), Epoch: ep}, nil
 }
