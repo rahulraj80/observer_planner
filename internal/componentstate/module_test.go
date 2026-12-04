@@ -283,17 +283,31 @@ func TestRemovingAModuleWithChildrenKeepsItAndSaysSo(t *testing.T) {
 	}
 }
 
-// sandboxModuleAndDrivers is the sandbox module root and every driver child
-// the catalog names (terminals.sandbox.*), so a removal test does not go
-// stale when a driver row is added.
+// sandboxModuleAndDrivers is the sandbox module root, every driver child the
+// catalog names (terminals.sandbox.*) and every other row that requires one
+// of them, directly or not (apps.sandbox requires terminals.sandbox.sandhold).
+// A selected dependant keeps what it requires active (required_by), so a
+// removal test must name the dependants too, and does not go stale when such
+// a row is added.
 func sandboxModuleAndDrivers() []string {
-	out := []string{"terminals.sandbox"}
-	for _, c := range components.ForBinary(components.BinaryNode) {
+	rows := components.ForBinary(components.BinaryNode)
+	in := map[string]bool{"terminals.sandbox": true}
+	for _, c := range rows {
 		if strings.HasPrefix(c.ID, "terminals.sandbox.") {
-			out = append(out, c.ID)
+			in[c.ID] = true
 		}
 	}
-	return out
+	for grew := true; grew; {
+		grew = false
+		for _, c := range rows {
+			for _, r := range c.Requires {
+				if in[r] && !in[c.ID] {
+					in[c.ID], grew = true, true
+				}
+			}
+		}
+	}
+	return sortedKeys(in)
 }
 
 // sandboxRemoveTOML is sandboxModuleAndDrivers as a TOML string array.

@@ -118,12 +118,15 @@ func TestResolveTable(t *testing.T) {
 			active:     []string{"codeintel", "adapter.zed"},
 			issueParts: []string{`distro "tiny" is not a prebuilt distro`},
 		},
+		// The report names one selected requirer (the resolver's first root:
+		// apps.sandbox today, benchmark before it), so assert the report, not
+		// which of them it names.
 		{
 			name:       "removing a component another one requires keeps it, reported",
 			sec:        config.ComponentsConfig{Remove: []string{"terminals"}},
 			compiled:   full,
 			active:     []string{"terminals", "benchmark"},
-			issueParts: []string{`"terminals" stays active because benchmark requires it`},
+			issueParts: []string{`"terminals" stays active because `, ` requires it; remove `},
 		},
 		{
 			name:       "a removal a selection overrides is reported",
