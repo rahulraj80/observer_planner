@@ -464,7 +464,7 @@ func TestSecurityAssessBoxPlanRunsScaAndIacWhenTheirProgramIsThere(t *testing.T)
 		t.Errorf("one scan box serves the three steps: %+v", p.Box)
 	}
 	// With Trivy missing, only that step is skipped, with its reason.
-	f.facts.Engines["iac"] = dashapi.BoxEngine{Code: "not_installed", Reason: "Trivy is not installed on this machine (observer security code iac install trivy)."}
+	f.facts.Engines["iac"] = dashapi.BoxEngine{Code: "not_installed", Reason: "Trivy is not installed on this machine (observer security iac install --engine trivy)."}
 	p = h.planFor("box_assessment", "&steps=sast,sca,iac")
 	byID = map[string]securityAssessBoxStepJS{}
 	for _, s := range p.Box.Steps {

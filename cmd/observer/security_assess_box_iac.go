@@ -84,7 +84,7 @@ func (s *boxSession) prepareIaC(ctx context.Context, in boxIaCIn) error {
 
 // boxIaCMakeDirs are the directories the box needs before the driver starts: Trivy does not
 // create the folder it writes its SARIF into, and the driver's self-test writes it into a
-// "canary" folder of the output directory (the local scan opens it itself), so a box that
+// "canary" folder of the output directory that nothing else makes in a box, so a box that
 // lacked it ended the step as "engine crashed" (found live, Q4).
 func boxIaCMakeDirs(cache, out string) []string {
 	return []string{cache, out, path.Join(out, "canary")}
@@ -144,7 +144,7 @@ func (w *boxWire) iacIn() (boxIaCIn, string, string) {
 		}
 	}
 	if bin == "" {
-		return boxIaCIn{}, "not_installed", "Trivy is not installed on this machine (observer security code iac install trivy)."
+		return boxIaCIn{}, "not_installed", "Trivy is not installed on this machine (observer security iac install --engine trivy)."
 	}
 	sum, err := iacProbeHashes.hash(fileSHA256, os.Stat)(bin)
 	if err != nil {
