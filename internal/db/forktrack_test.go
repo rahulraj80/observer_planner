@@ -197,7 +197,17 @@ func TestForkTrackTransitionOnDeployedStore(t *testing.T) {
 		t.Errorf("version %q (want %d), marker %q", meta[migplan.VersionKey], head, meta[forktrack.TransitionKey])
 	}
 	after := plannerSchemaObjects(t, d)
+	// Objects upstream's own steps after the base change on purpose (they
+	// run after the transition): 263 (v1.48.1) adds
+	// org_enrolment_grant.owner_managed.
+	upstreamAltered := map[string]string{"table org_enrolment_grant": "owner_managed"}
 	for name, text := range before {
+		if col, ok := upstreamAltered[name]; ok {
+			if !strings.Contains(after[name], col) {
+				t.Errorf("upstream's step did not change %s (want column %s)", name, col)
+			}
+			continue
+		}
 		if after[name] != text {
 			t.Errorf("transition changed %s", name)
 		}
