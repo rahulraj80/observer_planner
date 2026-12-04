@@ -557,6 +557,7 @@ export type ConfigKeyPath =
   "security.assessments.time_box_action" |
   "security.assessments.boundary_audit" |
   "security.assessments.evidence_retention_days" |
+  "security.assessments.box_extra_hosts" |
   "security.assessments.rerun_dedup" |
   "security.assessments.findings_cap" |
   "security.assessments.import_min_band" |

@@ -70,6 +70,17 @@ type BoxSpec struct {
 	// Env is the box's base environment (never a provider credential of the
 	// sandbox vendor; a model credential only under an in-box custody).
 	Env map[string]string
+	// WithoutHosts are hosts of the Template's limited network the box must not
+	// reach (the box assessment's extra hosts that are off or do not apply). Only a
+	// narrowing: the wire client sends the profile's list minus these, refuses a box
+	// that got any other host, and refuses outright when it cannot narrow (an open
+	// profile, or nothing left). A vendor that cannot narrow refuses a non-empty list.
+	WithoutHosts []string
+	// ReadAllow asks the provider to learn the hosts the box may reach after the
+	// create (SandHold's create answer does not list them; its box report does), so
+	// a box that reaches a host it left out is refused and the caller can say which
+	// hosts the box reached. Off: the create makes no extra call.
+	ReadAllow bool
 }
 
 // BoxInfo is what a vendor says about one box.

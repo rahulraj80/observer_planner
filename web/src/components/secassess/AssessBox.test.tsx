@@ -420,3 +420,40 @@ test("a refused review shows the host's own words, and a run read on this machin
   assert.match(up, /3 files \(900 B\) were copied, 1 kept out\./);
   assert.doesNotMatch(up, /assess-run-box-host/);
 });
+
+test("the plan says which extra hosts a box may reach and why, and offers to leave them out of this run", async () => {
+  const form: BoxForm = { ...BOX_FORM_EMPTY, steps: ["sast", "tests"], testCommand: "go test ./...", runConfirm: true };
+  const go = (host: string) => ({ host, box: "run", group: "go", why: "Go modules for your tests" });
+  await seed(
+    form,
+    planAnswer(
+      boxPlan({
+        run_box: true,
+        run: { name: "assess-run", exists: true, network: "limited", hosts: ["deb.debian.org", "proxy.golang.org", "sum.golang.org"], words: "w" },
+        extra_hosts: { on: true, allowed: [go("proxy.golang.org"), go("sum.golang.org")], words: "Allowed: proxy.golang.org, sum.golang.org (Go modules for your tests)." },
+      }),
+    ),
+  );
+  const html = dialog(form);
+  assert.match(html, /data-testid="assess-box-extra-hosts-words"[^>]*>Allowed: proxy\.golang\.org, sum\.golang\.org \(Go modules for your tests\)\./);
+  assert.match(html, /<input[^>]*checked=""[^>]*data-testid="assess-box-extra-hosts-on"|<input[^>]*data-testid="assess-box-extra-hosts-on"[^>]*checked=""/);
+  assert.match(html, /Untick to give every box only its strict list for this run/);
+  assert.match(html, /The run box reaches only deb\.debian\.org, proxy\.golang\.org, sum\.golang\.org\./);
+  // Switched off in Settings: the tick is off and cannot be turned on here, and the plan says where.
+  const off: BoxForm = { ...form, testCommand: "go test ./... " };
+  await seed(off, planAnswer(boxPlan({ run_box: true, extra_hosts: { on: false, off_by_setting: true, allowed: [], words: "Extra hosts are switched off in Settings." } })));
+  const html2 = dialog(off);
+  assert.match(html2, /<input[^>]*disabled=""[^>]*data-testid="assess-box-extra-hosts-on"|<input[^>]*data-testid="assess-box-extra-hosts-on"[^>]*disabled=""/);
+  assert.doesNotMatch(html2, /<input[^>]*checked=""[^>]*data-testid="assess-box-extra-hosts-on"/);
+  assert.match(html2, /data-testid="assess-box-extra-hosts-setting"/);
+  // The dialog's tick is the form's noExtraHosts (the address and the body carry it: secAssessBox.test.ts).
+  const src = readFileSync(new URL("../../../src/components/secassess/AssessBoxPlan.tsx", import.meta.url), "utf8");
+  assert.match(src, /set\("noExtraHosts", !e\.target\.checked\)/);
+});
+
+test("the profile editor names the extra hosts a profile reaches and why", () => {
+  const src = readFileSync(new URL("../../../src/components/SandholdProfiles.tsx", import.meta.url), "utf8");
+  assert.match(src, /data-testid="sandhold-profile-extra-hosts"/);
+  assert.match(src, /data-testid="sandhold-profile-editor-extra-hosts"/);
+  assert.match(src, /boxExtraHostsNote\(p\.setup\.network\?\.allow\)/);
+});

@@ -9,8 +9,12 @@ import { HELP_REGISTRY } from "./help.ts";
 import { clearanceRegExp, parseClearanceList } from "./secAssessBanned.ts";
 import {
   BOX_DEFAULT_STEPS,
+  BOX_EXTRA_HOSTS,
+  BOX_EXTRA_HOST_WHY,
   BOX_FORM_EMPTY,
   BOX_KIND,
+  boxExtraHostsNote,
+  boxExtraHostsWords,
   boxFetchWords,
   boxFilesLine,
   boxGoneWords,
@@ -19,6 +23,7 @@ import {
   boxMissingProfiles,
   boxPlanPath,
   boxProfileOfferWords,
+  boxReachedHosts,
   boxReviewChoices,
   boxReviewModelParam,
   boxReviewProfileOffer,
@@ -165,7 +170,10 @@ test("the profiles the plan asks to create are the ones its boxes use", () => {
 });
 
 test("the fetch sentence names the hosts the fetch box reaches and says no repository code runs there", () => {
-  const w = boxFetchWords(plan());
+  // An extra host is named only when the plan allows it for this run (a GitLab repository).
+  assert.match(boxFetchWords(plan()), /reaches only github\.com, brings/);
+  const gitlab = { host: "gitlab.com", box: "fetch", group: "gitlab", why: "to fetch your repository from GitLab" };
+  const w = boxFetchWords(plan({ extra_hosts: { on: true, allowed: [gitlab], words: "Allowed: gitlab.com (to fetch your repository from GitLab)." } }));
   assert.match(w, /reaches only github\.com, gitlab\.com/);
   assert.match(w, /None of the repository's code runs in the fetch box/);
   assert.match(boxFetchWords(plan({ fetch: profile("assess-fetch", false) })), /only the git hosts you listed/);
@@ -244,6 +252,46 @@ test("the run box's reach is the network its profile derives, said plainly", () 
   assert.equal(boxRunReachWords(withHosts(["pypi.org", "registry.npmjs.org"])), "The run box reaches only pypi.org, registry.npmjs.org.");
   assert.equal(boxRunReachWords(withHosts([], "none")), "The run box reaches no host.");
   assert.match(boxRunReachWords(withHosts([], "open")), /whole internet/);
+});
+
+test("the extra hosts: the plan's words, the choice in the plan's address and the launch body, the hosts a box reaches", () => {
+  const go = (box: string) => ({ host: box === "run" ? "proxy.golang.org" : "gitlab.com", box, group: "go", why: "Go modules for your tests" });
+  const p = plan({
+    run: { name: "assess-run", exists: true, network: "limited", hosts: ["deb.debian.org", "proxy.golang.org", "sum.golang.org"], words: "w" },
+    extra_hosts: { on: true, allowed: [go("run")], words: "Allowed: proxy.golang.org (Go modules for your tests)." },
+  });
+  assert.equal(boxExtraHostsWords(p), "Allowed: proxy.golang.org (Go modules for your tests).");
+  assert.deepEqual(boxReachedHosts(p, "run", p.run.hosts), ["deb.debian.org", "proxy.golang.org"]);
+  assert.equal(boxRunReachWords(p), "The run box reaches only deb.debian.org, proxy.golang.org.");
+  // Off: the box reaches only its strict list.
+  const off = plan({ run: p.run, extra_hosts: { on: false, allowed: [], words: "Extra hosts are switched off for this run." } });
+  assert.equal(boxRunReachWords(off), "The run box reaches only deb.debian.org.");
+  const form: BoxForm = { ...BOX_FORM_EMPTY, noExtraHosts: true };
+  assert.equal(new URL(boxPlanPath("/p", "h", form, "n"), "http://x").searchParams.get("no_extra_hosts"), "1");
+  assert.equal(new URL(boxPlanPath("/p", "h", BOX_FORM_EMPTY, "n"), "http://x").searchParams.get("no_extra_hosts"), null);
+  assert.equal((boxLaunchBody("h", "r", form, "k").box as { no_extra_hosts?: boolean }).no_extra_hosts, true);
+  assert.equal("no_extra_hosts" in (boxLaunchBody("h", "r", BOX_FORM_EMPTY, "k").box as object), false);
+});
+
+test("the profile editor's note names each extra host with why, and how to switch them off", () => {
+  assert.equal(boxExtraHostsNote(["deb.debian.org", "pypi.org"]), "");
+  const n = boxExtraHostsNote(["deb.debian.org", "Proxy.golang.org", "sum.golang.org", "gitlab.com"]);
+  assert.match(n, /^Allowed: proxy\.golang\.org, sum\.golang\.org \(Go modules for your tests\); gitlab\.com \(to fetch your repository from GitLab\)\./);
+  assert.match(n, /switch them off for one run in its plan, or for every run in Settings, Code security/);
+  // The list and the reasons are the Go core's (internal/secassess/box_hosts.go).
+  const src = readFileSync(new URL("../../../internal/secassess/box_hosts.go", import.meta.url), "utf8");
+  for (const h of BOX_EXTRA_HOSTS) assert.ok(src.includes(`Host: "${h}"`) && src.includes(`Why: "${BOX_EXTRA_HOST_WHY[h]}"`), h);
+});
+
+test("the profile offer says which extra hosts it added to a profile that was already there", () => {
+  const w = boxProfileOfferWords([
+    { name: "assess-run", existed: true, updated: true, added: ["proxy.golang.org", "sum.golang.org"] },
+    { name: "assess-fetch", existed: true, updated: true, added: ["gitlab.com"], left: ["bitbucket.org"] },
+    { name: "assess-scan", existed: true },
+  ]);
+  assert.match(w, /assess-run: was already there; added proxy\.golang\.org, sum\.golang\.org\. A run uses each only where it applies, and you can switch them off\./);
+  assert.match(w, /assess-fetch: was already there; added gitlab\.com\..*Left out bitbucket\.org/);
+  assert.match(w, /assess-scan: was already there\./);
 });
 
 test("the profile offer says what was made, what was there, what could not be made, and which hosts the organization's list left out", () => {

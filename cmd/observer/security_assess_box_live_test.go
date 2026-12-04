@@ -213,6 +213,7 @@ func liveFactsOf(root string, f dashapi.BoxFacts) secassess.BoxFacts {
 		SealedOffered: f.SealedOffered, PlanMemoryMiB: f.PlanMemoryMiB, MaxRunMinutes: f.MaxRunMinutes, DailyMinutes: f.DailyMinutes,
 		UsedMinutes: f.UsedMinutes, ManifestCount: f.ManifestCount, ManifestBytes: f.ManifestBytes, ManifestExcl: f.ManifestExcluded,
 		ManifestRefused: f.ManifestRefused, ScopeKey: f.ScopeKey, RemoteCloneAllowed: f.RemoteCloneAllowed, RepoHostListed: f.RepoHostListed,
+		GoModules: f.GoModules,
 	}
 	for id, e := range f.Engines {
 		out.Engines[secassess.BoxStep(id)] = secassess.BoxEngineFact{Available: e.Available, Code: e.Code, Reason: e.Reason}
@@ -282,6 +283,9 @@ func TestLiveBoxJob(t *testing.T) {
 		// The settings a person turns on for a repository source (Terminals, Settings).
 		cfg.Terminal.Sandbox.AllowRemoteClone = true
 		cfg.Terminal.Sandbox.RemoteAllowedHosts = []string{"github.com"}
+		if h := os.Getenv("OBSERVER_LIVE_REPO_HOSTS"); h != "" {
+			cfg.Terminal.Sandbox.RemoteAllowedHosts = strings.Split(h, ",")
+		}
 	}
 	w := &boxWire{ctx: context.Background(), cfg: cfg, configPath: home + "/.observer/config.toml", cache: map[string]boxFactsEntry{}}
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
@@ -292,7 +296,7 @@ func TestLiveBoxJob(t *testing.T) {
 			out := w.runBoxAssessment(ctx, dashapi.BoxRunIn{
 				RunID: in.RunID, Root: in.ProjectRoot, Subdir: in.Request.Subdir, Steps: stepStrings(in.Steps), Sealed: in.Request.Sealed, TestCommand: in.Request.TestCommand,
 				AppStart: in.Request.AppStart, AppPort: in.Request.AppPort, AppPath: in.Request.AppPath, RepoURL: in.Request.RepoURL, Commit: in.Request.Commit,
-				ReviewModel: in.Request.ReviewModel, Nonce: in.Nonce,
+				ReviewModel: in.Request.ReviewModel, Nonce: in.Nonce, NoExtraHosts: in.Request.NoExtraHosts,
 			}, dashapi.BoxRunHooks{
 				Start: func(step string) { t.Logf("start %s", step) },
 				Done: func(raw dashapi.BoxStepRaw) {
@@ -314,6 +318,11 @@ func TestLiveBoxJob(t *testing.T) {
 				Upload: h.Upload, Boxes: h.Boxes,
 			})
 			res := secassesssvc.BoxExecOut{StopWhy: out.StopWhy, BoxesGone: out.BoxesGone, RefRoot: out.RefRoot, WitnessJSON: map[string]json.RawMessage{}}
+			for _, h := range out.ExtraHosts {
+				if e, ok := secassess.BoxExtraHostOf(h); ok {
+					res.ExtraHosts = append(res.ExtraHosts, e)
+				}
+			}
 			for _, wt := range out.Witness {
 				res.Witness = append(res.Witness, secassess.BoxWitness{Box: wt.Box, Isolation: wt.Isolation, Network: wt.Network, Refused: wt.Refused, Swapped: wt.Swapped, OOM: wt.OOM, Read: wt.Read, Described: wt.Described})
 			}
@@ -336,7 +345,8 @@ func TestLiveBoxJob(t *testing.T) {
 	}
 	// OBSERVER_LIVE_SUBDIR is a folder inside the project that is the scan root (Q6d).
 	subdir := os.Getenv("OBSERVER_LIVE_SUBDIR")
-	req := secassess.BoxRequest{TestCommand: os.Getenv("OBSERVER_LIVE_TEST_COMMAND"), RepoURL: repo, Commit: commit, Subdir: subdir}
+	// OBSERVER_LIVE_NO_EXTRA_HOSTS=1 is this run's choice to leave the extra hosts out (Q2).
+	req := secassess.BoxRequest{TestCommand: os.Getenv("OBSERVER_LIVE_TEST_COMMAND"), RepoURL: repo, Commit: commit, Subdir: subdir, NoExtraHosts: os.Getenv("OBSERVER_LIVE_NO_EXTRA_HOSTS") != ""}
 	if v := os.Getenv("OBSERVER_LIVE_STEPS"); v != "" {
 		req.Steps = strings.Split(v, ",")
 	}
@@ -349,9 +359,11 @@ func TestLiveBoxJob(t *testing.T) {
 	q := dashapi.BoxQuery{Root: root, RepoURL: repo, Subdir: subdir}
 	raw := w.facts(ctx, q)
 	facts := liveFactsOf(root, raw)
+	facts.ExtraHostsOff = !cfg.Security.Assessments.BoxExtraHosts
 	req.Confirm = facts.ScopeKey
 	gate := secassess.BoxEligible(facts, req, true)
 	t.Logf("plan: ok=%v rule=%s code=%s reason=%q run=%v skipped=%+v scan_box=%v run_box=%v", gate.OK, gate.Rule, gate.Code, gate.Reason, gate.Run, gate.Skipped, gate.ScanBox, gate.RunBox)
+	t.Logf("plan extra hosts: on=%v go_modules=%v words=%q", gate.Hosts.On, facts.GoModules, gate.Hosts.Words)
 	if !gate.OK {
 		t.Fatalf("the plan refused the run: %s %s", gate.Code, gate.Reason)
 	}

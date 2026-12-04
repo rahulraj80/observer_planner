@@ -13,6 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, confirmDialog } from "@/components/primitives";
 import { fetchJSON } from "@/lib/api";
 import { useLivePoll } from "@/lib/useLivePoll";
+import { boxExtraHostsNote } from "@/lib/secAssessBox";
 import {
   copyName,
   derivedOf,
@@ -205,6 +206,11 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
                     </p>
                   ))}
                   {p.setup.init && <p className="font-mono">Setup command: {p.setup.init}</p>}
+                  {boxExtraHostsNote(p.setup.network?.allow) && (
+                    <p className="rounded-2 border border-line-2 bg-bg-2 p-1 text-fg-1" role="note" data-testid="sandhold-profile-extra-hosts">
+                      {boxExtraHostsNote(p.setup.network?.allow)}
+                    </p>
+                  )}
                   {(p.secretLinks ?? []).map((l) => (
                     <p key={l.name} className="flex flex-wrap items-center gap-1" data-testid="sandhold-profile-secret">
                       <span className="font-mono">{l.name}</span> <SecretBadge x={l} />
@@ -305,6 +311,11 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
                 Allowed hosts
               </label>
               <input id="sp-hosts" className={inputClass} disabled={editing.form.network !== "limited"} value={editing.form.hosts} placeholder="pypi.org deb.debian.org" onChange={(e) => set({ hosts: e.target.value })} />
+              {editing.form.network === "limited" && boxExtraHostsNote(words(editing.form.hosts)) && (
+                <p className="mt-0.5 text-[10.5px] text-fg-2" data-testid="sandhold-profile-editor-extra-hosts">
+                  {boxExtraHostsNote(words(editing.form.hosts))}
+                </p>
+              )}
             </div>
             <div>
               <label className={labelClass} htmlFor="sp-pkgs">

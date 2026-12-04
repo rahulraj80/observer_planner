@@ -53,6 +53,8 @@ type boxCLIFlags struct {
 	// is the tick that the selected files go to that provider.
 	reviewModel   string
 	reviewConfirm bool
+	// noExtraHosts switches the extra hosts off for this run.
+	noExtraHosts bool
 }
 
 func newSecurityAssessBoxCmd() *cobra.Command {
@@ -66,6 +68,11 @@ func newSecurityAssessBoxCmd() *cobra.Command {
 			"scanner's own self-test AND Observer's per-run sample both come back flagged; otherwise the step reads unknown or\n" +
 			"not run, never clean. Steps that run the project's own code (tests, app scan) use a second box that reaches only\n" +
 			"the package hosts, and their output is evidence from code that could have lied, not a result.\n\n" +
+			"Extra hosts: beyond those strict lists, a box may reach proxy.golang.org and sum.golang.org (Go modules for a Go\n" +
+			"project's tests) and gitlab.com or bitbucket.org (to fetch a repository from there), each only where it applies;\n" +
+			"the plan names the ones a run allows. --no-extra-hosts leaves them all out for this run, and the setting\n" +
+			"security.assessments.box_extra_hosts = false (Settings, Code security) leaves them out for every run. Off, a step\n" +
+			"that needs one says the host is not allowed and does not run.\n\n" +
 			"With --review-model PROVIDER:MODEL a model reads a bounded selection of the files and writes a review, in a separate Vault box\n" +
 			"from a profile that links the provider's key as a SandHold secret bound to the provider's host: the box sees only a placeholder\n" +
 			"and the node puts the real key in for requests to that host. The selected files go to that provider, which needs --review-confirm.\n" +
@@ -93,6 +100,7 @@ func newSecurityAssessBoxCmd() *cobra.Command {
 	fl.BoolVar(&f.dastAccept, "accept-dast", false, "accept an active scan of the app inside the box (needed for dast)")
 	fl.StringVar(&f.reviewModel, "review-model", "", "add the model review step with this model, as provider:model (providers: nvidia, mistral, openai, openrouter, zen)")
 	fl.BoolVar(&f.reviewConfirm, "review-confirm", false, "confirm that the selected files go to the review model's provider (needed for the review)")
+	fl.BoolVar(&f.noExtraHosts, "no-extra-hosts", false, "leave the extra hosts (Go modules, GitLab, Bitbucket) out of every box of this run")
 	fl.StringVar(&f.repo, "repo", "", "assess a repository (https address) at a pinned commit instead of the folder")
 	fl.StringVar(&f.commit, "commit", "", "the full 40-character commit of --repo")
 	fl.BoolVar(&f.planOnly, "plan", false, "print the plan and stop")
@@ -209,6 +217,10 @@ type boxPlanAnswer struct {
 			Excluded int    `json:"excluded"`
 			Refused  string `json:"refused"`
 		} `json:"upload"`
+		ExtraHosts struct {
+			On    bool   `json:"on"`
+			Words string `json:"words"`
+		} `json:"extra_hosts"`
 		Steps []struct {
 			ID      string `json:"id"`
 			Title   string `json:"title"`
@@ -255,7 +267,7 @@ func runSecurityAssessBox(ctx context.Context, out io.Writer, f boxCLIFlags) err
 	if f.appPort > 0 {
 		q.Set("app_port", strconv.Itoa(f.appPort))
 	}
-	for k, v := range map[string]bool{"sealed": f.sealed, "run_confirm": f.runCode, "dast_accept": f.dastAccept, "review_confirm": f.reviewConfirm} {
+	for k, v := range map[string]bool{"sealed": f.sealed, "run_confirm": f.runCode, "dast_accept": f.dastAccept, "review_confirm": f.reviewConfirm, "no_extra_hosts": f.noExtraHosts} {
 		if v {
 			q.Set(k, "1")
 		}
@@ -291,7 +303,7 @@ func runSecurityAssessBox(ctx context.Context, out io.Writer, f boxCLIFlags) err
 		"box": secassess.BoxRequest{
 			Steps: f.steps, Sealed: f.sealed, TestCommand: f.testCommand, AppStart: f.appStart, AppPort: f.appPort, AppPath: f.appPath,
 			RunConfirm: f.runCode, DASTAccept: f.dastAccept, RepoURL: f.repo, Commit: f.commit, Confirm: plan.Box.ScopeKey,
-			ReviewModel: f.reviewModel, ReviewConfirm: f.reviewConfirm, Subdir: boxSubdirOf(f.repo, sub),
+			ReviewModel: f.reviewModel, ReviewConfirm: f.reviewConfirm, Subdir: boxSubdirOf(f.repo, sub), NoExtraHosts: f.noExtraHosts,
 		},
 	}
 	lraw, status, err := c.do(ctx, http.MethodPost, "/api/security/assessments/launch", nil, body)
@@ -357,6 +369,12 @@ func printBoxPlan(out io.Writer, root, sub string, p boxPlanAnswer) {
 		}
 		if p.Box.Review.CostWords != "" {
 			fmt.Fprintf(out, "    %s\n", p.Box.Review.CostWords)
+		}
+	}
+	if w := p.Box.ExtraHosts.Words; w != "" {
+		fmt.Fprintf(out, "  extra hosts: %s\n", w)
+		if p.Box.ExtraHosts.On {
+			fmt.Fprintln(out, "    (--no-extra-hosts leaves them out of this run; security.assessments.box_extra_hosts = false leaves them out of every run)")
 		}
 	}
 	fmt.Fprintf(out, "  box minutes at most: %d (today %d of %d used)\n", p.Box.Minutes, p.Box.UsedMinutes, p.Box.DailyMinutes)
@@ -563,11 +581,29 @@ func boxProfileLines(res []dashapi.BoxProfileResult) []string {
 			out = append(out, r.Name+": created without "+strings.Join(r.Left, ", ")+", which your organization's network list does not allow. A box from it reaches only the other hosts; the plan shows them.")
 		case r.Created:
 			out = append(out, r.Name+": created.")
+		case r.Updated && len(r.Left) > 0:
+			out = append(out, r.Name+": was already there; added "+boxAddedWhy(r.Added)+". Left out "+strings.Join(r.Left, ", ")+", which your organization's network list does not allow.")
+		case r.Updated:
+			out = append(out, r.Name+": was already there; added "+boxAddedWhy(r.Added)+". A run uses each only where it applies, and you can switch them off.")
+		case len(r.Left) > 0:
+			out = append(out, r.Name+": was already there; it does not reach "+strings.Join(r.Left, ", ")+", which your organization's network list does not allow.")
 		default:
 			out = append(out, r.Name+": was already there.")
 		}
 	}
 	return out
+}
+
+// boxAddedWhy names extra hosts added to a profile with why: "proxy.golang.org,
+// sum.golang.org (Go modules for your tests)".
+func boxAddedWhy(hosts []string) string {
+	var es []secassess.BoxExtraHost
+	for _, h := range hosts {
+		if e, ok := secassess.BoxExtraHostOf(h); ok {
+			es = append(es, e)
+		}
+	}
+	return strings.TrimPrefix(secassess.BoxExtraHostsWords(es), "Allowed: ")
 }
 
 func newSecurityAssessBoxProfilesCmd() *cobra.Command {
@@ -581,7 +617,9 @@ func newSecurityAssessBoxProfilesCmd() *cobra.Command {
 			"\"" + secassess.BoxProfileFetch + "\" (Vault, reaches only the git hosts; it fetches one repository commit). A box made from a profile\n" +
 			"gets the network the node derives for it (the profile's hosts plus any bound secret's hosts), and the plan refuses a scan, run or\n" +
 			"fetch profile that links a secret, because those boxes carry none. Creating them is a person's action: this asks the daemon to make the\n" +
-			"ones that are missing.\n\n" +
+			"ones that are missing. While the extra hosts are on (Settings, Code security), it also adds to a profile that is already there the\n" +
+			"extra hosts it lacks (proxy.golang.org and sum.golang.org to the run profile, gitlab.com and bitbucket.org to the fetch profile), where\n" +
+			"your organization's network list allows them, and changes nothing else.\n\n" +
 			"With --review PROVIDER it makes that provider's review profile instead (\"" + secassess.BoxReviewProfilePrefix + "PROVIDER\": Vault, reaches only the\n" +
 			"provider's host, links the provider's key, such as NVIDIA_API_KEY). The key must already be a SandHold secret bound to the\n" +
 			"provider's host, so a box sees only a placeholder. Linking a key is a person's action.",

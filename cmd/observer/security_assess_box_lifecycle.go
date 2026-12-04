@@ -66,6 +66,8 @@ type madeBox struct {
 	// Isolation and Network are the words the node said the box got; described is
 	// how it says the box runs.
 	Isolation, Network, described string
+	// allow are the hosts the node said the box may reach (nil when it did not say).
+	allow []string
 }
 
 // newBoxMaker opens the connection with this machine's SandHold credential.
@@ -102,6 +104,9 @@ type makeSpec struct {
 	// profile's allow list is what its network is; the tier only lets the node say
 	// limited).
 	Tier vocab.Tier
+	// WithoutHosts are hosts of the profile's network this box leaves out (the extra
+	// hosts that are off or do not apply, secassess.BoxHostPlan.Drop).
+	WithoutHosts []string
 }
 
 // create reserves the minutes, writes the intent, makes the box and records its
@@ -135,7 +140,7 @@ func (m *boxMaker) create(ctx context.Context, runID string, s makeSpec) (*madeB
 	}
 	info, err := m.client.Create(ctx, sandboxremote.BoxSpec{
 		RunID: recID, Labels: map[string]string{sandboxremote.LabelKey: recID}, Template: s.Profile,
-		TimeoutSeconds: minutes * 60, Tier: s.Tier, Isolation: class,
+		TimeoutSeconds: minutes * 60, Tier: s.Tier, Isolation: class, WithoutHosts: s.WithoutHosts, ReadAllow: true,
 	})
 	switch {
 	case errors.Is(err, sandboxremote.ErrCreateUnknown):
@@ -162,7 +167,11 @@ func (m *boxMaker) create(ctx context.Context, runID string, s makeSpec) (*madeB
 		m.settleNone(recID)
 		return nil, fmt.Errorf("record the box id: %w", err)
 	}
-	return &madeBox{maker: m, kind: s.Kind, id: info.ID, rec: rec, started: now, Isolation: info.Extra["isolation"], Network: info.Extra["network"], described: info.Described}, nil
+	mb := &madeBox{maker: m, kind: s.Kind, id: info.ID, rec: rec, started: now, Isolation: info.Extra["isolation"], Network: info.Extra["network"], described: info.Described}
+	if a := info.Extra["allow"]; a != "" {
+		mb.allow = strings.Split(a, ",")
+	}
+	return mb, nil
 }
 
 // delete ends the box and confirms it is gone, then removes the record and

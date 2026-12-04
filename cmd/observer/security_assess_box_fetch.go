@@ -88,13 +88,18 @@ func (r *assessBoxRun) treeRoot() string {
 // fetchTree makes the fetch box, fetches the commit, pulls and unpacks the tree and
 // deletes the box. It returns "" or the closed reason every step reports.
 func (r *assessBoxRun) fetchTree(ctx context.Context) string {
+	// GitLab or Bitbucket only for a repository there, and neither when the extra
+	// hosts are off (the plan refuses such a repository before it gets here).
+	hp := secassess.BoxFetchBoxHosts(secassess.BoxHostsIn{Off: r.in.NoExtraHosts, RepoHost: secassess.BoxRepoHost(r.in.RepoURL), Profile: boxExtraNames("fetch")})
 	b, err := r.maker.create(ctx, r.in.RunID, makeSpec{
 		Kind: boxKindFetch, Profile: secassess.BoxProfileFetch, Minutes: secassess.BoxFetchMinutes, Sealed: r.in.Sealed, Tier: vocab.TierInternet,
+		WithoutHosts: hp.Drop,
 	})
 	if err != nil {
 		r.stop = "box_failed"
 		return "box_failed"
 	}
+	r.fetchAllow = b.allow
 	// The fetch box is made, used and deleted before the scan box exists, so the
 	// account never holds three boxes of one run; its report is read before it goes.
 	defer func() {

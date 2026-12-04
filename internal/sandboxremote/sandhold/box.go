@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -158,7 +159,7 @@ func info(sb Sandbox) sandboxremote.BoxInfo {
 	if sb.NetworkNote != nil {
 		note = sb.NetworkNote.Code
 	}
-	for k, v := range map[string]string{"isolation": sb.Isolation, "network": sb.Network, "runs_on": sb.Where(), "network_note": note} {
+	for k, v := range map[string]string{"isolation": sb.Isolation, "network": sb.Network, "runs_on": sb.Where(), "network_note": note, "allow": strings.Join(sb.Allow, ",")} {
 		if v != "" {
 			extra[k] = v
 		}
@@ -198,23 +199,9 @@ func (b *Box) Create(ctx context.Context, spec sandboxremote.BoxSpec) (sandboxre
 	// isolation, network, size and packages), and a create's own isolation
 	// is sent only when it is stronger than the profile's, since what the
 	// create says wins on the node and a weaker floor would lower it.
-	var prof *ProfileSetup
-	var derived *ProfileNetwork
-	if spec.Template != "" {
-		p, perr := b.profileOf(ctx, spec.Template)
-		if perr != nil {
-			return sandboxremote.BoxInfo{}, perr
-		}
-		if p != nil {
-			prof, derived = &p.Setup, p.Network
-		}
-		if prof != nil && req.Isolation != "" && prof.Isolation != "" {
-			want, ok1 := ClassForTier(prof.Isolation)
-			floor, ok2 := ClassForTier(req.Isolation)
-			if ok1 && ok2 && want.Rank() >= floor.Rank() {
-				req.Isolation = ""
-			}
-		}
+	prof, derived, narrowed, err := b.fromProfile(ctx, spec, &req)
+	if err != nil {
+		return sandboxremote.BoxInfo{}, err
 	}
 	sb, err := b.createOnce(ctx, req)
 	// A full node (503 with Retry-After) is not a refusal: wait what it
@@ -245,12 +232,18 @@ func (b *Box) Create(ctx context.Context, spec sandboxremote.BoxSpec) (sandboxre
 		// made the sandbox.
 		return sandboxremote.BoxInfo{}, fmt.Errorf("%w: %w", sandboxremote.ErrCreateUnknown, err)
 	}
+	if spec.Template != "" && spec.ReadAllow {
+		sb.Allow = b.reportedAllow(ctx, sb)
+	}
 	cerr := checkGot(spec, sb)
 	if cerr == nil && prof != nil {
 		cerr = CheckProfileGot(*prof, sb)
 	}
 	if cerr == nil {
 		cerr = CheckDerivedGot(derived, sb)
+	}
+	if cerr == nil && narrowed != nil {
+		cerr = checkNarrowedGot(narrowed, sb)
 	}
 	if cerr != nil {
 		var derr error
@@ -267,7 +260,115 @@ func (b *Box) Create(ctx context.Context, spec sandboxremote.BoxSpec) (sandboxre
 	return info(sb), nil
 }
 
+// fromProfile reads the spec's profile and fits the request to it: the network
+// narrowed to the profile's hosts minus the ones the spec leaves out, and the
+// isolation dropped when the profile's is as strong. It returns the profile's setup,
+// the network the node derives for it, and the narrowed list (nil: not narrowed).
+func (b *Box) fromProfile(ctx context.Context, spec sandboxremote.BoxSpec, req *CreateRequest) (*ProfileSetup, *ProfileNetwork, []string, error) {
+	if len(spec.WithoutHosts) > 0 && spec.Template == "" {
+		return nil, nil, nil, errors.New("sandhold: hosts can be left out only of a profile's network")
+	}
+	if spec.Template == "" {
+		return nil, nil, nil, nil
+	}
+	var prof *ProfileSetup
+	var derived *ProfileNetwork
+	p, err := b.profileOf(ctx, spec.Template)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if p != nil {
+		prof, derived = &p.Setup, p.Network
+	}
+	allow, err := narrowAllow(prof, derived, spec.WithoutHosts)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if allow != nil {
+		// A create's own network wins over the profile's on the node, field by
+		// field: the box gets the profile's hosts minus the ones left out.
+		req.Network = &CreateNetwork{Allow: allow}
+	}
+	if prof != nil && req.Isolation != "" && prof.Isolation != "" {
+		want, ok1 := ClassForTier(prof.Isolation)
+		floor, ok2 := ClassForTier(req.Isolation)
+		if ok1 && ok2 && want.Rank() >= floor.Rank() {
+			req.Isolation = ""
+		}
+	}
+	return prof, derived, allow, nil
+}
+
 func isPlanRefusal(err error) bool { _, ok := PlanRefusal(err); return ok }
+
+// reportedAllow is the hosts the box may reach. The node's create answer does not
+// list them; its report of the box does, so it is read when the answer is silent and
+// the checks after a create and the run's record see what the box may reach. A report
+// that cannot be read leaves the list unknown (nil), as before.
+func (b *Box) reportedAllow(ctx context.Context, sb Sandbox) []string {
+	if sb.Allow != nil {
+		return sb.Allow
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callWait)
+	defer cancel()
+	rep, err := b.Report(rctx, sb.ID)
+	if err != nil || rep == nil {
+		return nil
+	}
+	return rep.Allow
+}
+
+// narrowAllow is the allow list of a box whose profile's network leaves out the
+// hosts drop: nil when nothing is left out (the profile's network stands). It refuses
+// when it cannot narrow: no profile was read, the profile's network is open, or no
+// host would be left (a create with no list would get the profile's whole one back).
+func narrowAllow(prof *ProfileSetup, derived *ProfileNetwork, drop []string) ([]string, error) {
+	if len(drop) == 0 {
+		return nil, nil
+	}
+	var open bool
+	var allow []string
+	switch {
+	case derived != nil:
+		open, allow = derived.Open || strings.EqualFold(derived.Mode, NetworkOpen), derived.Allow
+	case prof != nil && prof.Network != nil:
+		open, allow = prof.Network.Open, prof.Network.Allow
+	case prof == nil:
+		return nil, errors.New("sandhold: the profile could not be read, so its network cannot be narrowed")
+	}
+	if open {
+		return nil, errors.New("sandhold: the profile's network is open, so hosts cannot be left out of it; give the profile a list of hosts")
+	}
+	var kept []string
+	left := false
+	for _, h := range allow {
+		if slices.ContainsFunc(drop, func(d string) bool { return strings.EqualFold(d, h) }) {
+			left = true
+			continue
+		}
+		kept = append(kept, h)
+	}
+	if !left {
+		return nil, nil
+	}
+	if len(kept) == 0 {
+		return nil, errors.New("sandhold: leaving out " + strings.Join(drop, ", ") + " leaves the profile's network no host, so no box was made")
+	}
+	return kept, nil
+}
+
+// checkNarrowedGot refuses a box the node let reach a host outside the narrowed list.
+func checkNarrowedGot(allow []string, sb Sandbox) error {
+	if sb.Allow == nil {
+		return nil
+	}
+	for _, h := range sb.Allow {
+		if !slices.ContainsFunc(allow, func(a string) bool { return strings.EqualFold(a, h) }) {
+			return fmt.Errorf("the node let sandbox %s reach %s, which this run left out of its network (%s)", sb.ID, PlainLine(h), strings.Join(allow, ", "))
+		}
+	}
+	return nil
+}
 
 // notFound maps the node's 404 to ErrNotFound.
 func notFound(err error) error {

@@ -72,7 +72,10 @@ type assessBoxRun struct {
 	witness     []dashapi.BoxWitness
 	witnessJSON map[string][]byte
 	boxes       []*madeBox
-	deleted     bool
+	// fetchAllow are the hosts the fetch box may reach (it is deleted before the
+	// other boxes are made, so it is not in boxes); the report names its extra hosts.
+	fetchAllow []string
+	deleted    bool
 	// reported: the upload hook has been called (the run box's upload is the same
 	// files).
 	reported bool
@@ -81,6 +84,9 @@ type assessBoxRun struct {
 	// confirmed deleted.
 	srcRoot  string
 	leftover bool
+	// goModules: the tree is a Go project whose tests fetch modules (read when the run
+	// box is made).
+	goModules bool
 }
 
 // boxScanState is the scan box once it is made (or the reason it was not).
@@ -121,7 +127,7 @@ func (w *boxWire) runBoxAssessment(ctx context.Context, in dashapi.BoxRunIn, h d
 	r.runSteps(ctx)
 	r.readWitnesses(ctx)
 	gone := r.deleteAll(ctx) && !r.leftover
-	return dashapi.BoxRunOut{Witness: r.witness, WitnessJSON: r.witnessJSON, StopWhy: r.stop, BoxesGone: gone, RefRoot: r.srcRoot}
+	return dashapi.BoxRunOut{Witness: r.witness, WitnessJSON: r.witnessJSON, StopWhy: r.stop, BoxesGone: gone, RefRoot: r.srcRoot, ExtraHosts: r.extraHostsReached()}
 }
 
 // planUpload plans the upload of the project's folder; a failure is every step's

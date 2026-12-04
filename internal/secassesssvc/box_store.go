@@ -92,6 +92,11 @@ type BoxRecord struct {
 	// ShowUSD says the developer's cost display showed dollars when the run was
 	// launched (T-204); the report's review cost sentence carries a dollar figure only then.
 	ShowUSD bool `json:"show_usd,omitempty"`
+	// ExtraHostsOff says the extra hosts were off for this run (the person's choice or
+	// the setting): every box reached only its strict list. ExtraHosts are the extra
+	// hosts the run's boxes were allowed to reach, written when the job ends.
+	ExtraHostsOff bool     `json:"extra_hosts_off,omitempty"`
+	ExtraHosts    []string `json:"extra_hosts,omitempty"`
 	// Isolation and Network are the node's words for the scan box.
 	Isolation string `json:"isolation,omitempty"`
 	// Nonce names this run's samples; it is the daemon's own and never leaves the

@@ -10917,6 +10917,23 @@
       "help": "How long a run's stored model and snapshots are kept: 0 keeps them as long as the run is in the run record (the newest 100), otherwise a number of days. A local setting: an organization has no direction to pin, because \"keep longest\" is the widest value. Default 0."
     },
     {
+      "path": "security.assessments.box_extra_hosts",
+      "field_path": "Security.Assessments.BoxExtraHosts",
+      "kind": "bool",
+      "go_type": "bool",
+      "owner": "github.com/marmutapp/superbased-observer/internal/config.SecurityAssessmentsConfig",
+      "field": "BoxExtraHosts",
+      "block": "security",
+      "table": "security.assessments",
+      "tier": "plain",
+      "restart": "restart",
+      "section": "guard",
+      "prominence": "primary",
+      "secret": false,
+      "doc": "BoxExtraHosts lets a box assessment's boxes reach the extra hosts beyond their\nstrict lists, each only where it applies: the Go module hosts\n(proxy.golang.org, sum.golang.org) in the run box of a Go project, gitlab.com or\nbitbucket.org in the fetch box of a repository there. The plan, the profile editor\nand the report say which ones a run allows and why. Off: every box reaches only\nits strict list, and a step that needs a missing host says so and does not run.\nA run can also switch them off for itself; neither choice widens what the\norganization's network list or the profile allow. A local setting. Default true.",
+      "help": "Lets a box assessment's boxes reach the extra hosts beyond their strict lists, each only where it applies: the Go module hosts (proxy.golang.org, sum.golang.org) in the run box of a Go project, gitlab.com or bitbucket.org in the fetch box of a repository there. The plan, the profile editor and the report say which ones a run allows and why. Off: every box reaches only its strict list, and a step that needs a missing host says so and does not run. A run can also switch them off for itself; neither choice widens what the organization's network list or the profile allow. A local setting. Default true."
+    },
+    {
       "path": "security.assessments.rerun_dedup",
       "field_path": "Security.Assessments.RerunDedup",
       "kind": "bool",

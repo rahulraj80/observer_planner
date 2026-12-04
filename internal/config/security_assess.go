@@ -66,6 +66,16 @@ type SecurityAssessmentsConfig struct {
 	// direction to pin, because "keep longest" is the widest value. Default 0.
 	EvidenceRetentionDays int `toml:"evidence_retention_days"`
 
+	// BoxExtraHosts lets a box assessment's boxes reach the extra hosts beyond their
+	// strict lists, each only where it applies: the Go module hosts
+	// (proxy.golang.org, sum.golang.org) in the run box of a Go project, gitlab.com or
+	// bitbucket.org in the fetch box of a repository there. The plan, the profile editor
+	// and the report say which ones a run allows and why. Off: every box reaches only
+	// its strict list, and a step that needs a missing host says so and does not run.
+	// A run can also switch them off for itself; neither choice widens what the
+	// organization's network list or the profile allow. A local setting. Default true.
+	BoxExtraHosts bool `toml:"box_extra_hosts"`
+
 	// The keys below belong to the model contract (depth plan W1c). All are
 	// local experience settings: none is a capability an organization would
 	// pin, and each is the widest or the recommended value by default.
@@ -347,7 +357,7 @@ func DefaultSecurityAssessmentsConfig() SecurityAssessmentsConfig {
 	return SecurityAssessmentsConfig{
 		MaxNetworkTier: "proxy_only", RelaxationScope: "session", RelaxationMaxMinutes: 60,
 		TimeBoxThreatModelMinutes: 60, TimeBoxPentestLocalMinutes: 45, TimeBoxRedTeamLocalMinutes: 60,
-		TimeBoxAction: "stop_button", BoundaryAudit: true,
+		TimeBoxAction: "stop_button", BoundaryAudit: true, BoxExtraHosts: true,
 		RerunDedup: true, ImportMinBand: "low", PromptSelfcheck: true, ReportValidationToOrg: true,
 		TMFrameworks: "all", TMMethodExtras: "both", PTCategories: "all",
 		RefMatchWindowLines: 5, ModelMaxMiB: 4, RefBudgetFiles: 500, RefBudgetMiB: 128, RefBudgetSeconds: 10,
@@ -471,6 +481,7 @@ func assessmentsSecuritySettings() []SecuritySetting {
 		{Key: "security.assessments.time_box_pentest_local_minutes", Class: SettingPolicy, Values: "15 / 30 / 45 / 60 / 90 / 120 minutes (a lowering pin is a ceiling)", Default: "45", NodeHome: home},
 		{Key: "security.assessments.time_box_red_team_local_minutes", Class: SettingPolicy, Values: "15 / 30 / 45 / 60 / 90 / 120 minutes (a lowering pin is a ceiling)", Default: "60", NodeHome: home},
 		{Key: "security.assessments.time_box_action", Class: SettingPolicy, Values: "stop_button / auto_close (an organization may pin auto_close)", Default: "stop_button (the run row offers Stop; nothing is closed for you)", NodeHome: home},
+		{Key: "security.assessments.box_extra_hosts", Class: SettingLocal, Values: "Off / On (local: on lets a box reach proxy.golang.org and sum.golang.org for a Go project's tests, and gitlab.com or bitbucket.org to fetch a repository there; off gives every box only its strict list)", Default: "On (each extra host only where it applies, named in the plan and the report)", NodeHome: home},
 		{Key: "security.assessments.boundary_audit", Class: SettingLocal, Values: "Off / On", Default: "On (git state is snapshotted before and after a run)", NodeHome: home},
 		{Key: "security.assessments.evidence_retention_days", Class: SettingLocal, Values: "Run record window / 30 / 90 / 180 days (local: keeping longest is the widest value, so an organization has no direction to pin)", Default: "Run record window (the newest 100 runs)", NodeHome: home},
 		{Key: "security.assessments.rerun_dedup", Class: SettingLocal, Values: "Off / On", Default: "On (a re-run updates the findings it already imported)", NodeHome: home},

@@ -43,8 +43,76 @@ export type BoxRequest = {
   commit?: string;
   review_model?: string;
   review_confirm?: boolean;
+  /** Leaves the extra hosts (Go modules, GitLab, Bitbucket) out of every box of this run. */
+  no_extra_hosts?: boolean;
   confirm?: string;
 };
+
+/** One host beyond a box's strict list, the box it is for and why (internal/secassess/box_hosts.go). */
+export type BoxExtraHost = { host: string; box: string; group: string; why: string };
+
+/** What the plan says about the extra hosts: the ones this run's boxes may reach and why, or that they are off. */
+export type BoxExtraHosts = {
+  on: boolean;
+  off_by_setting?: boolean;
+  allowed: BoxExtraHost[];
+  withheld?: BoxExtraHost[];
+  missing?: BoxExtraHost[];
+  repo_unknown?: boolean;
+  words: string;
+};
+
+/** The extra hosts, as internal/secassess/box_hosts.go names them (a test reads that file). */
+export const BOX_EXTRA_HOSTS: readonly string[] = ["proxy.golang.org", "sum.golang.org", "gitlab.com", "bitbucket.org"];
+
+/** Why each extra host is there, as internal/secassess/box_hosts.go says it. */
+export const BOX_EXTRA_HOST_WHY: Readonly<Record<string, string>> = {
+  "proxy.golang.org": "Go modules for your tests",
+  "sum.golang.org": "Go modules for your tests",
+  "gitlab.com": "to fetch your repository from GitLab",
+  "bitbucket.org": "to fetch your repository from Bitbucket",
+};
+
+/**
+ * The profile editor's note on a list of hosts that holds extra hosts: which ones and why, and how to
+ * switch them off. "" when the list holds none.
+ */
+export function boxExtraHostsNote(hosts: readonly string[] | undefined): string {
+  const order: string[] = [];
+  const by: Record<string, string[]> = {};
+  for (const raw of hosts ?? []) {
+    const h = raw.trim().toLowerCase();
+    const why = BOX_EXTRA_HOST_WHY[h];
+    if (!why) continue;
+    if (!by[why]) {
+      by[why] = [];
+      order.push(why);
+    }
+    if (!by[why].includes(h)) by[why].push(h);
+  }
+  if (order.length === 0) return "";
+  const parts = order.map((why) => `${by[why].join(", ")} (${why})`).join("; ");
+  return `Allowed: ${parts}. A box assessment uses each only where it applies; switch them off for one run in its plan, or for every run in Settings, Code security.`;
+}
+
+/** The setting that switches the extra hosts off for every run. */
+export const BOX_EXTRA_HOSTS_SETTING = "security.assessments.box_extra_hosts";
+
+/** Whether h is one of the extra hosts. */
+export function boxIsExtraHost(h: string): boolean {
+  return BOX_EXTRA_HOSTS.includes(h.trim().toLowerCase());
+}
+
+/** The hosts a box of the plan reaches: its profile's, without the extra hosts this run does not allow it. */
+export function boxReachedHosts(box: Pick<BoxPlan, "extra_hosts">, which: "run" | "fetch", profileHosts: readonly string[] | undefined): string[] {
+  const allowed = (box.extra_hosts?.allowed ?? []).filter((e) => e.box === which).map((e) => e.host);
+  return (profileHosts ?? []).filter((h) => !boxIsExtraHost(h) || allowed.includes(h.trim().toLowerCase()));
+}
+
+/** The plan's sentence on the extra hosts. */
+export function boxExtraHostsWords(box: Pick<BoxPlan, "extra_hosts">): string {
+  return box.extra_hosts?.words ?? "";
+}
 
 /** One model a provider suggests. */
 export type BoxReviewModel = { id: string; label: string };
@@ -103,6 +171,8 @@ export type BoxPlan = {
   fetch_box: boolean;
   review_box: boolean;
   review: BoxReviewPlan;
+  /** The extra hosts this run's boxes may reach and why (absent from an older daemon). */
+  extra_hosts?: BoxExtraHosts;
   tier: string;
   measures: string[];
   remote_clone_allowed: boolean;
@@ -169,6 +239,8 @@ export type BoxForm = {
   reviewProvider: string;
   reviewModel: string;
   reviewConfirm: boolean;
+  /** The person's choice to leave the extra hosts out of this run. */
+  noExtraHosts: boolean;
 };
 
 /** The model review step's id. */
@@ -195,6 +267,7 @@ export const BOX_FORM_EMPTY: BoxForm = {
   reviewProvider: "",
   reviewModel: "",
   reviewConfirm: false,
+  noExtraHosts: false,
 };
 
 /** The steps that start the project's own code (they need a run box and a tick). */
@@ -238,6 +311,7 @@ export function boxPlanPath(base: string, projectHash: string, form: BoxForm, no
     if (m) q.set("review_model", m);
     if (form.reviewConfirm) q.set("review_confirm", "1");
   }
+  if (form.noExtraHosts) q.set("no_extra_hosts", "1");
   q.set("n", nonce);
   return `${base}?${q.toString()}`;
 }
@@ -264,6 +338,7 @@ export function boxLaunchBody(projectHash: string, runId: string, form: BoxForm,
     if (m) box.review_model = m;
     if (form.reviewConfirm) box.review_confirm = true;
   }
+  if (form.noExtraHosts) box.no_extra_hosts = true;
   return { assessment: BOX_KIND, project_root_hash: projectHash, run_id: runId, box };
 }
 
@@ -309,7 +384,7 @@ export function boxReviewKeyWords(p: BoxReviewProvider | undefined): string {
 }
 
 /** One profile the daemon made, found or could not make (the answer of the profile offer). */
-export type BoxProfileOffer = { name: string; created?: boolean; existed?: boolean; problem?: string; left?: string[] };
+export type BoxProfileOffer = { name: string; created?: boolean; existed?: boolean; problem?: string; left?: string[]; added?: string[]; updated?: boolean };
 
 /** What creating the profiles did, in one paragraph: a profile made without the hosts the organization's network list does not allow says which, so the plan's hosts are no surprise. */
 export function boxProfileOfferWords(profiles: BoxProfileOffer[] | null | undefined): string {
@@ -317,6 +392,11 @@ export function boxProfileOfferWords(profiles: BoxProfileOffer[] | null | undefi
     .map((p) => {
       if (p.problem) return `${p.name}: ${p.problem}`;
       if (p.created && p.left && p.left.length > 0) return `${p.name}: created without ${p.left.join(", ")}, which your organization's network list does not allow. A box from it reaches only the other hosts.`;
+      if (p.updated && p.added && p.added.length > 0) {
+        const left = p.left && p.left.length > 0 ? ` Left out ${p.left.join(", ")}, which your organization's network list does not allow.` : "";
+        return `${p.name}: was already there; added ${p.added.join(", ")}. A run uses each only where it applies, and you can switch them off.${left}`;
+      }
+      if (p.left && p.left.length > 0) return `${p.name}: was already there; it does not reach ${p.left.join(", ")}, which your organization's network list does not allow.`;
       return p.created ? `${p.name}: created.` : `${p.name}: was already there.`;
     })
     .join(" ");
@@ -329,14 +409,14 @@ export function boxStepNotInBox(s: Pick<BoxStep, "phase">): boolean {
 
 /** The sentence under the repository inputs: what the fetch does and which hosts it reaches. */
 export function boxFetchWords(box: BoxPlan): string {
-  const hosts = box.fetch.hosts ?? [];
+  const hosts = boxReachedHosts(box, "fetch", box.fetch.hosts);
   const reach = hosts.length > 0 ? `a box that reaches only ${hosts.join(", ")}` : "a box that reaches only the git hosts you listed";
   return `Observer fetches that commit in ${reach}, brings the files back, deletes that box, then copies them into the scan box, which has no network. None of the repository's code runs in the fetch box.`;
 }
 
 /** The sentence about what the run box can reach: the network the node derives for its profile, so a host added to the profile is a host the box reaches. */
 export function boxRunReachWords(box: BoxPlan): string {
-  const hosts = box.run.hosts ?? [];
+  const hosts = boxReachedHosts(box, "run", box.run.hosts);
   if (box.run.network === "open") return "The run box reaches the whole internet, because its profile allows it.";
   if (hosts.length === 0) return "The run box reaches no host.";
   return `The run box reaches only ${hosts.join(", ")}.`;

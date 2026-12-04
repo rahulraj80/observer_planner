@@ -85,6 +85,7 @@ func TestSecurityAssessAuditSettingsRows(t *testing.T) {
 		{"display_redaction", func(a *auditCfg) { a.DisplayRedaction = false }, "off"},
 		{"diagram_max_nodes", func(a *auditCfg) { a.DiagramMaxNodes = 200 }, "200"},
 		{"diagram_label_chars", func(a *auditCfg) { a.DiagramLabelChars = 80 }, "80"},
+		{"box_extra_hosts", func(a *auditCfg) { a.BoxExtraHosts = false }, "off"},
 	}
 	if len(rows) != len(securityAssessAuditSettings) {
 		t.Fatalf("%d test rows for %d table rows", len(rows), len(securityAssessAuditSettings))

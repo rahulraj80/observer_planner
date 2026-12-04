@@ -560,6 +560,16 @@ export const CODE_SECURITY_SETTINGS: readonly CodeSecuritySetting[] = [
     help: "Takes a snapshot of the project's git state (HEAD, branch, stash, refs, changed and untracked files) when a run starts and again when its terminal closes, and says whether anything changed in between. It sees only what git sees: files git ignores (.env, local databases, caches, node_modules) are not covered, and a change you make yourself in the same window is counted. It never says the project is clean. Off skips both snapshots and the run row says not checked. Changed and untracked files are compared by their content, up to 400 paths; one that cannot be read in time, is a folder or is over 32 MiB is not compared, and the row then says it was only partly checked.",
   },
   {
+    key: "security.assessments.box_extra_hosts",
+    component: "security",
+    field: "Security.Assessments.BoxExtraHosts",
+    label: "Extra hosts for box assessments",
+    values: [true, false],
+    defaultValue: true,
+    unit: "",
+    help: "On: a box assessment's boxes may reach a few hosts beyond their strict lists, each only where it applies: proxy.golang.org and sum.golang.org so a Go project's tests can fetch modules, and gitlab.com or bitbucket.org to fetch a repository from there. The plan, the profile and the report say which ones a run allowed and why. Off: every box reaches only its strict list, for every run, and a step that needs one of these hosts says the host is not allowed and does not run. A run can also leave them out for itself in its plan (or with --no-extra-hosts). Neither choice can widen what your organization's network list or the profile allow.",
+  },
+  {
     key: "security.assessments.evidence_retention_days",
     component: "security",
     field: "Security.Assessments.EvidenceRetentionDays",

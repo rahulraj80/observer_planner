@@ -164,6 +164,11 @@ func (w *boxWire) readFacts(ctx context.Context, q dashapi.BoxQuery) dashapi.Box
 			f.ManifestCount, f.ManifestBytes, f.ManifestExcluded, f.ScopeKey = m.Count, m.Bytes, len(m.Excluded), m.ScopeKey
 		}
 	}
+	if q.Root != "" && q.RepoURL == "" {
+		if dir, err := boxSubRoot(q.Root, q.Subdir); err == nil {
+			f.GoModules = boxGoModulesAt(dir)
+		}
+	}
 	f.RemoteCloneAllowed = boxRemoteCloneAllowed(w.cfg)
 	if q.RepoURL != "" {
 		f.RepoHostListed = boxRepoHostListed(w.cfg, q.RepoURL)
@@ -351,15 +356,21 @@ func (w *boxWire) offerProfiles(ctx context.Context) ([]dashapi.BoxProfileResult
 		return nil, fmt.Errorf("read the node's profiles: %w", err)
 	}
 	exists := map[string]bool{}
+	byName := map[string]sandhold.Profile{}
 	for _, p := range have {
 		exists[p.Name] = true
+		byName[p.Name] = p
 	}
+	extrasOn := w.liveConfig().Security.Assessments.BoxExtraHosts
 	iso, _ := sandhold.TierForClass(vocab.ClassHWVM)
 	var out []dashapi.BoxProfileResult
 	for _, spec := range secassess.BoxProfileOffers() {
 		r := dashapi.BoxProfileResult{Name: spec.Name}
 		if exists[spec.Name] {
 			r.Existed = true
+			if extrasOn {
+				boxAddExtraHosts(nctx, c, byName[spec.Name], spec, &r)
+			}
 			out = append(out, r)
 			continue
 		}
@@ -396,6 +407,72 @@ func (w *boxWire) offerProfiles(ctx context.Context) ([]dashapi.BoxProfileResult
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// liveConfig is the config as it is on disk now (a Settings change applies without a
+// restart); the daemon's start-time config when it cannot be read.
+func (w *boxWire) liveConfig() config.Config {
+	if w.configPath == "" {
+		return w.cfg
+	}
+	if _, err := os.Stat(w.configPath); err != nil {
+		return w.cfg
+	}
+	c, err := config.Load(config.LoadOptions{GlobalPath: w.configPath})
+	if err != nil {
+		return w.cfg
+	}
+	return c
+}
+
+// boxAddExtraHosts adds to a profile that was already there the extra hosts its offer
+// names and it lacks (a profile made before the organization's network list allowed
+// them). Only the missing extra hosts are added; everything else the person set stays.
+// A host the organization's list still refuses is left out and named.
+func boxAddExtraHosts(ctx context.Context, c *sandhold.Client, p sandhold.Profile, spec secassess.BoxProfileSpec, r *dashapi.BoxProfileResult) {
+	var have []string
+	if p.Setup.Network != nil {
+		if p.Setup.Network.Open {
+			return
+		}
+		have = p.Setup.Network.Allow
+	}
+	if len(have) == 0 {
+		return // a profile with no network: the person's choice, not widened here
+	}
+	var missing []string
+	for _, h := range spec.Allow {
+		if _, extra := secassess.BoxExtraHostOf(h); extra && !boxHostListed(have, h) {
+			missing = append(missing, h)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	save := func(add []string) error {
+		setup := p.Setup
+		n := *p.Setup.Network
+		n.Allow = append(append([]string(nil), have...), add...)
+		setup.Network = &n
+		_, err := c.SaveProfile(ctx, p.Name, sandhold.ProfileSave{Setup: setup, About: p.About, Shared: p.Shared}, p.ETag)
+		return err
+	}
+	err := save(missing)
+	if left := orgRefusedHosts(err); len(left) > 0 {
+		r.Left = left
+		if kept := boxWithoutHosts(missing, left); len(kept) > 0 {
+			if err = save(kept); err == nil {
+				r.Added, r.Updated = kept, true
+			}
+		} else {
+			err = nil
+		}
+	} else if err == nil {
+		r.Added, r.Updated = missing, true
+	}
+	if err != nil {
+		r.Problem = "The extra hosts could not be added: " + boxProfileProblem(err)
+	}
 }
 
 // orgRefusedHosts reads the hosts a node refused for the organization's network

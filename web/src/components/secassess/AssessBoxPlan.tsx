@@ -12,6 +12,7 @@ import {
   BOX_HELD_WORDS,
   BOX_PROFILES_PATH,
   boxBytes,
+  boxExtraHostsWords,
   boxHeld,
   boxFetchWords,
   boxLaunchBody,
@@ -348,6 +349,46 @@ export function AssessBoxPlan({
               <p className="m-0 text-fg-3">{`The boxes will be asked for ${form.sealed ? "Sealed" : "Vault"}. A box the node gives less than that is deleted and the run does not start.`}</p>
             </section>
 
+            <section className="space-y-1.5" data-testid="assess-box-extra-hosts">
+              <SubHeading>Extra hosts</SubHeading>
+              {boxExtraHostsWords(box) && (
+                <p className="m-0 text-fg-1" data-testid="assess-box-extra-hosts-words">
+                  {boxExtraHostsWords(box)}
+                </p>
+              )}
+              <label className={`flex items-start gap-2 text-fg-1 ${box.extra_hosts?.off_by_setting ? "cursor-not-allowed opacity-70" : "cursor-pointer"}`}>
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={!form.noExtraHosts && !box.extra_hosts?.off_by_setting}
+                  disabled={!!box.extra_hosts?.off_by_setting}
+                  onChange={(e) => set("noExtraHosts", !e.target.checked)}
+                  data-testid="assess-box-extra-hosts-on"
+                />
+                <span>
+                  {"Let the boxes reach the extra hosts where they apply. "}
+                  <span className="text-fg-3">
+                    proxy.golang.org and sum.golang.org for a Go project&apos;s tests, gitlab.com or bitbucket.org to fetch a repository from there. Untick to give every box only its strict list for this run; a step that needs one of them then says so and does not run.
+                  </span>
+                </span>
+              </label>
+              {box.extra_hosts?.off_by_setting && (
+                <p className="m-0 text-[11.5px] text-fg-3" data-testid="assess-box-extra-hosts-setting">
+                  Switched off for every run in Settings, Code security, Extra hosts for box assessments.
+                </p>
+              )}
+              {(box.extra_hosts?.missing?.length ?? 0) > 0 && box.can_offer_profiles && boxMissingProfiles(box, form).length === 0 && (
+                <Button size="sm" variant="secondary" loading={offering} onClick={() => void offerProfiles()} data-testid="assess-box-offer-hosts">
+                  Add the extra hosts to the profiles
+                </Button>
+              )}
+              {offerWords && boxMissingProfiles(box, form).length === 0 && (
+                <p className="m-0 text-fg-2" data-testid="assess-box-offer-hosts-words">
+                  {offerWords}
+                </p>
+              )}
+            </section>
+
             {boxMissingProfiles(box, form).length > 0 && (
               <section className="space-y-1.5" data-testid="assess-box-profiles">
                 <SubHeading>Profiles on the node</SubHeading>
@@ -385,7 +426,7 @@ export function AssessBoxPlan({
                 <label className="flex min-w-0 cursor-pointer items-start gap-2 rounded-2 border border-warn/40 bg-warn/10 px-2.5 py-2">
                   <input type="checkbox" className="mt-0.5" checked={form.runConfirm} onChange={(e) => set("runConfirm", e.target.checked)} data-testid="assess-box-run-confirm" />
                   <span className="min-w-0 text-fg-1">
-                    The project&apos;s own code will run in a second box that reaches only the package hosts. I understand that code which runs can print anything, so what it says is evidence and not a result.
+                    The project&apos;s own code will run in a second box that reaches only the hosts named below. I understand that code which runs can print anything, so what it says is evidence and not a result.
                   </span>
                 </label>
                 <p className="m-0 text-[11.5px] text-fg-3" data-testid="assess-box-run-reach">

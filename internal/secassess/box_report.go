@@ -278,6 +278,10 @@ type BoxDoc struct {
 	// launched (T-204): the model review's cost sentence carries a dollar figure only
 	// then, and never under the token display.
 	ShowUSD bool
+	// ExtraHosts are the extra hosts this run's boxes were allowed to reach (box_hosts.go);
+	// ExtraHostsOff says the person switched them off (for this run or in Settings).
+	ExtraHosts    []BoxExtraHost
+	ExtraHostsOff bool
 }
 
 // BoxReasonWords is the sentence of a closed reason code.
@@ -325,6 +329,12 @@ func BoxReasonWords(code string) string {
 		return "the app did not start listening on its port in time, so it was not scanned"
 	case "scan_incomplete":
 		return "part of the files could not be read in full, so the result is not counted"
+	case BoxRefusalHostOff:
+		return "it needs a host beyond the strict list (Go modules come from proxy.golang.org and sum.golang.org), and extra hosts were switched off, so the module host was not allowed"
+	case BoxRefusalHostMissing:
+		return "it needs a host the sandbox profile does not reach (Go modules come from proxy.golang.org and sum.golang.org)"
+	case BoxReasonHostNotAllowed:
+		return "this Go project's tests fetch modules from proxy.golang.org and sum.golang.org, and this run's box was not allowed to reach them, so the tests were not run"
 	}
 	if w, ok := boxReviewReasonWords(code); ok {
 		return w
@@ -741,10 +751,23 @@ func boxWriteWitness(b *strings.Builder, d BoxDoc) {
 			}
 			b.WriteString(line + ".\n")
 		}
+		b.WriteString(BoxReportHostsLine(d.ExtraHosts, d.ExtraHostsOff) + "\n")
 	}
 	if d.BoxesDeleted {
 		b.WriteString("\nEvery box this run made was deleted when it ended.\n")
 	}
+}
+
+// BoxReportHostsLine is the report's line on the extra hosts: which ones the boxes
+// were allowed to reach and why, or that they were switched off.
+func BoxReportHostsLine(hosts []BoxExtraHost, off bool) string {
+	switch {
+	case len(hosts) > 0:
+		return "- Extra hosts beyond the strict list that this run allowed: " + boxCell(boxHostsWhy(hosts)) + ". You can switch them off for a run, or in Settings (Code security)."
+	case off:
+		return "- Extra hosts were switched off for this run: every box reached only its strict list."
+	}
+	return "- No extra hosts: every box reached only its strict list."
 }
 
 func boxBytes(n int64) string {

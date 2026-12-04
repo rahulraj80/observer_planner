@@ -88,6 +88,9 @@ type BoxExecOut struct {
 	// RefRoot is this machine's copy of a fetched repository's files; the reference
 	// check reads it and FinishBox removes it. "" for a run on the project's folder.
 	RefRoot string
+	// ExtraHosts are the extra hosts the run's boxes were allowed to reach, for the
+	// report (secassess/box_hosts.go).
+	ExtraHosts []secassess.BoxExtraHost
 }
 
 // BoxDeps are the injected ports of the job.
@@ -174,6 +177,7 @@ func StartBox(parent context.Context, l BoxLaunch, d BoxDeps) (Run, error) {
 	rec := &BoxRecord{
 		Phase: string(secassess.RunnerRunning), Source: "folder", Sealed: l.Request.Sealed, Nonce: d.nonce(),
 		ScanProfile: l.ScanProfile, RunProfile: l.RunProfile, ReviewProfile: l.ReviewProfile, ShowUSD: l.ShowUSD, StartedAt: now,
+		ExtraHostsOff: l.Request.NoExtraHosts,
 	}
 	if l.ReviewProfile != "" {
 		rec.ReviewModel = l.Request.ReviewModel
@@ -359,6 +363,7 @@ func FinishBox(ctx context.Context, d BoxDeps, projectRoot string, run Run, raw 
 		RunID: run.ID, Project: run.ProjectName, Source: b.Source, Repo: b.Repo, Commit: b.Commit,
 		Subdir: b.Subdir, Files: b.Files, Bytes: b.Bytes, Excluded: b.Excluded, Sealed: b.Sealed, Steps: steps, Witness: out.Witness,
 		Started: b.StartedAt, Ended: now, StopWhy: stopWhy, Interrupted: interrupted, BoxesDeleted: out.BoxesGone, ShowUSD: b.ShowUSD,
+		ExtraHosts: out.ExtraHosts, ExtraHostsOff: b.ExtraHostsOff,
 	}
 	md := secassess.BoxReportMarkdown(doc, redact)
 	sarif, _ := secassess.BoxSARIF(steps)
@@ -398,6 +403,7 @@ func FinishBox(ctx context.Context, d BoxDeps, projectRoot string, run Run, raw 
 		r.Box.Phase, r.Box.StopWhy, r.Box.EndedAt, r.Box.Current = string(phase), stopWhy, now, ""
 		r.Box.Results, r.Box.BoxesGone = recs, out.BoxesGone
 		r.Box.Done = len(recs)
+		r.Box.ExtraHosts = boxHostNames(out.ExtraHosts)
 		r.EndedAt = now
 		if stopWhy == secassess.StopCancelled {
 			r.EndWhy = secassess.EndStopped
@@ -451,4 +457,13 @@ func RestartBox(ctx context.Context, d BoxDeps, rootOf func(Run) string, now tim
 		n++
 	}
 	return n
+}
+
+// boxHostNames are the names of the extra hosts a run allowed, for its record.
+func boxHostNames(hosts []secassess.BoxExtraHost) []string {
+	var out []string
+	for _, e := range hosts {
+		out = append(out, e.Host)
+	}
+	return out
 }

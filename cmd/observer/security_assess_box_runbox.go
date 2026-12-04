@@ -53,8 +53,13 @@ func (r *assessBoxRun) runBoxSession(ctx context.Context) *boxSession {
 	if r.run.code != "" {
 		return nil
 	}
+	// The Go module hosts only for a Go project that fetches modules, and no extra
+	// host when they are off: every other extra host of the profile is left out.
+	r.goModules = boxGoModulesAt(r.treeRoot())
+	hp := secassess.BoxRunBoxHosts(secassess.BoxHostsIn{Off: r.in.NoExtraHosts, GoModules: r.goModules, Profile: boxExtraNames("run")})
 	b, err := r.maker.create(ctx, r.in.RunID, makeSpec{
 		Kind: boxKindRun, Profile: secassess.BoxProfileRun, Minutes: secassess.BoxRunMinutes, Sealed: r.in.Sealed, Tier: vocab.TierInternet,
+		WithoutHosts: hp.Drop,
 	})
 	if err != nil {
 		r.run.code, r.stop = "box_failed", "box_failed"
@@ -85,6 +90,11 @@ func (r *assessBoxRun) runRunBoxStep(ctx context.Context, step string) dashapi.B
 		return boxNotRun(step, r.run.code)
 	}
 	if step == string(secassess.BoxTests) {
+		if r.goModules && !boxReaches(r.run.box, secassess.BoxGoModuleHosts()) {
+			// A Go project's tests would fail for want of their modules: the step says
+			// the host is not allowed, and is never run into a result it could not have.
+			return boxNotRun(step, secassess.BoxReasonHostNotAllowed)
+		}
 		return r.runTests(ctx, s)
 	}
 	return r.runDAST(ctx, s)

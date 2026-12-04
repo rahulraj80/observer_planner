@@ -97,6 +97,9 @@ type BoxFacts struct {
 	RepoHostListed     bool
 	// Review are the facts about each review provider, by provider id.
 	Review map[string]BoxReviewFact
+	// GoModules: the project's folder (or the folder inside it) is a Go project whose
+	// tests fetch modules (secassess.BoxGoNeedsModules); false for a repository.
+	GoModules bool
 }
 
 // BoxRunIn is one assessment to run.
@@ -118,6 +121,9 @@ type BoxRunIn struct {
 	ReviewModel string
 	// Nonce names this run's samples.
 	Nonce string
+	// NoExtraHosts: the extra hosts are off for this run (the person's choice or the
+	// setting); every box reaches only its strict list.
+	NoExtraHosts bool
 }
 
 // BoxFinding is one finding a step reported, as the box said it.
@@ -226,6 +232,9 @@ type BoxRunOut struct {
 	// reference check reads it); the caller removes it once the check is done. ""
 	// for a run on the project's own folder.
 	RefRoot string
+	// ExtraHosts are the extra hosts the run's boxes were allowed to reach
+	// (secassess.BoxExtraHosts), for the report.
+	ExtraHosts []string
 }
 
 // BoxProfileResult is the outcome of offering one profile.
@@ -239,4 +248,8 @@ type BoxProfileResult struct {
 	// Left are the hosts the profile does not reach because the organization's
 	// network list does not allow them (the profile was made without them).
 	Left []string `json:"left,omitempty"`
+	// Added are the extra hosts added now to a profile that was already there (made
+	// before the organization's network list allowed them); Updated says it was saved.
+	Added   []string `json:"added,omitempty"`
+	Updated bool     `json:"updated,omitempty"`
 }

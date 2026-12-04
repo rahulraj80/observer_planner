@@ -3,6 +3,7 @@ package secassess
 import (
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -241,6 +242,10 @@ type BoxRequest struct {
 	// files are scanned, copied and reviewed, and paths in the report are relative to it.
 	// "" is the whole project. It applies to the project's own folder, not to a repository.
 	Subdir string `json:"subdir,omitempty"`
+	// NoExtraHosts switches the extra hosts off for this run (box_hosts.go): every box
+	// reaches only its strict list. The setting security.assessments.box_extra_hosts
+	// switches them off for every run; this choice can only narrow, never widen.
+	NoExtraHosts bool `json:"no_extra_hosts,omitempty"`
 	// Confirm is the upload scope key the plan showed (a launch only): a stale
 	// plan, or a body an agent assembled, does not match it.
 	Confirm string `json:"confirm,omitempty"`
@@ -332,6 +337,12 @@ type BoxFacts struct {
 	// Review are the node's facts about each provider's key and review profile, by
 	// provider id (the model review, W3).
 	Review map[string]BoxReviewFact
+	// ExtraHostsOff: the setting security.assessments.box_extra_hosts is off, so no
+	// run uses an extra host (box_hosts.go).
+	ExtraHostsOff bool
+	// GoModules: the project's folder is a Go project whose tests fetch modules
+	// (BoxGoNeedsModules).
+	GoModules bool
 }
 
 // The refusal codes of a box plan.
@@ -387,6 +398,8 @@ type BoxGate struct {
 	// ReviewBox says the run creates the review box; Review is its model and profile.
 	ReviewBox bool
 	Review    BoxReviewGate
+	// Hosts are the extra hosts this run's boxes may reach and why (box_hosts.go).
+	Hosts BoxHostsGate
 }
 
 func boxRefuse(rule, code, reason string, req BoxRequest) BoxGate {
@@ -523,6 +536,23 @@ func BoxEligible(f BoxFacts, req BoxRequest, launch bool) BoxGate {
 	if refusal, ok := boxCheckProfiles(f, req, g); ok {
 		return refusal
 	}
+	if f.ExtraHostsOff {
+		// The setting switches the extra hosts off for every run: the request says so,
+		// so the run that starts from it reaches only the strict lists.
+		req.NoExtraHosts = true
+		g.Request.NoExtraHosts = true
+	}
+	g.Hosts = boxHostsGate(f, req, g)
+	if code, reason := boxGoTestsBlocked(g.Hosts); code != "" && containsStep(g.Run, BoxTests) {
+		// A Go project's tests that cannot fetch their modules are not run: they would
+		// fail for want of a host, and that is said, never read as a result.
+		g.Run = slices.DeleteFunc(g.Run, func(s BoxStep) bool { return s == BoxTests })
+		g.Skipped = append(g.Skipped, BoxSkip{BoxTests, code, reason})
+		g.RunBox = containsStep(g.Run, BoxDAST)
+		if len(g.Run) == 0 {
+			return boxRefuse("B6", code, "Nothing can run: "+reason, req)
+		}
+	}
 	if req.Sealed && !f.SealedOffered {
 		return boxRefuse("B9", BoxRefusalSealed, "This node does not offer the Sealed isolation class. Untick Sealed to use Vault.", req)
 	}
@@ -650,9 +680,15 @@ func boxCheckProfiles(f BoxFacts, req BoxRequest, g BoxGate) (BoxGate, bool) {
 		}
 	}
 	if g.FetchBox {
+		repoHost := BoxRepoHost(req.RepoURL)
+		_, extra := BoxExtraHostOf(repoHost)
 		switch {
+		case extra && (req.NoExtraHosts || f.ExtraHostsOff):
+			return boxRefuse("B7", BoxRefusalHostOff, "Fetching a repository from "+repoHost+" needs an extra host, and extra hosts are switched off "+BoxHostsOffWhere(f.ExtraHostsOff)+", so "+repoHost+" is not allowed. Turn the extra hosts on to fetch it.", req), true
 		case !f.Fetch.Exists:
 			return boxRefuse("B7", BoxRefusalProfileMissing, "The sandbox profile \""+BoxProfileFetch+"\" does not exist on the node yet. Create it from this plan (it reaches only the git hosts), then plan again.", req), true
+		case extra && !boxHostIn(f.Fetch.Hosts, repoHost):
+			return boxRefuse("B7", BoxRefusalHostMissing, "The sandbox profile \""+BoxProfileFetch+"\" does not reach "+repoHost+". Create profiles in this plan adds it where your organization's network list allows, then plan again.", req), true
 		case !boxHostIn(f.Fetch.Hosts, BoxRepoHost(req.RepoURL)):
 			return boxRefuse("B7", BoxRefusalRepoHost, "The sandbox profile \""+BoxProfileFetch+"\" does not reach "+BoxRepoHost(req.RepoURL)+". Add the host to that profile's network (Terminals, Sandboxes, Profiles), then plan again.", req), true
 		}

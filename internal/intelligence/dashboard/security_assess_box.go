@@ -75,6 +75,7 @@ func boxFactsOf(root string, req secassess.BoxRequest, f dashapi.BoxFacts, runni
 		SealedOffered: f.SealedOffered, PlanMemoryMiB: f.PlanMemoryMiB, MaxRunMinutes: f.MaxRunMinutes, DailyMinutes: f.DailyMinutes,
 		UsedMinutes: f.UsedMinutes, ManifestCount: f.ManifestCount, ManifestBytes: f.ManifestBytes, ManifestExcl: f.ManifestExcluded,
 		ManifestRefused: f.ManifestRefused, ScopeKey: f.ScopeKey, RemoteCloneAllowed: f.RemoteCloneAllowed, RepoHostListed: f.RepoHostListed,
+		GoModules: f.GoModules,
 	}
 	for id, e := range f.Engines {
 		out.Engines[secassess.BoxStep(id)] = secassess.BoxEngineFact{Available: e.Available, Code: e.Code, Reason: e.Reason}
@@ -96,7 +97,11 @@ func (s *Server) boxFacts(ctx context.Context, root string, req secassess.BoxReq
 	}
 	raw := seam.Facts(ctx, dashapi.BoxQuery{Root: root, RepoURL: req.RepoURL, Subdir: req.Subdir})
 	_, running := s.llmrtLiveDeps().LiveRun()
-	return boxFactsOf(root, req, raw, running), raw, true
+	f := boxFactsOf(root, req, raw, running)
+	// The setting is read as it is on disk now, so a change in Settings holds for the
+	// next plan without a restart.
+	f.ExtraHostsOff = !s.securityAssessConfig().Security.Assessments.BoxExtraHosts
+	return f, raw, true
 }
 
 // ---- the plan ----
@@ -166,6 +171,9 @@ type securityAssessBoxPlanJS struct {
 	Review    securityAssessBoxReviewJS `json:"review"`
 	// Measures are the plain sentences about what the run measures and does not.
 	Measures []string `json:"measures"`
+	// ExtraHosts are the hosts beyond the strict lists this run's boxes may reach and
+	// why, or that they are off (secassess/box_hosts.go).
+	ExtraHosts secassess.BoxHostsGate `json:"extra_hosts"`
 	// RemoteCloneAllowed says the node's row lets a box clone a repository.
 	RemoteCloneAllowed bool `json:"remote_clone_allowed"`
 }
@@ -247,6 +255,7 @@ func securityAssessBoxRequestFromQuery(q url.Values) secassess.BoxRequest {
 		AppPort: port, AppPath: strings.TrimSpace(q.Get("app_path")), RunConfirm: flag("run_confirm"), DASTAccept: flag("dast_accept"),
 		RepoURL: strings.TrimSpace(q.Get("repo_url")), Commit: strings.TrimSpace(q.Get("commit")),
 		ReviewModel: strings.TrimSpace(q.Get("review_model")), ReviewConfirm: flag("review_confirm"), Subdir: strings.TrimSpace(q.Get("subdir")),
+		NoExtraHosts: flag("no_extra_hosts"),
 	}
 }
 
@@ -293,7 +302,7 @@ func (s *Server) securityAssessBoxPlan(w http.ResponseWriter, r *http.Request, o
 	block.Scan, block.Run = boxProfileView(secassess.BoxProfileScan, facts.Scan), boxProfileView(secassess.BoxProfileRun, facts.Run)
 	block.Fetch = boxProfileView(secassess.BoxProfileFetch, facts.Fetch)
 	block.Review = s.boxReviewBlock(req, facts, s.boxShowUSD(r.Context()))
-	block.CanOfferProfiles = facts.Connected && s.opts.Box.OfferProfiles != nil && (!facts.Scan.Exists || !facts.Run.Exists || !facts.Fetch.Exists)
+	block.CanOfferProfiles = facts.Connected && s.opts.Box.OfferProfiles != nil && (!facts.Scan.Exists || !facts.Run.Exists || !facts.Fetch.Exists || (!facts.ExtraHostsOff && boxProfilesLackExtraHosts(facts)))
 	block.SealedOffered, block.PlanMemoryMiB, block.DailyMinutes, block.UsedMinutes = facts.SealedOffered, facts.PlanMemoryMiB, facts.DailyMinutes, facts.UsedMinutes
 	block.Upload = securityAssessBoxUploadJS{Files: facts.ManifestCount, Bytes: facts.ManifestBytes, Excluded: facts.ManifestExcl, Refused: facts.ManifestRefused}
 	block.ScopeKey, block.RemoteCloneAllowed = facts.ScopeKey, facts.RemoteCloneAllowed
@@ -330,11 +339,42 @@ func (s *Server) securityAssessBoxPlan(w http.ResponseWriter, r *http.Request, o
 		}
 		block.Steps = append(block.Steps, sj)
 	}
+	block.ExtraHosts = gate.Hosts
+	if block.ExtraHosts.Allowed == nil {
+		// A refused plan has not judged its boxes: it says whether the hosts are on.
+		block.ExtraHosts = secassess.BoxHostsGate{On: !req.NoExtraHosts && !facts.ExtraHostsOff, OffBySetting: facts.ExtraHostsOff, Allowed: []secassess.BoxExtraHost{}}
+	}
 	if gate.OK {
 		block.ScanBox, block.RunBox, block.FetchBox, block.ReviewBox, block.Minutes = gate.ScanBox, gate.RunBox, gate.FetchBox, gate.ReviewBox, gate.Minutes
 		block.Request = gate.Request
 	}
 	writeJSON(w, out)
+}
+
+// boxProfilesLackExtraHosts says an assessment profile on the node lacks an extra
+// host its offer names (made before the organization's network list allowed it):
+// Create profiles then adds it.
+func boxProfilesLackExtraHosts(f secassess.BoxFacts) bool {
+	for _, spec := range secassess.BoxProfileOffers() {
+		var p secassess.BoxProfileFact
+		switch spec.Name {
+		case secassess.BoxProfileRun:
+			p = f.Run
+		case secassess.BoxProfileFetch:
+			p = f.Fetch
+		default:
+			continue
+		}
+		if !p.Exists || p.Network != "limited" {
+			continue
+		}
+		for _, h := range spec.Allow {
+			if _, extra := secassess.BoxExtraHostOf(h); extra && !boxHostListed(p.Hosts, h) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // boxMeasures is the kind's honest limits, in words.
@@ -612,7 +652,12 @@ func (s *Server) securityAssessBoxHeld(r *http.Request, b securityAssessLaunchRe
 			dashapi.PendingLaunchDetail{Label: "Files go to", Value: g.Review.Choice.Provider.Host, Warn: true},
 			dashapi.PendingLaunchDetail{Label: "Model cost", Value: secassess.BoxReviewPlanCost(g.Review.Choice, min(chk.facts.ManifestBytes, int64(secassess.BoxReviewMaxBytes)), priced, in, out, s.boxShowUSD(r.Context()))})
 	}
-	rows = append(rows, dashapi.PendingLaunchDetail{Label: "Box minutes at most", Value: strconv.Itoa(g.Minutes)})
+	extra := g.Hosts.Words
+	if extra == "" {
+		extra = "No extra hosts: every box reaches only its strict list."
+	}
+	rows = append(rows, dashapi.PendingLaunchDetail{Label: "Extra hosts", Value: heldWords(extra, 400), Warn: len(g.Hosts.Allowed) > 0},
+		dashapi.PendingLaunchDetail{Label: "Box minutes at most", Value: strconv.Itoa(g.Minutes)})
 	what := "Observer would copy the project's files into a SandHold sandbox box and scan them there. It starts no agent and uses no model key."
 	if g.Request.RepoURL != "" {
 		what = "Observer would fetch that repository at that commit in a SandHold sandbox box that reaches only the git hosts, copy it into another box and scan it there. It starts no agent and uses no model key."
@@ -674,7 +719,7 @@ func (s *Server) boxExecute(seam *dashapi.Box) func(ctx context.Context, in seca
 		out := seam.Run(ctx, dashapi.BoxRunIn{
 			RunID: in.RunID, Root: in.ProjectRoot, Subdir: in.Request.Subdir, Steps: steps, Sealed: in.Request.Sealed, TestCommand: in.Request.TestCommand,
 			AppStart: in.Request.AppStart, AppPort: in.Request.AppPort, AppPath: in.Request.AppPath, RepoURL: in.Request.RepoURL,
-			Commit: in.Request.Commit, ReviewModel: in.Request.ReviewModel, Nonce: in.Nonce,
+			Commit: in.Request.Commit, ReviewModel: in.Request.ReviewModel, Nonce: in.Nonce, NoExtraHosts: in.Request.NoExtraHosts,
 		}, dashapi.BoxRunHooks{
 			Start: func(step string) {
 				if h.Start != nil {
@@ -689,6 +734,11 @@ func (s *Server) boxExecute(seam *dashapi.Box) func(ctx context.Context, in seca
 			Upload: h.Upload, Boxes: h.Boxes,
 		})
 		res := secassesssvc.BoxExecOut{StopWhy: out.StopWhy, BoxesGone: out.BoxesGone, RefRoot: out.RefRoot, WitnessJSON: map[string]json.RawMessage{}}
+		for _, h := range out.ExtraHosts {
+			if e, ok := secassess.BoxExtraHostOf(h); ok {
+				res.ExtraHosts = append(res.ExtraHosts, e)
+			}
+		}
 		for _, wt := range out.Witness {
 			res.Witness = append(res.Witness, secassess.BoxWitness{Box: wt.Box, Isolation: wt.Isolation, Network: wt.Network, Refused: wt.Refused, Swapped: wt.Swapped, OOM: wt.OOM, Read: wt.Read, Described: wt.Described})
 		}
