@@ -1,13 +1,19 @@
 {
   "name": "targets-starter",
-  "about": "A starter account sees only the tiers it may use (sealed or stronger here), and starter says so: isolation at that tier or stronger, never an open network (an open network asked for gets the starter allow list).",
+  "about": "A Starter account sees only the tiers its grant allows (shared, shielded and sealed by default; Vault after a card check), and starter says so: never an open network (an open network asked for gets the starter allow list).",
   "method": "GET",
   "path": "/v1/targets",
   "status": 200,
   "response": {
     "starter": {
+      "grant": "starter",
       "isolation": "sealed",
-      "openNetwork": false
+      "openNetwork": false,
+      "tiers": [
+        "shared",
+        "shielded",
+        "sealed"
+      ]
     },
     "targets": [
       {
@@ -51,30 +57,30 @@
       {
         "about": {
           "benefits": [
-            "Its own guest kernel in a hardware-virtualised VM (Kata Containers): the strongest separation",
+            "Hardened container: no capabilities, syscall filter, non-root user, read-only /usr",
+            "Full network control: allow list, per-request HTTP rules and credentials injected on the wire",
             "Warm start about <span> from the node's pool"
           ],
           "limits": [
-            "Open network on this node: no allow list is enforced here",
-            "Uses more memory per sandbox",
-            "Cold start about <span>"
+            "Shares the host's kernel",
+            "Cold start about <span> (the egress proxy starts with it)"
           ],
           "maker": "SandHold",
-          "title": "SandHold Vault"
+          "title": "SandHold Shielded"
         },
         "capabilities": {
-          "egressAllowlist": false,
-          "isolation": "microvm",
+          "egressAllowlist": true,
+          "isolation": "container",
           "pty": true,
-          "runtime": "Kata Containers (Cloud Hypervisor microVM)",
-          "separateKernel": true
+          "runtime": "runc",
+          "separateKernel": false
         },
         "confirmedAt": "<time>",
         "heavy": true,
-        "id": "kata",
+        "id": "runc",
         "kind": "local",
         "limits": {},
-        "name": "kata",
+        "name": "runc",
         "product": "sandhold",
         "sandboxes": 0,
         "scope": "sb",
@@ -83,9 +89,9 @@
           "memory": "1Gi"
         },
         "state": "active",
-        "tier": "vault",
-        "tierMeans": "its own kernel in a virtual machine",
-        "tierRank": 4
+        "tier": "shielded",
+        "tierMeans": "a hardened container on the host's kernel",
+        "tierRank": 2
       }
     ],
     "tiers": [

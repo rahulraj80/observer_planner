@@ -12,8 +12,8 @@
     "cardCheck": "none",
     "credit": {
       "expiredUsd": 0,
-      "leftUsd": 80,
-      "starterUsd": 80,
+      "leftUsd": 10,
+      "starterUsd": 10,
       "topUpsUsd": 0,
       "usedUsd": 0
     },
