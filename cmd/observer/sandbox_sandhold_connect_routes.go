@@ -132,7 +132,7 @@ type sandholdFlowView struct {
 	SameNode  bool   `json:"same_node,omitempty"`
 	OpenPage  bool   `json:"open_page,omitempty"`
 	ExpiresAt string `json:"expires_at,omitempty"`
-	// Offer is the node's first-month offer, in its words.
+	// Offer is the node's free offer, in its words.
 	Offer   []string `json:"offer,omitempty"`
 	Message string   `json:"message,omitempty"`
 	Fix     string   `json:"fix,omitempty"`

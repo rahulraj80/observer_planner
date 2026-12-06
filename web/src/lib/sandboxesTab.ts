@@ -264,7 +264,7 @@ export function planRefreshDue(lastMs: number, nowMs: number, visible: boolean):
 
 /**
  * planRefusedSince says whether a SandHold launch was refused after the
- * plan was last read (a card needed, the free month over, a refused
+ * plan was last read (a card needed, the Starter credit ended, a refused
  * create of any kind): the node's answer may have changed the plan.
  * Without a time the plan was read, any refused launch counts.
  */

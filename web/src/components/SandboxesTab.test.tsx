@@ -125,29 +125,31 @@ test("places: this machine's rows in SandHold's words, the node, and how to conn
   assert.doesNotMatch(html, /Runs cannot go there yet/);
 });
 
-test("places: the first-month offer before connecting, and the account's plan after", () => {
+test("places: the free offer before connecting, and the account's plan after", () => {
   const offer =
-    "First month free on SandHold: 30 days at no charge, up to $80 of use.";
+    "Start free with no card: $10 of credit for 14 days. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included.";
   const none = renderToStaticMarkup(
     <PlacesView
       probe={probe}
       place={{ ...connected, connected: false, offers: [], offer }}
     />,
   );
-  assert.match(none, /First month free on SandHold: 30 days at no charge/);
+  assert.match(none, /Start free with no card: \$10 of credit for 14 days/);
   assert.match(none, /create your account with a passkey/);
   assert.match(none, /sandhold-sb\.dynv6\.net:48000/);
   const plan = {
-    summary:
-      "First month free: 28 days left (until 9 Dec 2026), up to $80 of use; 2 of 5 sandboxes left without a card.",
+    summary: "Starter: $7.50 of credit left, 12 days left (until 9 Dec 2026).",
+    grant: "starter",
+    grant_until: "2026-12-09T00:00:00Z",
     in_free_month: true,
     days_left: 28,
     card_gate: true,
-    skips_left: 2,
-    card_skips: 5,
+    skips_left: 0,
+    card_skips: 0,
     card_needed: false,
     card: "none",
-    card_line: "2 of 5 sandboxes left before a card is needed",
+    card_line:
+      "Add a card for a verified month (checked with a $1 charge, refunded at once): up to $80 of use in your first 30 days, Vault included, at https://sandhold.example.com/app/#/billing.",
     expect: "The $1.00 card check is refunded at once.",
     add_card_url: "https://sandhold.example.com/app/#/billing",
   };
@@ -158,8 +160,8 @@ test("places: the first-month offer before connecting, and the account's plan af
       onRefreshPlan={() => {}}
     />,
   );
-  assert.match(ok, /28 days left/);
-  assert.match(ok, /2 of 5 sandboxes left before a card/);
+  assert.match(ok, /12 days left/);
+  assert.match(ok, /Add a card for a verified month/);
   assert.match(ok, /What to expect: The \$1\.00 card check is refunded at once\./);
   assert.match(
     ok,
@@ -176,13 +178,13 @@ test("places: the first-month offer before connecting, and the account's plan af
           ...plan,
           card_needed: true,
           skips_left: 0,
-          card_line: "Add a card to start more sandboxes",
+          card_line: "Your Starter credit has ended. Add a card to keep going",
         },
       }}
     />,
   );
   assert.match(needed, /p-2 border-warn/);
-  assert.match(needed, /Add a card to start more sandboxes/);
+  assert.match(needed, /Your Starter credit has ended/);
   // A card page on another site is never linked.
   const elsewhere = renderToStaticMarkup(
     <PlacesView

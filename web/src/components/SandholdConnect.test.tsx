@@ -21,7 +21,8 @@ const none: SandholdPlace = {
   connect_command: "observer sandbox connect",
   confirm_token: "t",
   default_node: "https://sandhold-sb.dynv6.net:48000",
-  offer: "First month free on SandHold. Press Connect to see this node's own offer, including whether it asks for a card and when.",
+  offer:
+    "Start free with no card: $10 of credit for 14 days. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included. Press Connect to see this node's own offer.",
 };
 
 test("not connected: Connect, another node, and where it goes", () => {
@@ -55,7 +56,7 @@ test("waiting: the code, the approval page and Stop", () => {
           page: "https://sandhold-sb.dynv6.net:48000/app/#/device?code=BCDF-GHJK",
           same_node: true,
           open_page: true,
-          offer: ["New to SandHold? First month free: no card needed to start."],
+          offer: ["New to SandHold? Start free with no card: $10 of credit for 14 days."],
         },
       }}
     />,
@@ -64,7 +65,7 @@ test("waiting: the code, the approval page and Stop", () => {
   assert.match(html, /BCDF-GHJK<\/span>/);
   assert.match(html, /Open the approval page/);
   assert.match(html, /href="https:\/\/sandhold-sb\.dynv6\.net:48000\/app\/#\/device\?code=BCDF-GHJK"/);
-  assert.match(html, /no card needed to start/, "the node's own offer is shown");
+  assert.match(html, /Start free with no card/, "the node's own offer is shown");
   assert.match(html, />Stop</);
   assert.doesNotMatch(html, /not under/);
 });
@@ -121,6 +122,6 @@ test("the card for an org connection says no key is kept", () => {
 test("not connected, the card shows the offer and Connect", () => {
   const html = renderToStaticMarkup(<NodePlace place={none} />);
   assert.match(html, /No node is connected/);
-  assert.match(html, /First month free on SandHold/);
+  assert.match(html, /Start free with no card/);
   assert.match(html, />Connect</);
 });

@@ -19,7 +19,7 @@ import (
 // (runSandholdConnect, which prints) and the dashboard's Connect button
 // (sandbox_sandhold_connect_routes.go, which runs it in the daemon and shows
 // the code on the SandHold card). Both pick the node the same way
-// (sandholdConnectNode), read the node's first-month offer the same way
+// (sandholdConnectNode), read the node's free offer the same way
 // (sandholdNodeOffer), and keep what an approval gives the same way
 // (sandholdSignInKeep): the key in the keystore, the connection record
 // beside it, the old key revoked.
@@ -186,7 +186,7 @@ func sandholdConnectTarget(deps sandholdDeps, raw string, saved *sandhold.Creden
 	if strings.TrimSpace(raw) == "" {
 		// No node named: SandHold's public node (or the one
 		// SANDHOLD_DEFAULT_URL names), where a person signs up in the
-		// same browser step and the first month is free.
+		// same browser step and starts on Starter with no card.
 		raw, defaulted = sandhold.DefaultNode, true
 		if deps.lookupEnv != nil {
 			if v, ok := deps.lookupEnv(sandhold.EnvDefaultURL); ok && strings.TrimSpace(v) != "" {
@@ -242,14 +242,14 @@ func sandholdPrintConnected(out io.Writer, node, where string, conn sandhold.Con
 			fmt.Fprintf(out, "  %s\n", o.Line())
 		}
 		if conn.Starter != nil && !conn.Starter.OpenNetwork {
-			fmt.Fprintf(out, "  (Your account's starter limits: %s or stronger, and an allow list of package sources and model APIs, never the whole internet.)\n", sandhold.TierTitle(conn.Starter.Isolation))
+			fmt.Fprintf(out, "  (Your account's Starter limits: %s or stronger, and an allow list of package sources and model APIs, never the whole internet.)\n", sandhold.TierTitle(conn.Starter.Isolation))
 		}
 	}
 	fmt.Fprintln(out, "\nThe node appears in Observer's sandbox backends as \"sandhold\" (observer sandbox status --backend sandhold).")
 	fmt.Fprintln(out, "Next: Use SandHold on Terminals > Sandboxes (or `observer sandbox use sandhold`) makes New Terminal start on it. Before its first run, agree to what is sent to the node: `observer sandbox hosted consent sandhold --workspace <project folder>`.")
 }
 
-// sandholdNodeOffer is the node's first-month offer, in its words, as the
+// sandholdNodeOffer is the node's free offer, in its words, as the
 // lines shown before the browser step (best effort: a node without
 // self-serve sign-up, or one that does not answer quickly, gives none).
 func sandholdNodeOffer(ctx context.Context, node string) []string {

@@ -391,9 +391,9 @@ func newSandboxConnectCmd() *cobra.Command {
 			"The key the node then gives is kept in this machine's keychain and sent only to that node. Observer prints who you\n" +
 			"are signed in as and which isolation the node offers. SANDHOLD_URL and SANDHOLD_API_KEY, when set, win over it (CI).\n\n" +
 			"With no node named (and none saved or in SANDHOLD_URL), it connects to SandHold's public node, " + sandhold.DefaultNode + "\n" +
-			"(SANDHOLD_DEFAULT_URL names another): it shows the first-month offer, and on the page that opens a new person creates an\n" +
-			"account with a passkey and approves this machine in the same step. Observer then prints the account's plan (days left,\n" +
-			"sandboxes left before a card, where to add one).",
+			"(SANDHOLD_DEFAULT_URL names another): it shows the node's free offer (Starter with no card, then a verified month after\n" +
+			"a card check), and on the page that opens a new person creates an account with a passkey and approves this machine in\n" +
+			"the same step. Observer then prints the account's plan (its credit and limits, and where to add a card).",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			deps, err := sandholdDefaultDeps(cfgPath)

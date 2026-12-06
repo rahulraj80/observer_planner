@@ -268,7 +268,7 @@ func TestSandholdDashboardRefusalScrubsTheKey(t *testing.T) {
 	}
 }
 
-// TestSandholdDashboardPlan: the account's first-month offer is kept at
+// TestSandholdDashboardPlan: the account's free offer is kept at
 // connect and shown in the place view; the refresh reads it from the node
 // only with the confirm token, and keeps it.
 func TestSandholdDashboardPlan(t *testing.T) {
@@ -306,7 +306,7 @@ func TestSandholdDashboardNotConnected(t *testing.T) {
 	})
 	code, body := sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold", "", "")
 	if code != 200 || !strings.Contains(body, `"connected":false`) || !strings.Contains(body, `"component_active":false`) || !strings.Contains(body, `"offers":[]`) ||
-		!strings.Contains(body, `"offer":"First month free on SandHold`) || !strings.Contains(body, `"default_node":"https://`) {
+		!strings.Contains(body, `"offer":"Start free with no card: $10 of credit for 14 days.`) || !strings.Contains(body, `"default_node":"https://`) {
 		t.Fatalf("place view %d %s", code, body)
 	}
 	code, body = sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold/advise", "", strings.Repeat("ef", 32))

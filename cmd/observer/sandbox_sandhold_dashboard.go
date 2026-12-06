@@ -43,18 +43,21 @@ const sandholdAdviseTimeout = 20 * time.Second
 // a new person signs up in the same browser step.
 const sandholdConnectCommand = "observer sandbox connect"
 
-// sandholdOfferText is shown before connecting. The node's own offer (its
-// numbers, and whether and when it asks for a card) is read at connect
-// (sandholdNodeOffer) and shown on the card then: it changes with the node
-// (individuals start with no card while SandHold's charges are dummy,
-// 2026-11-28), so none of it is written here.
-const sandholdOfferText = "First month free on SandHold. Press Connect to see this node's own offer, including whether it asks for a card and when."
+// sandholdOfferText is shown before connecting: SandHold's free offer as
+// its defaults (the canonical short form, 2026-12-06). Every amount is the
+// node's own setting, so the node's live offer is read at connect
+// (sandholdNodeOffer) and shown on the card then.
+const sandholdOfferText = "Start free with no card: $10 of credit for 14 days. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included. Press Connect to see this node's own offer."
 
 // sandholdPlanView is where the connected account stands in the
-// first-month offer, as the node last said (at connect, or the panel's
+// free offer, as the node last said (at connect, or the panel's
 // refresh). Nil for an org without the offer.
 type sandholdPlanView struct {
-	Summary     string `json:"summary"`
+	Summary string `json:"summary"`
+	// Grant is the grant the account is on: "starter", "verified" or ""
+	// (none, or a node older than the Starter offer).
+	Grant       string `json:"grant,omitempty"`
+	GrantUntil  string `json:"grant_until,omitempty"`
 	InFreeMonth bool   `json:"in_free_month"`
 	DaysLeft    int    `json:"days_left"`
 	FreeUntil   string `json:"free_until,omitempty"`
@@ -66,11 +69,12 @@ type sandholdPlanView struct {
 	Card string `json:"card"`
 	// CardLine is what the person may do about a card ("" when nothing).
 	CardLine string `json:"card_line,omitempty"`
-	// FreeLimits names the limits the node puts on free use ("" when the
-	// node did not send them).
+	// FreeLimits names the limits of the account's grant (Starter or the
+	// verified month), or an older node's limits on free use ("" when the
+	// node sent neither).
 	FreeLimits string `json:"free_limits,omitempty"`
-	// Expect is what to expect at the card check, or from the free
-	// sandboxes on a node with billing off ("" when nothing to add).
+	// Expect is what to expect, in the node's words (at the card check,
+	// or on a node with billing off; "" when nothing to add).
 	Expect     string `json:"expect,omitempty"`
 	BillingOff bool   `json:"billing_off,omitempty"`
 	AddCardURL string `json:"add_card_url,omitempty"`
@@ -82,11 +86,14 @@ func sandholdPlanOf(p *sandhold.Plan) *sandholdPlanView {
 		return nil
 	}
 	v := &sandholdPlanView{
-		Summary: sandhold.PlainLine(p.Summary), InFreeMonth: p.InFreeMonth, DaysLeft: p.DaysLeft,
+		Summary: sandhold.PlainLine(p.Summary), Grant: sandhold.PlainLine(p.Grant), InFreeMonth: p.InFreeMonth, DaysLeft: p.DaysLeft,
 		CardGate: p.CardGate, SkipsLeft: p.SkipsLeft, CardSkips: p.CardSkips, CardNeeded: p.CardNeeded,
 		Card: sandhold.PlainLine(p.Card), CardLine: sandhold.PlainLine(p.CardLine()),
 		FreeLimits: sandhold.PlainLine(p.LimitsLine()),
 		Expect:     sandhold.PlainLine(p.ExpectLine()), BillingOff: p.BillingOff, AddCardURL: sandhold.PlainLine(p.AddCardURL),
+	}
+	if p.GrantUntil != nil {
+		v.GrantUntil = p.GrantUntil.UTC().Format(time.RFC3339)
 	}
 	if p.FreeUntil != nil {
 		v.FreeUntil = p.FreeUntil.UTC().Format(time.RFC3339)
@@ -142,7 +149,7 @@ type sandholdPlaceView struct {
 	ConfirmToken    string `json:"confirm_token"`
 	// DefaultNode is where the connect command goes with no node named.
 	DefaultNode string `json:"default_node"`
-	// Offer is the first-month offer, shown while nothing is connected.
+	// Offer is the free offer, shown while nothing is connected.
 	Offer string `json:"offer,omitempty"`
 	// Plan is the connected account's offer state (nil without one).
 	Plan *sandholdPlanView `json:"plan,omitempty"`
@@ -313,7 +320,7 @@ func sandholdGetConfirmed(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // sandholdPlanHandler serves GET /api/terminal/sandbox/sandhold/plan: the
-// account's first-month offer, read from the node now (the panel's
+// account's free offer, read from the node now (the panel's
 // refresh button) and kept in the connection record.
 func sandholdPlanHandler(w http.ResponseWriter, r *http.Request) {
 	if !sandholdGetConfirmed(w, r) {

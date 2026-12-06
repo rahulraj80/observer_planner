@@ -88,7 +88,7 @@ export type SandholdPlace = {
   confirm_token: string;
   /** Where the connect command goes with no node named. */
   default_node?: string;
-  /** The first-month offer, while nothing is connected. */
+  /** The free offer, while nothing is connected. */
   offer?: string;
   plan?: SandholdPlan;
   /** How this machine reaches the node: "key", "org" or "env". */
@@ -104,9 +104,12 @@ export type SandholdPlace = {
   use?: SandholdUseView;
 };
 
-/** The connected account's first-month offer, as the node last said. */
+/** The connected account's free offer, as the node last said. */
 export type SandholdPlan = {
   summary: string;
+  /** "starter", "verified" or absent (none, or an older node). */
+  grant?: string;
+  grant_until?: string;
   in_free_month: boolean;
   days_left: number;
   free_until?: string;
@@ -116,9 +119,9 @@ export type SandholdPlan = {
   card_needed: boolean;
   card: string;
   card_line?: string;
-  /** What to expect at the card check (or from free sandboxes, billing off). */
+  /** What to expect, in the node's words (card check, or billing off). */
   expect?: string;
-  /** The limits the node puts on free use, in its words. */
+  /** The limits of the account's grant (Starter or verified month). */
   free_limits?: string;
   billing_off?: boolean;
   add_card_url?: string;
@@ -290,8 +293,8 @@ function BackendList({
   );
 }
 
-/** PlanView is the account's first-month offer: days left, sandboxes
- * left before a card, and where to add one (only on the node's own page). */
+/** PlanView is the account's free offer: its credit and limits, and where
+ * to add a card for a verified month (only on the node's own page). */
 export function PlanView({
   plan,
   node,
@@ -332,16 +335,19 @@ export function PlanView({
         <p className="text-[11px] text-fg-3">{plan.free_limits}</p>
       )}
       <div className="flex flex-wrap items-center gap-2 text-[11px] text-fg-3">
-        {addCard && plan.card !== "checked" && plan.card_gate && (
-          <a
-            className="text-accent hover:underline"
-            href={addCard}
-            target="_blank"
-            rel="noreferrer noopener"
-          >
-            Add a card
-          </a>
-        )}
+        {addCard &&
+          plan.card !== "checked" &&
+          !plan.billing_off &&
+          (plan.card_gate || plan.grant === "starter") && (
+            <a
+              className="text-accent hover:underline"
+              href={addCard}
+              target="_blank"
+              rel="noreferrer noopener"
+            >
+              Add a card
+            </a>
+          )}
         {plan.checked_at && <span>As of {dateText(plan.checked_at)}.</span>}
         {onRefresh && (
           <button

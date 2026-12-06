@@ -218,28 +218,41 @@ func TestSandholdConnect(t *testing.T) {
 	}
 }
 
+// sandholdTestStarter and sandholdTestVerified are a node's free grants
+// at SandHold's defaults (2026-12-06).
+var (
+	sandholdTestStarter = map[string]any{
+		"kind": "starter", "creditUsd": 10, "days": 14, "tiers": []string{"shared", "shielded", "sealed"}, "network": "allowlist",
+		"maxRunMinutes": 30, "cpu": "1", "memory": "2Gi", "disk": "10Gi", "atOnce": 2, "perDay": 20,
+		"cpuThrottle": map[string]any{"abovePercent": 80, "afterMinutes": 10, "toPercent": 25},
+	}
+	sandholdTestVerified = map[string]any{
+		"kind": "verified", "creditUsd": 80, "days": 30, "tiers": []string{"shared", "shielded", "sealed", "vault"}, "network": "per_domain",
+		"maxRunMinutes": 120, "cpu": "2", "memory": "4Gi", "disk": "20Gi", "atOnce": 4,
+	}
+)
+
 // TestSandholdConnectDefaultNodeAndOffer: with no node named, connect goes
-// to the default node (SANDHOLD_DEFAULT_URL here), shows its first-month
-// offer before the browser step, and keeps and prints the account's plan.
+// to the default node (SANDHOLD_DEFAULT_URL here), shows its free offer
+// (Starter, then a verified month) before the browser step, and keeps and
+// prints the account's plan.
 func TestSandholdConnectDefaultNodeAndOffer(t *testing.T) {
 	deps, opened := sandholdTestDeps(t)
 	f := newSandholdFakeNode(t, "key_1", "")
 	f.signup = map[string]any{
 		"selfServe": true, "signupClosed": true, "inviteAccepted": true,
 		"offer": map[string]any{
-			"freeDays": 30, "allowanceUsd": 80, "cardSkips": 5, "cardCheckUsd": 1,
-			"expect": "The $1.00 card check is refunded at once. Nothing is charged in your free month.",
+			"freeDays": 30, "allowanceUsd": 80, "cardSkips": 0, "cardCheckUsd": 1,
+			"starter": sandholdTestStarter, "verified": sandholdTestVerified,
+			"expect": "The $1.00 card check is refunded at once. Nothing is charged on Starter or in your verified month.",
 		},
 	}
 	f.plan = map[string]any{
-		"freeDays": 30, "inFreeMonth": true, "daysLeft": 30, "allowanceUsd": 80, "cardGate": true, "cardSkips": 5,
-		"sandboxesCreated": 0, "skipsLeft": 5, "card": "none", "cardCheckUsd": 1, "addCardUrl": f.srv.URL + "/app/#/billing",
+		"freeDays": 30, "inFreeMonth": true, "daysLeft": 30, "allowanceUsd": 80, "cardGate": true, "cardSkips": 0,
+		"sandboxesCreated": 0, "skipsLeft": 0, "card": "none", "cardCheckUsd": 1, "addCardUrl": f.srv.URL + "/app/#/billing",
+		"grant": "starter", "grantUntil": "2026-12-20T00:00:00Z", "starter": sandholdTestStarter, "verified": sandholdTestVerified,
 		"expect":  "The $1.00 card check is refunded at once. After that, your card is charged $20 each time your balance falls below $5.",
-		"summary": "First month free: 30 days left (until 11 Dec 2026), up to $80 of use; 5 of 5 sandboxes left without a card.",
-		"freeLimits": map[string]any{
-			"kind": "free", "maxRunMinutes": 30, "cpu": "2", "memory": "4Gi", "disk": "10Gi",
-			"network": "allowlist", "atOnce": 2, "perDay": 20,
-		},
+		"summary": "Starter: $10.00 of credit left, until 20 Dec 2026.",
 	}
 	deps.lookupEnv = func(k string) (string, bool) {
 		if k == sandhold.EnvDefaultURL {
@@ -253,29 +266,31 @@ func TestSandholdConnectDefaultNodeAndOffer(t *testing.T) {
 	}
 	for _, want := range []string{
 		"No node given: connecting to SandHold at " + f.srv.URL,
-		"New to SandHold? First month free: 30 days at no charge, up to $80 of use. No card needed for your first 5 sandboxes",
+		"New to SandHold? Start free with no card: $10 of credit for 14 days. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included.",
 		"by invitation for now",
-		"Plan: First month free: 30 days left",
-		"Add a card any time at " + f.srv.URL + "/app/#/billing",
-		"Free use: each sandbox up to 30 min, 2 vCPU, 4 GiB memory, 10 GiB disk, 2 at a time, 20 a day.",
-		"What to expect: The $1.00 card check is refunded at once. Nothing is charged in your free month.",
+		"Plan: Starter: $10.00 of credit left, until 20 Dec 2026.",
+		"Add a card for a verified month (checked with a $1 charge, refunded at once): up to $80 of use in your first 30 days, Vault included, at " + f.srv.URL + "/app/#/billing.",
+		"Starter: $10 of credit until 20 Dec 2026; Shared, Shielded and Sealed, 2 at a time, up to 1 vCPU and 2 GiB each, 30 minutes per sandbox, 20 a day, allow-list network.",
+		"What to expect: The $1.00 card check is refunded at once. Nothing is charged on Starter or in your verified month.",
 		"  What to expect: The $1.00 card check is refunded at once. After that, your card is charged $20 each time your balance falls below $5.",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
 	}
-	if n := strings.Count(out.String(), "5 of 5 sandboxes left"); n != 1 {
-		t.Errorf("the sandboxes-left line appears %d times:\n%s", n, out.String())
+	for _, banned := range []string{"sandboxes left", "First month free", "free month", "5 sandboxes"} {
+		if strings.Contains(out.String(), banned) {
+			t.Errorf("output says %q:\n%s", banned, out.String())
+		}
 	}
-	if strings.Index(out.String(), "First month free: 30 days at") > strings.Index(out.String(), "approve this machine") {
+	if strings.Index(out.String(), "Start free with no card") > strings.Index(out.String(), "approve this machine") {
 		t.Errorf("the offer came after the browser step:\n%s", out.String())
 	}
 	if len(*opened) != 1 {
 		t.Errorf("browser opened %v", *opened)
 	}
 	conn, err := sandholdLoadConnection(deps.observerDir)
-	if err != nil || conn == nil || conn.Plan == nil || conn.Plan.SkipsLeft != 5 || conn.Plan.CheckedAt.IsZero() {
+	if err != nil || conn == nil || conn.Plan == nil || conn.Plan.Grant != sandhold.GrantStarter || conn.Plan.Starter == nil || conn.Plan.CheckedAt.IsZero() {
 		t.Fatalf("connection %+v %v", conn, err)
 	}
 
@@ -708,7 +723,7 @@ func TestSandholdConnectStarterInWords(t *testing.T) {
 	if !strings.Contains(o, "Connected to "+f.srv.URL+" as Dana Example (dana@example.test), your own account.") || strings.Contains(o, "u_23e9") || strings.Contains(o, "org_5e87") {
 		t.Errorf("connect named ids, not the person:\n%s", o)
 	}
-	if strings.Contains(o, "Shared (") || !strings.Contains(o, "Sealed (its own user-space kernel)") || strings.Contains(o, "network none, limited, open") || !strings.Contains(o, "starter limits: Sealed or stronger") {
+	if strings.Contains(o, "Shared (") || !strings.Contains(o, "Sealed (its own user-space kernel)") || strings.Contains(o, "network none, limited, open") || !strings.Contains(o, "Starter limits: Sealed or stronger") {
 		t.Errorf("connect offered beyond the starter limits:\n%s", o)
 	}
 	v := sandholdPlace(deps.observerDir, time.Now())

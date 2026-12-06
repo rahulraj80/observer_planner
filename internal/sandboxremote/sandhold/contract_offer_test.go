@@ -20,7 +20,8 @@ func TestContractSignupOffer(t *testing.T) {
 	if err != nil || info == nil || !info.SelfServe || !info.SignupClosed || !info.InviteAccepted || info.Offer == nil {
 		t.Fatalf("signup %+v %v", info, err)
 	}
-	want := "First month free: 30 days at no charge, up to $80 of use. No card needed for your first 5 sandboxes; after that a card is checked with a $1.00 charge, refunded at once."
+	// This vector predates the Starter offer: the older node's terms.
+	want := "Free for your first 30 days: up to $80 of use. This node lets you start 5 sandboxes before it checks a card with a $1 charge, refunded at once."
 	if got := info.Offer.Line(); got != want {
 		t.Errorf("line %q, want %q", got, want)
 	}

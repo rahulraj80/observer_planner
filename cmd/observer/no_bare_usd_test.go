@@ -82,8 +82,8 @@ var noBareUSDAllow = map[string]noBareUSDEntry{
 		"dollar figure only when the caller passes usd, which the dashboard takes from the developer cost display " +
 		"(statuslineCostDisplay: tokens unless the display is established as dollars) at the plan, the held card, the run's row " +
 		"and, persisted on the run's record at launch (BoxDoc.ShowUSD), the report; under token usage they say paid or free and the tokens."},
-	"internal/sandboxremote/sandhold/offer.go": {reason: "SandHold's own plan terms (first month free up to a dollar allowance, " +
-		"a refundable card check), the node's price list, not a developer's coding spend."},
+	"internal/sandboxremote/sandhold/offer.go": {reason: "SandHold's own plan terms (the Starter credit, the verified month's " +
+		"allowance, a refundable card check), the node's price list, not a developer's coding spend."},
 	"cmd/observer/admission.go": {reason: "Plane A admission caps (observer obs admission): an admin-hosted app's " +
 		"authored dollar caps, not a developer's coding spend."},
 	"cmd/observer/obs_traces.go": {reason: "Plane A app traces (observer obs traces): the recorded model spend of " +
