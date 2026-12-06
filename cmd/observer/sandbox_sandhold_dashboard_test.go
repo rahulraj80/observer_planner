@@ -268,21 +268,25 @@ func TestSandholdDashboardRefusalScrubsTheKey(t *testing.T) {
 	}
 }
 
-// TestSandholdDashboardPlan: the account's free offer is kept at
-// connect and shown in the place view; the refresh reads it from the node
-// only with the confirm token, and keeps it.
+// TestSandholdDashboardPlan: the account's free offer (the node's Starter
+// grant, wiki free-offer-canonical-text) is kept at connect and shown in the
+// place view; the refresh reads it from the node only with the confirm
+// token, and keeps it.
 func TestSandholdDashboardPlan(t *testing.T) {
 	_, node := sandholdDashEnv(t, false)
 	code, body := sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold", "", "")
-	if code != 200 || !strings.Contains(body, `"skips_left":5`) || !strings.Contains(body, `"days_left":28`) || strings.Contains(body, `"offer":"`) ||
-		!strings.Contains(body, `"add_card_url":"`+node+`/app/#/billing"`) || !strings.Contains(body, "5 of 5 sandboxes left before a card is needed") {
+	if code != 200 || !strings.Contains(body, `"grant":"starter"`) || !strings.Contains(body, `"days_left":12`) || strings.Contains(body, `"offer":"`) ||
+		!strings.Contains(body, `"add_card_url":"`+node+`/app/#/billing"`) ||
+		!strings.Contains(body, "Starter: $10 of credit until 9 Dec 2026; Sealed, 2 at a time, up to 1 vCPU and 2 GiB each") ||
+		!strings.Contains(body, "Add a card for a verified month (checked with a $1 charge, refunded at once): up to $80 of use in your first 30 days, Vault included") ||
+		strings.Contains(body, "before a card is needed") {
 		t.Fatalf("place view %d %s", code, body)
 	}
 	if code, _ := sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold/plan", "", ""); code != http.StatusForbidden || sandholdOfferCalls.Load() != 1 {
 		t.Fatalf("plan without the confirm token: %d, node calls %d (want only connect's)", code, sandholdOfferCalls.Load())
 	}
 	code, body = sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold/plan", "", strings.Repeat("ab", 32))
-	if code != 200 || !strings.Contains(body, `"skips_left":5`) || !strings.Contains(body, `"checked_at":"`) || strings.Contains(body, sandholdTestKey) {
+	if code != 200 || !strings.Contains(body, `"grant":"starter"`) || !strings.Contains(body, `"checked_at":"`) || strings.Contains(body, sandholdTestKey) {
 		t.Fatalf("plan %d %s", code, body)
 	}
 	if sandholdOfferCalls.Load() != 2 {
