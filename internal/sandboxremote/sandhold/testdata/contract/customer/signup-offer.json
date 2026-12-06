@@ -8,6 +8,20 @@
     "closedReason": "Sign-up is closed: this node runs in test mode and takes no real customers yet. If an operator sent you a sign-up invite, enter its code.",
     "emailVerified": false,
     "inviteAccepted": true,
+    "legal": {
+      "dpa": {
+        "url": "/legal/dpa",
+        "version": "<day>-draft"
+      },
+      "privacy": {
+        "url": "/legal/privacy",
+        "version": "<day>-draft"
+      },
+      "terms": {
+        "url": "/legal/terms",
+        "version": "<day>-draft"
+      }
+    },
     "offer": {
       "allowanceUsd": 80,
       "billingOff": false,
