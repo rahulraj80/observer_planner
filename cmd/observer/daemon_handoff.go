@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -146,26 +148,91 @@ func isDBIdentityRefusal(resp *http.Response, want string) bool {
 // permission are the route's own by construction. the dashboardWebParity table maps every
 // registered route to its verb; daemon_handoff_test.go fails when one has none.
 //
-// Exit codes (every verb here, and `observer api`):
+// Exit codes (every verb here, `observer api` and the `observer cloud`
+// console verbs; the scheme shctl uses, plus 6):
 //
 //	0  the daemon answered 2xx; its JSON body is on stdout
-//	1  refused or failed: the daemon answered non-2xx (body on stdout, status
-//	   on stderr), or no daemon serves this database
+//	1  error: a local failure, or an answer outside the classes below (a 400
+//	   or 422 bad request: the body on stdout, the status on stderr)
 //	2  usage: a missing argument, a bad flag value, a mutation without --yes
+//	3  not found: HTTP 404 (or 410)
+//	4  refused: HTTP 401, 403, 409, 423 or 429 (signed out, forbidden, a
+//	   policy refusal such as a component gate, the box-caller refusal or a
+//	   conflict), or the daemon now serves another database
+//	5  upstream failure: HTTP 5xx, or the daemon/server did not answer
+//	   (connection refused, timeout, no daemon serves this database)
 //	6  held: the daemon attributed the request to an agent and holds the launch
 //	   for a human's confirm (HTTP 202, code confirm_required); nothing ran yet.
 //	   The same code `observer launch` uses for a held launch.
 
 // Exit codes of the daemon-backed verbs.
 const (
-	dashExitOK     = 0
-	dashExitFailed = 1
-	dashExitUsage  = 2
+	dashExitOK       = 0
+	dashExitFailed   = 1
+	dashExitUsage    = 2
+	dashExitNotFound = 3
+	dashExitRefused  = 4
+	dashExitUpstream = 5
 	// dashExitHeld is launchExitPending's value (launch_cli.go, which a build
 	// without terminals leaves out): a launch route answered 202
 	// confirm_required, so no agent has started.
 	dashExitHeld = 6
 )
+
+// dashExitCodesHelp is the exit-code paragraph of every verb's help.
+const dashExitCodesHelp = "Exit codes: 0 ok, 1 error, 2 usage, 3 not found (HTTP 404), 4 refused\n" +
+	"(HTTP 401/403/409, a policy refusal), 5 upstream failure (5xx, the daemon or\n" +
+	"server did not answer), 6 held for a human's confirm (a launch an agent asked\n" +
+	"for; nothing started). The HTTP status is on stderr, the answer on stdout."
+
+// dashExitForStatus maps a non-2xx HTTP status onto the exit code.
+func dashExitForStatus(status int) int {
+	switch {
+	case status == http.StatusNotFound || status == http.StatusGone:
+		return dashExitNotFound
+	case status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusConflict ||
+		status == http.StatusLocked || status == http.StatusTooManyRequests:
+		return dashExitRefused
+	case status >= 500:
+		return dashExitUpstream
+	case status >= 200 && status < 300:
+		return dashExitOK
+	}
+	return dashExitFailed
+}
+
+// dashCallError is a failed call that carries its exit code (dashCall's
+// errors: no daemon or no answer is upstream, a database mismatch refused).
+type dashCallError struct {
+	code int
+	err  error
+}
+
+func (e *dashCallError) Error() string { return e.err.Error() }
+func (e *dashCallError) Unwrap() error { return e.err }
+
+// dashErrExit is the exit code of a call that got no HTTP answer: the code a
+// dashCallError carries, 5 for a transport failure (refused, reset, timeout,
+// unreachable), else 1.
+func dashErrExit(err error) int {
+	var ce *dashCallError
+	if errors.As(err, &ce) {
+		return ce.code
+	}
+	var ue *url.Error
+	var ne net.Error
+	if errors.As(err, &ue) || errors.As(err, &ne) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return dashExitUpstream
+	}
+	return dashExitFailed
+}
+
+// dashCallFailed prints a call that got no answer and returns its exit code.
+func dashCallFailed(cmd *cobra.Command, err error) error {
+	fmt.Fprintf(cmd.ErrOrStderr(), "observer: %v\n", err)
+	return exitErr(dashErrExit(err))
+}
 
 // dashCallTimeout bounds one daemon request (a scan or a sync started from a
 // verb answers with a job id, never by running to completion inline).
@@ -198,7 +265,7 @@ var dashCall = func(ctx context.Context, configPath, method, path string, body [
 		if reason == "" {
 			reason = "nothing listens at " + strings.TrimPrefix(t.Base, "http://")
 		}
-		return dashResponse{}, fmt.Errorf("no running Observer daemon serves this database (%s); start it with `observer start`", reason)
+		return dashResponse{}, &dashCallError{dashExitUpstream, fmt.Errorf("no running Observer daemon serves this database (%s); start it with `observer start`", reason)}
 	}
 	ctx, cancel := context.WithTimeout(ctx, dashCallTimeout)
 	defer cancel()
@@ -222,17 +289,17 @@ var dashCall = func(ctx context.Context, configPath, method, path string, body [
 	resp, err := (&http.Client{}).Do(req) //nolint:gosec // G704: this node's own dashboard, resolved by resolveDaemonHandoff
 	if err != nil {
 		if isConnRefused(err) {
-			return dashResponse{}, errors.New("the Observer daemon stopped answering; start it with `observer start`")
+			return dashResponse{}, &dashCallError{dashExitUpstream, errors.New("the Observer daemon stopped answering; start it with `observer start`")}
 		}
-		return dashResponse{}, fmt.Errorf("the daemon at %s did not answer: %w", t.Base, err)
+		return dashResponse{}, &dashCallError{dashExitUpstream, fmt.Errorf("the daemon at %s did not answer: %w", t.Base, err)}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if isDBIdentityRefusal(resp, t.DBIdentity) {
-		return dashResponse{}, errors.New("the daemon at that address now serves another database; nothing was sent")
+		return dashResponse{}, &dashCallError{dashExitRefused, errors.New("the daemon at that address now serves another database; nothing was sent")}
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
-		return dashResponse{}, fmt.Errorf("read the daemon's answer: %w", err)
+		return dashResponse{}, &dashCallError{dashExitUpstream, fmt.Errorf("read the daemon's answer: %w", err)}
 	}
 	return dashResponse{Status: resp.StatusCode, Body: b, Type: resp.Header.Get("Content-Type")}, nil
 }
@@ -283,7 +350,7 @@ func dashPrint(cmd *cobra.Command, resp dashResponse, outPath string) error {
 	}
 	if resp.Status < 200 || resp.Status >= 300 {
 		fmt.Fprintf(cmd.ErrOrStderr(), "observer: the daemon answered HTTP %d\n", resp.Status)
-		return exitErr(dashExitFailed)
+		return exitErr(dashExitForStatus(resp.Status))
 	}
 	return nil
 }
@@ -1079,8 +1146,8 @@ func newDashVerbCmd(v dashVerb) *cobra.Command {
 		Use:   use,
 		Short: v.Short,
 		Long: v.Short + ".\n\nCalls " + method + " " + route + " on the running daemon for this database,\n" +
-			"the same route the dashboard page calls, and prints its JSON answer.\n" +
-			"Exit codes: 0 ok, 1 refused or failed (HTTP status on stderr), 2 usage,\n6 held for a human's confirm (a launch an agent asked for; nothing started).",
+			"the same route the dashboard page calls, and prints its JSON answer.\n\n" +
+			dashExitCodesHelp,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if v.Destructive && !fl.yes {
@@ -1092,8 +1159,7 @@ func newDashVerbCmd(v dashVerb) *cobra.Command {
 			}
 			resp, err := dashCall(cmd.Context(), fl.configPath, method, path, body)
 			if err != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "observer: %v\n", err)
-				return exitErr(dashExitFailed)
+				return dashCallFailed(cmd, err)
 			}
 			return dashPrint(cmd, resp, fl.outPath)
 		},
@@ -1303,7 +1369,7 @@ func newAPICmd() *cobra.Command {
 			"  observer api get /api/status\n" +
 			"  observer api post /api/config/reload\n" +
 			"  observer api routes            # every route and its named CLI verb\n\n" +
-			"Exit codes: 0 ok, 1 refused or failed (HTTP status on stderr), 2 usage,\n6 held for a human's confirm (a launch an agent asked for; nothing started).",
+			dashExitCodesHelp,
 	}
 	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		cmd.AddCommand(newAPIMethodCmd(m))
@@ -1347,8 +1413,7 @@ func newAPIMethodCmd(method string) *cobra.Command {
 			}
 			resp, err := dashCall(cmd.Context(), configPath, method, args[0], body)
 			if err != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "observer: %v\n", err)
-				return exitErr(dashExitFailed)
+				return dashCallFailed(cmd, err)
 			}
 			return dashPrint(cmd, resp, outPath)
 		},

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -393,7 +395,12 @@ func TestDashVerbExitCodesAndRequests(t *testing.T) {
 	}{
 		{args: []string{"remote", "sessions", "revoke", "fp1"}, exit: 2},
 		{args: []string{"remote", "sessions", "revoke", "fp1", "--yes"}, status: 200, exit: 0, want: &call{"DELETE", "/api/remote/sessions/fp1", `{}`}},
-		{args: []string{"remote", "sessions", "revoke", "fp1", "--yes"}, status: 403, exit: 1, want: &call{"DELETE", "/api/remote/sessions/fp1", `{}`}},
+		{args: []string{"remote", "sessions", "revoke", "fp1", "--yes"}, status: 403, exit: 4, want: &call{"DELETE", "/api/remote/sessions/fp1", `{}`}},
+		{args: []string{"remote", "sessions", "revoke", "fp1", "--yes"}, status: 401, exit: 4, want: &call{"DELETE", "/api/remote/sessions/fp1", `{}`}},
+		{args: []string{"remote", "sessions", "revoke", "fp1", "--yes"}, status: 409, exit: 4, want: &call{"DELETE", "/api/remote/sessions/fp1", `{}`}},
+		{args: []string{"remote", "sessions", "revoke", "fp1", "--yes"}, status: 404, exit: 3, want: &call{"DELETE", "/api/remote/sessions/fp1", `{}`}},
+		{args: []string{"remote", "sessions", "revoke", "fp1", "--yes"}, status: 400, exit: 1, want: &call{"DELETE", "/api/remote/sessions/fp1", `{}`}},
+		{args: []string{"remote", "sessions", "revoke", "fp1", "--yes"}, status: 503, exit: 5, want: &call{"DELETE", "/api/remote/sessions/fp1", `{}`}},
 		{args: []string{"notifications", "set", "a", "b", "--action", "read"}, status: 200, exit: 0, want: &call{"POST", "/api/notifications/state", `{"action":"read","ids":["a","b"]}`}},
 		{args: []string{"notifications", "set"}, exit: 2},
 		{args: []string{"actions", "show", "x/y"}, status: 200, exit: 0, want: &call{"GET", "/api/action/x%2Fy", ""}},
@@ -401,7 +408,9 @@ func TestDashVerbExitCodesAndRequests(t *testing.T) {
 		{args: []string{"api", "get", "/api/status"}, status: 200, exit: 0, want: &call{"GET", "/api/status", ""}},
 		{args: []string{"api", "get", "status"}, exit: 2},
 		{args: []string{"api", "delete", "/api/sdk/apps/x"}, exit: 2},
-		{args: []string{"api", "post", "/api/config/reload"}, status: 500, exit: 1, want: &call{"POST", "/api/config/reload", `{}`}},
+		{args: []string{"api", "post", "/api/config/reload"}, status: 500, exit: 5, want: &call{"POST", "/api/config/reload", `{}`}},
+		{args: []string{"api", "get", "/api/nope"}, status: 404, exit: 3, want: &call{"GET", "/api/nope", ""}},
+		{args: []string{"api", "put", "/api/guard/policy"}, status: 403, exit: 4, want: &call{"PUT", "/api/guard/policy", `{}`}},
 	}
 	for _, tc := range cases {
 		got = nil
@@ -559,16 +568,16 @@ func TestSecurityAssessVerbsGuards(t *testing.T) {
 func TestSecurityAssessVerbsExitCodes(t *testing.T) {
 	const body = `{"error":"the model holds the secret-finding-words","code":"not_validated"}`
 	sent, stdout, stderr, exit := secAssessRunner(t, dashResponse{Status: 409, Body: []byte(body)}, "security", "assess", "import", "r1")
-	if exit != 1 || len(sent) != 1 {
-		t.Fatalf("a 409: exit %d, sent %v; want exit 1 after one call", exit, sent)
+	if exit != 4 || len(sent) != 1 {
+		t.Fatalf("a 409: exit %d, sent %v; want exit 4 (refused) after one call", exit, sent)
 	}
 	if !strings.Contains(stdout, "secret-finding-words") || strings.Contains(stderr, "secret-finding-words") || !strings.Contains(stderr, "HTTP 409") {
 		t.Errorf("a 409: stdout %q, stderr %q; want the body on stdout, only the status on stderr", stdout, stderr)
 	}
 	// A text answer (an http.Error line) is kept byte for byte.
 	_, stdout, _, exit = secAssessRunner(t, dashResponse{Status: 404, Body: []byte("unknown run\n")}, "security", "assess", "model", "nope")
-	if exit != 1 || stdout != "unknown run\n" {
-		t.Errorf("an unknown run: exit %d, stdout %q; want exit 1 and the text kept", exit, stdout)
+	if exit != 3 || stdout != "unknown run\n" {
+		t.Errorf("an unknown run: exit %d, stdout %q; want exit 3 (not found) and the text kept", exit, stdout)
 	}
 
 	held := dashResponse{Status: 202, Body: []byte(`{"code":"confirm_required","message":"an agent asked for this launch","pending":{"id":"pend-1"}}`)}
@@ -691,5 +700,39 @@ func TestEveryDashVerbIsAsGuardedAsItsRoute(t *testing.T) {
 		if rule, _ := guardVerdict(t, line); rule != want {
 			t.Errorf("%q: the guard's rule is %q, want %q", line, rule, want)
 		}
+	}
+}
+
+// TestDashExitCodeMapping pins the shared exit-code scheme (dashExitCodesHelp):
+// every HTTP status class and every no-answer failure maps to the code shctl
+// uses, and a held launch keeps 6.
+func TestDashExitCodeMapping(t *testing.T) {
+	for status, want := range map[int]int{
+		200: 0, 204: 0, 400: 1, 422: 1, 413: 1, 404: 3, 410: 3,
+		401: 4, 403: 4, 409: 4, 423: 4, 429: 4, 500: 5, 502: 5, 503: 5, 504: 5,
+	} {
+		if got := dashExitForStatus(status); got != want {
+			t.Errorf("HTTP %d: exit %d, want %d", status, got, want)
+		}
+	}
+	refused := &url.Error{Op: "Post", URL: "http://127.0.0.1:1/api/x", Err: syscall.ECONNREFUSED}
+	for name, tc := range map[string]struct {
+		err  error
+		want int
+	}{
+		"connection refused":      {refused, 5},
+		"timeout":                 {context.DeadlineExceeded, 5},
+		"no daemon":               {&dashCallError{dashExitUpstream, errors.New("no running Observer daemon")}, 5},
+		"another database":        {&dashCallError{dashExitRefused, errors.New("another database")}, 4},
+		"wrapped no daemon":       {fmt.Errorf("x: %w", &dashCallError{dashExitUpstream, errors.New("y")}), 5},
+		"a local failure":         {errors.New("bad config"), 1},
+		"wrapped refused connect": {fmt.Errorf("the server did not answer: %w", refused), 5},
+	} {
+		if got := dashErrExit(tc.err); got != tc.want {
+			t.Errorf("%s: exit %d, want %d", name, got, tc.want)
+		}
+	}
+	if dashExitHeld != 6 {
+		t.Errorf("dashExitHeld = %d, want 6 (observer launch's held code)", dashExitHeld)
 	}
 }

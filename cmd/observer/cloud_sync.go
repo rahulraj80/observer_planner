@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/marmutapp/superbased-observer/internal/cloudclient"
 	"github.com/marmutapp/superbased-observer/internal/cloudcontract"
 	"github.com/marmutapp/superbased-observer/internal/cloudgateway"
 	"github.com/marmutapp/superbased-observer/internal/intelligence/cost"
@@ -693,7 +694,8 @@ func cloudOutOfPurposeHint(serverMessage, sessionID string) string {
 // the device API twin of the portal route (GET /v1/usage, GET /v1/orgs)
 // through the consent-gated gateway, with this device's own credential, so
 // the account and the permission are the signed-in account's own, and prints
-// JSON. Exit codes: 0 ok, 1 refused or failed.
+// JSON. Exit codes: dashExitCodesHelp (daemon_handoff.go): a refusal by the
+// service maps its HTTP status, no answer is 5, no live consent grant is 4.
 
 // newCloudUsageCmd is `observer cloud usage`: the plan, allowances and use
 // the console's Usage page shows (portal GET /portal/api/usage).
@@ -750,10 +752,14 @@ func newCloudReadCmd(use, short string, grants bool, read func(context.Context, 
 			switch {
 			case errors.Is(err, cloudgateway.ErrNoLiveGrant):
 				fmt.Fprintln(cmd.ErrOrStderr(), "observer: no live consent grant - nothing can be fetched (run `observer cloud consent` first)")
-				return exitErr(dashExitFailed)
+				return exitErr(dashExitRefused)
 			case err != nil:
 				fmt.Fprintf(cmd.ErrOrStderr(), "observer: cloud %s: %v\n", use, err)
-				return exitErr(dashExitFailed)
+				var apiErr *cloudclient.APIError
+				if errors.As(err, &apiErr) {
+					return exitErr(dashExitForStatus(apiErr.StatusCode))
+				}
+				return exitErr(dashErrExit(err))
 			}
 			enc := json.NewEncoder(cmd.OutOrStdout())
 			enc.SetIndent("", "  ")
