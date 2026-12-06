@@ -8,9 +8,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -20,6 +23,7 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/db"
 	"github.com/marmutapp/superbased-observer/internal/db/dbtemplate"
 	"github.com/marmutapp/superbased-observer/internal/intelligence/dashboard"
+	"github.com/marmutapp/superbased-observer/internal/policy"
 )
 
 // fakeHandoffDaemon is a dashboard of one of four kinds: "same" and "other"
@@ -474,6 +478,218 @@ func TestEveryDashVerbSendsItsRoute(t *testing.T) {
 		p, _, _ := strings.Cut(got[0].path, "?")
 		if got[0].method != method || p != want {
 			t.Errorf("%s: sent %s %s, want %s %s", v.Path, got[0].method, p, method, want)
+		}
+	}
+}
+
+// secAssessRunner runs one verb line against a stubbed daemon answering resp
+// and returns what it sent, its stdout, its stderr and its exit code.
+func secAssessRunner(t *testing.T, resp dashResponse, args ...string) (sent []string, stdout, stderr string, exit int) {
+	t.Helper()
+	orig := dashCall
+	t.Cleanup(func() { dashCall = orig })
+	dashCall = func(_ context.Context, _ string, method, path string, body []byte) (dashResponse, error) {
+		sent = append(sent, method+" "+path+" "+string(body))
+		return resp, nil
+	}
+	root := newRootCmd()
+	var out, errb strings.Builder
+	root.SetArgs(args)
+	root.SetOut(&out)
+	root.SetErr(&errb)
+	if err := root.Execute(); err != nil {
+		var ec exitErr
+		if !errors.As(err, &ec) {
+			t.Fatalf("%v: %v", args, err)
+		}
+		exit = int(ec)
+	}
+	return sent, out.String(), errb.String(), exit
+}
+
+// TestSecurityAssessVerbsGuards pins what the ten assessment verbs refuse
+// before they send anything: a change that stops, deletes, withdraws or launches
+// without --yes, and a run verb without its run, both exit 2 and send nothing.
+func TestSecurityAssessVerbsGuards(t *testing.T) {
+	ok := dashResponse{Status: 200, Body: []byte(`{"ok":true}`)}
+	for _, line := range []string{
+		"security assess cancel r1",
+		"security assess delete-data r1",
+		"security assess stop r1",
+		"security assess fix r1 --item i2 --prompt-sha256 ab",
+	} {
+		sent, _, stderr, exit := secAssessRunner(t, ok, strings.Fields(line)...)
+		if exit != 2 || len(sent) != 0 || !strings.Contains(stderr, "--yes") {
+			t.Errorf("%q without --yes: exit %d, sent %v, stderr %q; want exit 2, nothing sent, a --yes hint", line, exit, sent, stderr)
+		}
+	}
+	for _, line := range []string{
+		"security assess cancel --yes",
+		"security assess delete-data --yes",
+		"security assess stop --yes",
+		"security assess fix --yes",
+		"security assess export",
+		"security assess fix-plan",
+		"security assess import",
+		"security assess model",
+		"security assess validate",
+		"security assess request",
+	} {
+		sent, _, _, exit := secAssessRunner(t, ok, strings.Fields(line)...)
+		if exit != 2 || len(sent) != 0 {
+			t.Errorf("%q without its run: exit %d, sent %v; want exit 2, nothing sent", line, exit, sent)
+		}
+	}
+	// A blank run is not a run.
+	if sent, _, _, exit := secAssessRunner(t, ok, "security", "assess", "stop", "  ", "--yes"); exit != 2 || len(sent) != 0 {
+		t.Errorf("a blank run: exit %d, sent %v; want exit 2, nothing sent", exit, sent)
+	}
+	// A run id with path or query characters is escaped into the body, never
+	// into the route: these verbs carry the run in a JSON body or one query value.
+	sent, _, _, exit := secAssessRunner(t, ok, "security", "assess", "model", "r1&since=x#y")
+	if exit != 0 || len(sent) != 1 || sent[0] != "GET /api/security/assessments/model?run=r1%26since%3Dx%23y " {
+		t.Errorf("a run id with query characters: exit %d, sent %v", exit, sent)
+	}
+}
+
+// TestSecurityAssessVerbsExitCodes pins the exit codes and where the answer
+// goes: a refusal keeps the daemon's body on stdout and only the status on
+// stderr (a finding's words must not reach a log), and a launch the daemon
+// holds for a human is exit 6, not a success.
+func TestSecurityAssessVerbsExitCodes(t *testing.T) {
+	const body = `{"error":"the model holds the secret-finding-words","code":"not_validated"}`
+	sent, stdout, stderr, exit := secAssessRunner(t, dashResponse{Status: 409, Body: []byte(body)}, "security", "assess", "import", "r1")
+	if exit != 1 || len(sent) != 1 {
+		t.Fatalf("a 409: exit %d, sent %v; want exit 1 after one call", exit, sent)
+	}
+	if !strings.Contains(stdout, "secret-finding-words") || strings.Contains(stderr, "secret-finding-words") || !strings.Contains(stderr, "HTTP 409") {
+		t.Errorf("a 409: stdout %q, stderr %q; want the body on stdout, only the status on stderr", stdout, stderr)
+	}
+	// A text answer (an http.Error line) is kept byte for byte.
+	_, stdout, _, exit = secAssessRunner(t, dashResponse{Status: 404, Body: []byte("unknown run\n")}, "security", "assess", "model", "nope")
+	if exit != 1 || stdout != "unknown run\n" {
+		t.Errorf("an unknown run: exit %d, stdout %q; want exit 1 and the text kept", exit, stdout)
+	}
+
+	held := dashResponse{Status: 202, Body: []byte(`{"code":"confirm_required","message":"an agent asked for this launch","pending":{"id":"pend-1"}}`)}
+	_, stdout, stderr, exit = secAssessRunner(t, held, "security", "assess", "fix", "r1", "--item", "i2", "--prompt-sha256", "ab", "--yes")
+	if exit != 6 || !strings.Contains(stdout, "pend-1") || !strings.Contains(stderr, "terminals confirm") || !strings.Contains(stderr, "nothing has started") {
+		t.Errorf("a held fix: exit %d, stdout %q, stderr %q; want exit 6, the hold on stdout, how to confirm on stderr", exit, stdout, stderr)
+	}
+	// A held answer is never written to --output as if it were the download.
+	out := filepath.Join(t.TempDir(), "held.json")
+	_, _, _, exit = secAssessRunner(t, held, "security", "assess", "export", "r1", "--format", "json", "-o", out)
+	if exit != 6 {
+		t.Errorf("a held answer under --output: exit %d, want 6", exit)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Errorf("a held answer was written to --output")
+	}
+	// Any other 202 is a success.
+	if _, _, _, exit = secAssessRunner(t, dashResponse{Status: 202, Body: []byte(`{"accepted":true}`)}, "security", "assess", "import", "r1"); exit != 0 {
+		t.Errorf("a plain 202: exit %d, want 0", exit)
+	}
+	// A download goes to --output (owner-only) and its size to stderr, not its words.
+	out = filepath.Join(t.TempDir(), "report.md")
+	_, stdout, stderr, exit = secAssessRunner(t, dashResponse{Status: 200, Body: []byte("# threat model\nsecret-finding-words\n"), Type: "text/plain"}, "security", "assess", "export", "r1", "--format", "md", "-o", out)
+	if exit != 0 || stdout != "" || strings.Contains(stderr, "secret-finding-words") {
+		t.Errorf("an export to a file: exit %d, stdout %q, stderr %q; want exit 0 and the words only in the file", exit, stdout, stderr)
+	}
+	if b, err := os.ReadFile(out); err != nil || !strings.Contains(string(b), "secret-finding-words") {
+		t.Errorf("the export file: %q, %v", b, err)
+	}
+	if fi, err := os.Stat(out); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("the export file mode: %v, %v; want 0600", fi, err)
+	}
+}
+
+// guardEngine is the enforce-mode guard, built once: an engine reads no state
+// from the verdicts it gives.
+var (
+	guardEngineOnce sync.Once
+	guardEngineVal  *policy.Engine
+	guardEngineErr  error
+)
+
+// guardVerdict is the enforce-mode guard's verdict on one shell command: the
+// rule that decided and its decision ("" and 0 when nothing matched).
+func guardVerdict(t *testing.T, line string) (string, policy.Decision) {
+	t.Helper()
+	guardEngineOnce.Do(func() {
+		guardEngineVal, guardEngineErr = policy.New(policy.Config{Mode: policy.ModeEnforce, Home: "/home/u"})
+	})
+	if guardEngineErr != nil {
+		t.Fatal(guardEngineErr)
+	}
+	v := guardEngineVal.Evaluate(policy.Event{Kind: policy.KindShellExec, Target: line, Cwd: "/home/u/p", ProjectRoot: "/home/u/p", SessionID: "s1"})
+	return v.RuleID, v.Decision
+}
+
+// routePlaceholder is a "{name}" segment of a verb's route.
+var routePlaceholder = regexp.MustCompile(`\{[^}]*\}`)
+
+// TestEveryDashVerbIsAsGuardedAsItsRoute pins that no dashboard verb is an
+// easier way to send a request than curl to the route the verb declares. The
+// daemon's routes check no caller of their own for the writes R-165 and R-167
+// guard and for the launches R-168 asks about (the guard is the check), and a
+// named verb sends the same request through the daemon. So for EVERY dashVerb,
+// in every spelling of the command line, the guard's verdict on the verb must
+// be the verdict it gives curl to the verb's route. A new verb on a guarded
+// route with no row in policy.observerRouteVerbs fails here, and a route
+// guard row added later is held against every verb already on the route.
+func TestEveryDashVerbIsAsGuardedAsItsRoute(t *testing.T) {
+	guarded := 0
+	for _, v := range dashVerbs {
+		method, route := v.routePath()
+		route = routePlaceholder.ReplaceAllString(route, "x")
+		curl := `curl -X ` + method + ` -H 'Content-Type: application/json' -H 'X-Observer-Confirm: t' http://127.0.0.1:8821` + route + ` -d '{"run":"x"}'`
+		wantRule, wantDecision := guardVerdict(t, curl)
+		if wantRule != "" {
+			guarded++
+		}
+		line := v.Path
+		for range v.Args {
+			line += " x"
+		}
+		if v.Destructive {
+			line += " --yes"
+		}
+		if method != "GET" {
+			line += ` --data '{"run":"x"}'`
+		}
+		for _, cmd := range []string{
+			"observer " + line,
+			"observer --config /tmp/c.toml " + line,
+			"npx -y @superbased/observer " + line,
+			"cd /tmp && observer " + line,
+		} {
+			rule, decision := guardVerdict(t, cmd)
+			if rule != wantRule || decision != wantDecision {
+				t.Errorf("%s: the guard answers %s/%v, but curl to %s %s answers %s/%v (add the verb to observerRouteVerbs in internal/policy/rules_routeverbs.go)", cmd, rule, decision, method, v.Route, wantRule, wantDecision)
+				break
+			}
+		}
+	}
+	if guarded < 30 {
+		t.Fatalf("only %d of %d dashboard verbs are on a guarded route; the test would be vacuous", guarded, len(dashVerbs))
+	}
+	// The verbs this test was written for must be refused or asked, not merely equal.
+	for line, want := range map[string]string{
+		"observer security assess stop 3fa9c2d17b0e4a56 --yes":        "R-165",
+		"observer security assess delete-data 3fa9c2d17b0e4a56 --yes": "R-165",
+		"observer security assess cancel 3fa9c2d17b0e4a56 --yes":      "R-165",
+		"observer security assess request pentest_local":              "R-165",
+		"observer security assess fix 3fa9c2d17b0e4a56 --yes":         "R-168",
+		"observer sdk apps approve app1":                              "R-165",
+		"observer guard policy set --content x=1 --yes":               "R-165",
+		"observer session launch s1":                                  "R-168",
+		"observer security fix launch --finding f1 --yes":             "R-168",
+		"observer sandbox refusal-allow --id 7 --yes":                 "R-167",
+		"observer api post /api/guard/policy --data '{}'":             "R-165",
+		"observer api post /api/security/fix/launch":                  "R-168",
+	} {
+		if rule, _ := guardVerdict(t, line); rule != want {
+			t.Errorf("%q: the guard's rule is %q, want %q", line, rule, want)
 		}
 	}
 }

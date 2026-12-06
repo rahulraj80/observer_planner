@@ -48,6 +48,13 @@ var launchCommandSamples = map[string]string{
 	"benchmark run": "benchmark run spec.toml --confirm-spend",
 	// The cloud-agents line's customer-worker run (fold, P-230).
 	"cloud-session worker run": "cloud-session worker run --env github-actions -- claude",
+	// The dashboard verbs of R-168's launch routes and the assessments' fix verb
+	// (T10b): the guard reads each as the curl line it sends
+	// (policy.observerRouteVerbs) or by its own R-168 row, the same ask.
+	"security assess fix": "security assess fix 3fa9c2d17b0e4a56 --item T-1 --prompt-sha256 ab --yes",
+	"session launch":      "session launch s1",
+	"session resume":      "session resume s1",
+	"security fix launch": "security fix launch --finding f1 --tool claude-code --yes",
 }
 
 // startWords are command names that may start something.
@@ -83,6 +90,14 @@ var notALaunch = map[string]string{
 	"cloud-session worker start":        "starts a background API proxy and hands the route to later steps; the vendor starts the agent",
 	"cloud-session worker serve":        "the background proxy process `worker start` spawns; starts no agent",
 	"cloud-session otel-receiver serve": "serves the loopback OTLP receiver in the foreground; starts no agent",
+	// The dashboard verbs (T10b) whose names are start words and whose routes start no agent.
+	"config backup restore":       "swaps config.toml with its backup; starts no agent (R-165's: policy.observerRouteVerbs reads it as the route it sends)",
+	"guard policy backup restore": "swaps the guard policy file with its backup; starts no agent (R-165's: policy.observerRouteVerbs)",
+	"security dast run":           "runs the local DAST check against the developer's own URL; starts no agent (R-165's dast rows)",
+	"security scan reach run":     "runs the Go source reachability check on a project; starts no agent (R-165's: policy.observerRouteVerbs)",
+	"remote tailscale serve":      "publishes the remote-access port through tailscale serve; starts no agent",
+	"update terminal open":        "opens a setup terminal running the update command the page shows; starts no agent",
+	"briefing resume":             "returns a snoozed or paused briefing action to the list; starts no agent",
 }
 
 // TestEveryLaunchCommandAsks is the pin.

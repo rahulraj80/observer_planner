@@ -152,12 +152,19 @@ func isDBIdentityRefusal(resp *http.Response, want string) bool {
 //	1  refused or failed: the daemon answered non-2xx (body on stdout, status
 //	   on stderr), or no daemon serves this database
 //	2  usage: a missing argument, a bad flag value, a mutation without --yes
+//	6  held: the daemon attributed the request to an agent and holds the launch
+//	   for a human's confirm (HTTP 202, code confirm_required); nothing ran yet.
+//	   The same code `observer launch` uses for a held launch.
 
 // Exit codes of the daemon-backed verbs.
 const (
 	dashExitOK     = 0
 	dashExitFailed = 1
 	dashExitUsage  = 2
+	// dashExitHeld is launchExitPending's value (launch_cli.go, which a build
+	// without terminals leaves out): a launch route answered 202
+	// confirm_required, so no agent has started.
+	dashExitHeld = 6
 )
 
 // dashCallTimeout bounds one daemon request (a scan or a sync started from a
@@ -244,7 +251,12 @@ func dashConfirmToken() string {
 // and maps the status onto the exit code.
 func dashPrint(cmd *cobra.Command, resp dashResponse, outPath string) error {
 	out := cmd.OutOrStdout()
-	if outPath != "" && resp.Status >= 200 && resp.Status < 300 {
+	// A launch held for a human is not a download and not a success: its JSON
+	// answer (the hold's id) goes to stdout even under --output, the confirm
+	// command to stderr, and the exit code is the held one, so a script or an
+	// agent never reads "2xx" as "the agent started".
+	held := dashHeldForConfirm(resp)
+	if outPath != "" && resp.Status >= 200 && resp.Status < 300 && !held {
 		if err := os.WriteFile(outPath, resp.Body, 0o600); err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "observer: write %s: %v\n", outPath, err)
 			return exitErr(dashExitFailed)
@@ -265,11 +277,28 @@ func dashPrint(cmd *cobra.Command, resp dashResponse, outPath string) error {
 			}
 		}
 	}
+	if held {
+		fmt.Fprintf(cmd.ErrOrStderr(), "observer: the daemon holds this for a human's confirm and nothing has started: run `observer terminals confirm <id>` (the id is in the answer above) in your own terminal, or confirm it on the dashboard's Terminals page\n")
+		return exitErr(dashExitHeld)
+	}
 	if resp.Status < 200 || resp.Status >= 300 {
 		fmt.Fprintf(cmd.ErrOrStderr(), "observer: the daemon answered HTTP %d\n", resp.Status)
 		return exitErr(dashExitFailed)
 	}
 	return nil
+}
+
+// dashHeldForConfirm reports whether the answer is a launch route's hold for a
+// human (holdForHuman in the dashboard: HTTP 202 and code confirm_required),
+// the one 2xx that means nothing ran.
+func dashHeldForConfirm(resp dashResponse) bool {
+	if resp.Status != http.StatusAccepted {
+		return false
+	}
+	var b struct {
+		Code string `json:"code"`
+	}
+	return json.Unmarshal(resp.Body, &b) == nil && b.Code == dashapi.PendingCodeConfirmRequired
 }
 
 // dashField is one flag of a daemon verb: a query parameter on a GET, a JSON
@@ -413,7 +442,7 @@ var dashVerbs = []dashVerb{
 	{Path: "security assess delete-data", Short: "Delete an assessment run's data", Method: http.MethodPost, Route: "/api/security/assessments/delete-data", Args: []string{"run"}, Destructive: true},
 	{
 		Path: "security assess export", Short: "Download an assessment run's report", Method: http.MethodGet, Route: "/api/security/assessments/export",
-		Args: []string{"run"}, Fields: []dashField{{Flag: "format", JSON: "format", Usage: "report format, as the page's export menu"}}, Download: true,
+		Args: []string{"run"}, Fields: []dashField{{Flag: "format", JSON: "format", Usage: "json or md, as the page's export menu (the route refuses anything else, and an empty format)"}}, Download: true,
 	},
 	{
 		Path: "security assess fix-plan", Short: "Show the fix prompt for one assessment item", Method: http.MethodGet, Route: "/api/security/assessments/fix",
@@ -427,7 +456,7 @@ var dashVerbs = []dashVerb{
 			{Flag: "prompt-sha256", JSON: "prompt_sha256", Usage: "digest of the prompt you read (from fix-plan)"},
 			{Flag: "tool", JSON: "tool", Usage: "agent to launch"},
 			{Flag: "model", JSON: "model", Usage: "model to launch with"},
-			{Flag: "sandbox", JSON: "sandbox", Kind: "bool", Usage: "launch in the sandbox"},
+			{Flag: "sandbox", JSON: "sandbox", Kind: "bool", Usage: "launch in the sandbox (without it the agent edits the project's live folder with your access)"},
 		},
 		Destructive: true,
 	},
@@ -441,14 +470,14 @@ var dashVerbs = []dashVerb{
 		Args: []string{"assessment"},
 		Fields: []dashField{
 			{Flag: "project", JSON: "project_root_hash", Usage: "project root hash"},
-			{Flag: "run-id", JSON: "run_id"},
-			{Flag: "target", JSON: "target"},
+			{Flag: "run-id", JSON: "run_id", Usage: "the run id the plan minted (16 hex digits)"},
+			{Flag: "target", JSON: "target", Usage: "what the run may test (a kind that needs a target)"},
 			{Flag: "relaxations", JSON: "relaxations", Kind: "strings", Usage: "relaxations to request"},
 			{Flag: "start", JSON: "start", Usage: "start command (none declares none)"},
 			{Flag: "prepare", JSON: "prepare", Kind: "bool", Usage: "run the plan's preparation steps"},
 			{Flag: "objective", JSON: "objective", Usage: "red team objective"},
 			{Flag: "of-run", JSON: "of_run", Usage: "the run a retest repeats"},
-			{Flag: "finding-ids", JSON: "finding_ids", Kind: "strings"},
+			{Flag: "finding-ids", JSON: "finding_ids", Kind: "strings", Usage: "the findings a retest repeats, comma separated"},
 		},
 	},
 	{Path: "security assess stop", Short: "Stop a running assessment", Method: http.MethodPost, Route: "/api/security/assessments/stop", Args: []string{"run"}, Destructive: true},
@@ -1051,7 +1080,7 @@ func newDashVerbCmd(v dashVerb) *cobra.Command {
 		Short: v.Short,
 		Long: v.Short + ".\n\nCalls " + method + " " + route + " on the running daemon for this database,\n" +
 			"the same route the dashboard page calls, and prints its JSON answer.\n" +
-			"Exit codes: 0 ok, 1 refused or failed (HTTP status on stderr), 2 usage.",
+			"Exit codes: 0 ok, 1 refused or failed (HTTP status on stderr), 2 usage,\n6 held for a human's confirm (a launch an agent asked for; nothing started).",
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if v.Destructive && !fl.yes {
@@ -1274,7 +1303,7 @@ func newAPICmd() *cobra.Command {
 			"  observer api get /api/status\n" +
 			"  observer api post /api/config/reload\n" +
 			"  observer api routes            # every route and its named CLI verb\n\n" +
-			"Exit codes: 0 ok, 1 refused or failed (HTTP status on stderr), 2 usage.",
+			"Exit codes: 0 ok, 1 refused or failed (HTTP status on stderr), 2 usage,\n6 held for a human's confirm (a launch an agent asked for; nothing started).",
 	}
 	for _, m := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		cmd.AddCommand(newAPIMethodCmd(m))

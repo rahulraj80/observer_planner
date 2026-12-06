@@ -77,6 +77,11 @@ func sandboxAllowKeyBody(cmd *Command) bool {
 // matchSandboxAllowHTTP is the R-167 route matcher: a write to a loopback
 // dashboard route that writes the host list.
 func matchSandboxAllowHTTP(_ *MatchContext, cmd *Command) (bool, string) {
+	return matchHTTPViews(cmd, matchSandboxAllowHTTPCmd)
+}
+
+// matchSandboxAllowHTTPCmd is matchSandboxAllowHTTP for one HTTP client unit.
+func matchSandboxAllowHTTPCmd(cmd *Command) (bool, string) {
 	// loopbackWriteURLs is the one reading of an HTTP client's loopback
 	// targets R-165 and R-168 share (every spelling of this machine the
 	// dashboard answers, sweep finding UI-1).

@@ -95,6 +95,11 @@ var agentLaunchCommands = []agentLaunchCommand{
 		// R-165's (rules_selfapproval.go), and plain profiles only prints.
 		when: func(args []string) bool { return !boxAssessSetupVerb(args) },
 	},
+	// `security assess fix` (T10b) is the CLI form of POST
+	// /api/security/assessments/fix: it starts a write-capable agent in the
+	// project's live folder on one assessment item. Its sibling `fix-plan` only
+	// prints the task (a GET), and starts nothing.
+	{path: []string{"security", "assess", "fix"}, desc: "starts an agent that edits the project on one security assessment item"},
 }
 
 // agentLaunchHelpFlags only print help; nothing is launched.
@@ -331,6 +336,11 @@ func helpOnly(args []string) bool {
 // matchAgentLaunchHTTP is the R-168 route matcher: an HTTP client writing
 // to a loopback launch route.
 func matchAgentLaunchHTTP(_ *MatchContext, cmd *Command) (bool, string) {
+	return matchHTTPViews(cmd, matchAgentLaunchHTTPCmd)
+}
+
+// matchAgentLaunchHTTPCmd is matchAgentLaunchHTTP for one HTTP client unit.
+func matchAgentLaunchHTTPCmd(cmd *Command) (bool, string) {
 	method, paths := loopbackWritePaths(cmd)
 	for _, p := range paths {
 		for _, r := range agentLaunchRoutes {
