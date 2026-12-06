@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -285,8 +286,13 @@ func TestDashboardWebCLIParity(t *testing.T) {
 		if set != 1 {
 			t.Errorf("row %q must set exactly one of Verb, Exempt, TODO", r)
 		}
-		if p.Verb != "" && !findVerb(root, p.Verb) {
-			t.Errorf("row %q names `observer %s`, which is not in the command tree", r, p.Verb)
+		if p.Verb == "" && len(p.Also) > 0 {
+			t.Errorf("row %q sets Also without Verb", r)
+		}
+		for _, v := range p.names() {
+			if !findVerb(root, v) {
+				t.Errorf("row %q names `observer %s`, which is not in the command tree", r, v)
+			}
 		}
 		if p.TODO != "" {
 			todo++
@@ -331,8 +337,8 @@ func TestDashVerbsCallTheirRoute(t *testing.T) {
 			t.Errorf("verb %q calls %s %s, which the dashboard does not register", v.Path, method, path)
 			continue
 		}
-		if got := dashboardWebParity[pattern].Verb; got != v.Path {
-			t.Errorf("verb %q calls %q but that route's parity row names %q", v.Path, pattern, got)
+		if row := dashboardWebParity[pattern]; !row.has(v.Path) {
+			t.Errorf("verb %q calls %q but that route's parity row names %q", v.Path, pattern, row.names())
 		}
 	}
 }
@@ -404,6 +410,70 @@ func TestDashVerbExitCodesAndRequests(t *testing.T) {
 			t.Errorf("%v: sent %v, want nothing sent", tc.args, got)
 		case tc.want != nil && (len(got) != 1 || got[0] != *tc.want):
 			t.Errorf("%v: sent %v, want %v", tc.args, got, *tc.want)
+		}
+	}
+}
+
+// TestEveryDashVerbSendsItsRoute runs EVERY named dashboard verb once (T10b)
+// with placeholder arguments against a stubbed daemon and checks it sends its
+// route's method to its route's path (arguments filled in, path-escaped); a
+// destructive verb without --yes and a body-replacing save without a body
+// both exit 2 and send nothing.
+func TestEveryDashVerbSendsItsRoute(t *testing.T) {
+	type call struct{ method, path string }
+	var got []call
+	orig, origHosted := dashCall, hostedActive
+	t.Cleanup(func() { dashCall, hostedActive = orig, origHosted })
+	hostedActive = func(context.Context, string) bool { return true } // the hosted group's own gate, not the route's
+	dashCall = func(_ context.Context, _ string, method, path string, _ []byte) (dashResponse, error) {
+		got = append(got, call{method, path})
+		return dashResponse{Status: 200, Body: []byte(`{}`)}, nil
+	}
+	run := func(args ...string) error {
+		root := newRootCmd()
+		root.SetArgs(args)
+		root.SetOut(&strings.Builder{})
+		root.SetErr(&strings.Builder{})
+		return root.Execute()
+	}
+	for _, v := range dashVerbs {
+		method, route := v.routePath()
+		args := strings.Fields(v.Path)
+		want := route
+		for i, a := range v.Args {
+			name := strings.TrimSuffix(a, "...")
+			val := fmt.Sprintf("a%d", i)
+			args = append(args, val)
+			want = strings.ReplaceAll(want, "{"+name+"}", val)
+		}
+		if method != http.MethodGet {
+			if v.NeedsBody {
+				got = nil
+				if err := run(append(append([]string(nil), args...), "--yes")...); err == nil || len(got) != 0 {
+					t.Errorf("%s: a body-replacing save without a body must exit 2 and send nothing (err %v, sent %v)", v.Path, err, got)
+				}
+			}
+			args = append(args, "--data", `{"t10b":1}`)
+		}
+		if v.Destructive {
+			got = nil
+			if err := run(args...); err == nil || len(got) != 0 {
+				t.Errorf("%s: without --yes must exit 2 and send nothing (err %v, sent %v)", v.Path, err, got)
+			}
+			args = append(args, "--yes")
+		}
+		got = nil
+		if err := run(args...); err != nil {
+			t.Errorf("%s %v: %v", v.Path, args, err)
+			continue
+		}
+		if len(got) != 1 {
+			t.Errorf("%s: sent %d requests, want 1", v.Path, len(got))
+			continue
+		}
+		p, _, _ := strings.Cut(got[0].path, "?")
+		if got[0].method != method || p != want {
+			t.Errorf("%s: sent %s %s, want %s %s", v.Path, got[0].method, p, method, want)
 		}
 	}
 }
