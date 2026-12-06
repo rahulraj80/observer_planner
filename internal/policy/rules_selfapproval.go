@@ -287,6 +287,14 @@ var selfApprovalVerbs = []selfApprovalVerb{
 	{path: []string{"security", "assess", "cancel"}, grant: true, desc: "withdraws a held security assessment's requests to your organization"},
 	{path: []string{"security", "assess", "stop"}, grant: true, desc: "ends a security assessment run's terminal and records that you stopped it"},
 	{path: []string{"security", "assess", "delete-data"}, grant: true, desc: "deletes the evidence stored for a security assessment run (its checked model and git snapshots)"},
+	// L2 (2026-12-06): deleting the person's Observer Cloud account (and
+	// with it every device's sign-in and the account's data) is theirs,
+	// never an agent's. --local-only only clears this device's sign-in, a
+	// sign-out, which consentAskVerbs asks about.
+	{
+		path: []string{"cloud", "delete-account"}, grant: true, desc: "deletes the person's Observer Cloud account and its data",
+		when: func(args, _ []string) bool { return !boolFlagTrue(args, "--local-only") },
+	},
 	{path: []string{"security", "assess", "box", "install-nuclei"}, grant: true, desc: "installs the pinned nuclei release that the box assessment's app scan copies into a sandbox box"},
 	{
 		path: []string{"security", "assess", "box", "profiles"}, grant: true, desc: "creates the sandbox profiles the box assessment runs in on the person's SandHold node",
@@ -572,6 +580,15 @@ var consentAskVerbs = []selfApprovalVerb{
 	// The hosted consent (decision SBXD-5): agreeing to what a hosted run
 	// sends to its provider is the person's; the guard asks.
 	{path: []string{"sandbox", "hosted", "consent"}, desc: "records the person's agreement to what a hosted sandbox run sends to its provider"},
+	// L2 (2026-12-06): signing the person out of Observer Cloud (this
+	// device, or every host with --all-hosts) and clearing this device's
+	// sign-in (delete-account --local-only) end the person's sign-in; a
+	// person may script them, so the guard asks.
+	{path: []string{"cloud", "logout"}, desc: "signs the person out of Observer Cloud on this machine"},
+	{
+		path: []string{"cloud", "delete-account"}, desc: "clears this machine's Observer Cloud sign-in",
+		when: func(args, _ []string) bool { return boolFlagTrue(args, "--local-only") },
+	},
 }
 
 // verbRowMatches reports whether a CLI invocation (args, and their
@@ -2367,7 +2384,7 @@ func selfApprovalRules() []Rule {
 			ID: "R-165", Category: CategoryBoundary, Severity: SeverityHigh,
 			AppliesTo: shell, MatchCmd: matchConsentAskCLI,
 			Observe: DecisionAsk, Enforce: DecisionAsk,
-			Doc:    "agent giving the person's consent to relay org sandbox runs through this laptop or to probe a sandbox backend on this machine (observer sandbox org-shell opt-in, observer sandbox setup check; with or without --yes)",
+			Doc:    "agent giving the person's consent (relaying org sandbox runs through this laptop, probing a sandbox backend on this machine, a hosted sandbox run's disclosure) or ending the person's Observer Cloud sign-in (observer sandbox org-shell opt-in, sandbox setup check, sandbox hosted consent, cloud logout, cloud delete-account --local-only; with or without --yes)",
 			Advice: "Only the person gives this consent. Ask the developer to run the command in their own terminal or to click it on the Observer dashboard (the org relay: Terminals > Settings, the org-hosted sandbox card, Run org sandboxes through this laptop; a backend check: Terminals > Settings, the backend's Set up or Manage), or wait for them to answer this prompt.",
 		},
 		{

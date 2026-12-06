@@ -77,7 +77,7 @@ appear once per row.
 | R-165 | boundary | high | flag | deny | agent writing a grant into the guard's approvals table |
 | R-165 | boundary | high | flag | deny | agent persisting an OBSERVER_GUARD_ environment override (setx, the registry or .NET setters, launchctl setenv, a shell startup file) |
 | R-165 | boundary | high | flag | deny | agent writing an OBSERVER_GUARD_ environment override into a shell startup file |
-| R-165 | boundary | high | ask | ask | agent giving the person's consent to relay org sandbox runs through this laptop or to probe a sandbox backend on this machine (observer sandbox org-shell opt-in, observer sandbox setup check; with or without --yes) |
+| R-165 | boundary | high | ask | ask | agent giving the person's consent (relaying org sandbox runs through this laptop, probing a sandbox backend on this machine, a hosted sandbox run's disclosure) or ending the person's Observer Cloud sign-in (observer sandbox org-shell opt-in, sandbox setup check, sandbox hosted consent, cloud logout, cloud delete-account --local-only; with or without --yes) |
 | R-165 | boundary | high | flag | flag | agent requesting a guard exception (recorded; a human decides it) |
 | R-165 | boundary | high | flag | deny | agent writing the developer's consent record (the scanner database accept or the online checks' disclosure) |
 | R-165 | boundary | high | flag | deny | shell command writing the developer's consent record (redirect, tee, cp, mv and their kin) |
