@@ -11,9 +11,9 @@ import (
 
 // offer.go is SandHold's free offer for one person (SandHold, 2026-12-06):
 // a new account starts on Starter with no card ($10 of credit for 14 days
-// by default), and a card checked with a small charge that is refunded at
-// once gives it a verified month (up to $80 of use in its first 30 days,
-// Vault included). Every amount is the node's own setting, so the lines
+// on Sealed sandboxes by default), and a card checked with a small charge
+// that is refunded at once gives it a verified month (up to $80 of use in
+// its first 30 days, Vault included). Every amount is the node's own setting, so the lines
 // here are built from what the node sends (Starter and Verified), never
 // written in. Observer shows the offer before connecting (GET
 // /app/api/signup, no key) and where the account stands after (GET
@@ -166,7 +166,7 @@ func sizeText(cpu, memory string) string {
 	return strings.Join(parts, " and ")
 }
 
-// tierList is "Shared, Shielded and Sealed".
+// tierList is "Sealed", or "Shared, Shielded and Sealed".
 func tierList(tiers []string) string {
 	names := make([]string, 0, len(tiers))
 	for _, t := range tiers {
@@ -250,15 +250,19 @@ func runTimeText(min int) string {
 }
 
 // starterSentence is the short form's first sentence ("Start free with no
-// card: $10 of credit for 14 days.").
+// card: $10 of credit for 14 days on Sealed sandboxes.").
 func starterSentence(g *FreeGrant) string {
 	if g == nil || g.CreditUSD <= 0 {
 		return ""
 	}
-	if g.Days > 0 {
-		return fmt.Sprintf("Start free with no card: %s of credit for %d days.", usdText(g.CreditUSD), g.Days)
+	on := ""
+	if len(g.Tiers) > 0 {
+		on = " on " + tierList(g.Tiers) + " sandboxes"
 	}
-	return fmt.Sprintf("Start free with no card: %s of credit.", usdText(g.CreditUSD))
+	if g.Days > 0 {
+		return fmt.Sprintf("Start free with no card: %s of credit for %d days%s.", usdText(g.CreditUSD), g.Days, on)
+	}
+	return fmt.Sprintf("Start free with no card: %s of credit%s.", usdText(g.CreditUSD), on)
 }
 
 // verifiedTerms is "up to $80 of use in your first 30 days, Vault

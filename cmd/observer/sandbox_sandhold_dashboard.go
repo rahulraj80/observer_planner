@@ -47,7 +47,7 @@ const sandholdConnectCommand = "observer sandbox connect"
 // its defaults (the canonical short form, 2026-12-06). Every amount is the
 // node's own setting, so the node's live offer is read at connect
 // (sandholdNodeOffer) and shown on the card then.
-const sandholdOfferText = "Start free with no card: $10 of credit for 14 days. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included. Press Connect to see this node's own offer."
+const sandholdOfferText = "Start free with no card: $10 of credit for 14 days on Sealed sandboxes. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included. Press Connect to see this node's own offer."
 
 // sandholdPlanView is where the connected account stands in the
 // free offer, as the node last said (at connect, or the panel's

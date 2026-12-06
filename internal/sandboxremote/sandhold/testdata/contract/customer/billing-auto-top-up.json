@@ -89,8 +89,6 @@
         "network": "allowlist",
         "perDay": 20,
         "tiers": [
-          "shared",
-          "shielded",
           "sealed"
         ]
       },
@@ -118,8 +116,6 @@
         "network": "allowlist",
         "perDay": 20,
         "tiers": [
-          "shared",
-          "shielded",
           "sealed"
         ]
       },

@@ -12,8 +12,9 @@ import (
 // contract_offer_test.go replays SandHold's free offer vectors (the
 // Starter with no card and the verified month after the card check,
 // 2026-12-06): the offer before an account exists (signup-offer), where an
-// account stands (offer, offer-none), and an older node's card gate
-// (sandbox-create-card-required).
+// account stands (offer, offer-none), and the refusals once the Starter is
+// over (sandbox-create-starter-ended) or Vault is asked for without a card
+// (sandbox-create-vault-needs-card).
 
 // TestContractSignupOffer: the node's offer reads as the canonical line.
 func TestContractSignupOffer(t *testing.T) {
@@ -21,7 +22,7 @@ func TestContractSignupOffer(t *testing.T) {
 	if err != nil || info == nil || !info.SelfServe || !info.SignupClosed || !info.InviteAccepted || info.Offer == nil {
 		t.Fatalf("signup %+v %v", info, err)
 	}
-	want := "Start free with no card: $10 of credit for 14 days. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included."
+	want := "Start free with no card: $10 of credit for 14 days on Sealed sandboxes. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included."
 	if got := info.Offer.Line(); got != want {
 		t.Errorf("line %q, want %q", got, want)
 	}
@@ -68,10 +69,10 @@ func TestContractOfferBillingOff(t *testing.T) {
 	}
 }
 
-// TestContractPrepaidRefusals: the balance and free-sandbox refusals are plan
+// TestContractPrepaidRefusals: the balance and Starter refusals are plan
 // refusals with the node's words.
 func TestContractPrepaidRefusals(t *testing.T) {
-	for name, code := range map[string]string{"sandbox-create-balance-empty": CodeBalanceEmpty, "sandbox-create-free-used": CodeFreeSandboxesUsed} {
+	for name, code := range map[string]string{"sandbox-create-balance-empty": CodeBalanceEmpty, "sandbox-create-starter-ended-billing-off": CodeStarterEnded} {
 		v := loadVector(t, name)
 		_, err := contractBox(t, v).Create(context.Background(), sandboxremote.BoxSpec{TimeoutSeconds: 600, Tier: vocab.TierInternet})
 		ae, ok := PlanRefusal(err)
@@ -100,7 +101,7 @@ func TestContractOffer(t *testing.T) {
 	if l := p.CardLine(); !strings.HasPrefix(l, "Add a card for a verified month (checked with a $1 charge, refunded at once): up to $80 of use in your first 30 days, Vault included, at "+c.URL) {
 		t.Errorf("card line %q", l)
 	}
-	if l := p.LimitsLine(); l != "Starter: $10 of credit until 11 Dec 2026; Shared, Shielded and Sealed, 2 at a time, up to 1 vCPU and 2 GiB each, 30 minutes per sandbox, 20 a day, allow-list network. A sandbox that keeps its CPU above 80% for 10 minutes is slowed to 25%." &&
+	if l := p.LimitsLine(); l != "Starter: $10 of credit until 11 Dec 2026; Sealed, 2 at a time, up to 1 vCPU and 2 GiB each, 30 minutes per sandbox, 20 a day, allow-list network. A sandbox that keeps its CPU above 80% for 10 minutes is slowed to 25%." &&
 		!strings.HasPrefix(l, "Starter: $10 of credit until ") {
 		t.Errorf("limits line %q", l)
 	}
@@ -129,17 +130,28 @@ func TestContractOfferNone(t *testing.T) {
 	}
 }
 
-// TestContractCardRequired: the card gate's refusal reaches the caller
-// with its code and the node's words, and is a plan refusal.
-func TestContractCardRequired(t *testing.T) {
-	v := loadVector(t, "sandbox-create-card-required")
+// TestContractStarterEnded: the refusal once the Starter is over reaches
+// the caller with its code and the node's words, and is a plan refusal.
+func TestContractStarterEnded(t *testing.T) {
+	v := loadVector(t, "sandbox-create-starter-ended")
 	b := contractBox(t, v)
 	_, err := b.Create(context.Background(), sandboxremote.BoxSpec{TimeoutSeconds: 600, Tier: vocab.TierInternet})
 	ae, ok := PlanRefusal(err)
-	if !ok || ae.Code != CodeCardRequired || ae.Status != 402 || !strings.Contains(ae.Msg, "a card is needed") || !strings.Contains(ae.Fix, "/app/#/billing") {
+	if !ok || ae.Code != CodeStarterEnded || ae.Status != 402 || !strings.Contains(ae.Msg, "Starter grant is over") || !strings.Contains(ae.Fix, "/app/#/billing") {
 		t.Fatalf("err %v (%#v)", err, ae)
 	}
 	if !strings.Contains(err.Error(), "the node refused the sandbox") {
 		t.Errorf("err %v", err)
+	}
+}
+
+// TestContractVaultNeedsCard: Vault asked for on the Starter is a plan
+// refusal whose fix is the card check.
+func TestContractVaultNeedsCard(t *testing.T) {
+	v := loadVector(t, "sandbox-create-vault-needs-card")
+	_, err := contractBox(t, v).Create(context.Background(), sandboxremote.BoxSpec{TimeoutSeconds: 600, Tier: vocab.TierInternet, Isolation: vocab.ClassHWVM})
+	ae, ok := PlanRefusal(err)
+	if !ok || ae.Code != CodeVaultNeedsCard || ae.Status != 403 || !strings.Contains(ae.Fix, "card") {
+		t.Fatalf("err %v (%#v)", err, ae)
 	}
 }

@@ -306,7 +306,7 @@ func TestSandholdDashboardNotConnected(t *testing.T) {
 	})
 	code, body := sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold", "", "")
 	if code != 200 || !strings.Contains(body, `"connected":false`) || !strings.Contains(body, `"component_active":false`) || !strings.Contains(body, `"offers":[]`) ||
-		!strings.Contains(body, `"offer":"Start free with no card: $10 of credit for 14 days.`) || !strings.Contains(body, `"default_node":"https://`) {
+		!strings.Contains(body, `"offer":"Start free with no card: $10 of credit for 14 days on Sealed sandboxes.`) || !strings.Contains(body, `"default_node":"https://`) {
 		t.Fatalf("place view %d %s", code, body)
 	}
 	code, body = sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold/advise", "", strings.Repeat("ef", 32))

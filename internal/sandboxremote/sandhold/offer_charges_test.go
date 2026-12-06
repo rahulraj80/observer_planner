@@ -32,7 +32,7 @@ func TestPublicOfferLineDummyCharges(t *testing.T) {
 // The Starter offer as a node with it sends it (SandHold 2026-12-06): the
 // older fields stay, with cardSkips and freeSandboxes at 0.
 const starterOfferJSON = `{"allowanceUsd":80,"billingOff":false,"cardCheckUsd":1,"cardGate":true,"cardSkips":0,"freeDays":30,` +
-	`"starter":{"kind":"starter","creditUsd":10,"days":14,"tiers":["shared","shielded","sealed"],"network":"allowlist","maxRunMinutes":30,` +
+	`"starter":{"kind":"starter","creditUsd":10,"days":14,"tiers":["sealed"],"network":"allowlist","maxRunMinutes":30,` +
 	`"cpu":"1","memory":"2Gi","disk":"10Gi","atOnce":2,"perDay":20,"cpuThrottle":{"abovePercent":80,"afterMinutes":10,"toPercent":25}},` +
 	`"verified":{"kind":"verified","creditUsd":80,"days":30,"tiers":["shared","shielded","sealed","vault"],"network":"per_domain",` +
 	`"maxRunMinutes":120,"cpu":"2","memory":"4Gi","disk":"20Gi","atOnce":4,"perDay":0}}`
@@ -44,7 +44,7 @@ func TestPublicOfferLineStarter(t *testing.T) {
 	if err := json.Unmarshal([]byte(starterOfferJSON), &o); err != nil {
 		t.Fatal(err)
 	}
-	want := "Start free with no card: $10 of credit for 14 days. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included."
+	want := "Start free with no card: $10 of credit for 14 days on Sealed sandboxes. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included."
 	if got := o.Line(); got != want {
 		t.Fatalf("line %q, want %q", got, want)
 	}
@@ -65,7 +65,7 @@ func TestPlanStarterLines(t *testing.T) {
 	}
 	until := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
 	p.Grant, p.GrantUntil, p.Card, p.AddCardURL = GrantStarter, &until, "none", "https://node.example/app/#/billing"
-	if got, want := p.LimitsLine(), "Starter: $10 of credit until 20 Dec 2026; Shared, Shielded and Sealed, 2 at a time, up to 1 vCPU and 2 GiB each, "+
+	if got, want := p.LimitsLine(), "Starter: $10 of credit until 20 Dec 2026; Sealed, 2 at a time, up to 1 vCPU and 2 GiB each, "+
 		"30 minutes per sandbox, 20 a day, allow-list network. A sandbox that keeps its CPU above 80% for 10 minutes is slowed to 25%."; got != want {
 		t.Fatalf("starter limits %q, want %q", got, want)
 	}

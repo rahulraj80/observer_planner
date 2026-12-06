@@ -160,7 +160,7 @@ make build && ./bin/observer start
    agree. No restart; **Stop using SandHold** puts them back. CLI: `observer sandbox use sandhold`.
 2. **Connect.** **Connect** on the same card opens SandHold in a new tab: create an account with a
    passkey (or sign in) and this machine is connected. Start free with no card: $10 of credit for
-   14 days. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your
+   14 days on Sealed sandboxes. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your
    first 30 days, Vault included. CLI: `observer sandbox connect`.
 3. **Agree to what is sent.** Before the first run, agree once to what leaves this machine for the
    node (the project folder's files, the agent, the network it gets). Today this step is on the command

@@ -22,7 +22,7 @@ const none: SandholdPlace = {
   confirm_token: "t",
   default_node: "https://sandhold-sb.dynv6.net:48000",
   offer:
-    "Start free with no card: $10 of credit for 14 days. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included. Press Connect to see this node's own offer.",
+    "Start free with no card: $10 of credit for 14 days on Sealed sandboxes. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included. Press Connect to see this node's own offer.",
 };
 
 test("not connected: Connect, another node, and where it goes", () => {
@@ -56,7 +56,7 @@ test("waiting: the code, the approval page and Stop", () => {
           page: "https://sandhold-sb.dynv6.net:48000/app/#/device?code=BCDF-GHJK",
           same_node: true,
           open_page: true,
-          offer: ["New to SandHold? Start free with no card: $10 of credit for 14 days."],
+          offer: ["New to SandHold? Start free with no card: $10 of credit for 14 days on Sealed sandboxes."],
         },
       }}
     />,

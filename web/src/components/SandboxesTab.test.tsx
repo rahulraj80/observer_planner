@@ -127,7 +127,7 @@ test("places: this machine's rows in SandHold's words, the node, and how to conn
 
 test("places: the free offer before connecting, and the account's plan after", () => {
   const offer =
-    "Start free with no card: $10 of credit for 14 days. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included.";
+    "Start free with no card: $10 of credit for 14 days on Sealed sandboxes. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included.";
   const none = renderToStaticMarkup(
     <PlacesView
       probe={probe}

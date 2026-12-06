@@ -30,8 +30,6 @@
         "network": "allowlist",
         "perDay": 20,
         "tiers": [
-          "shared",
-          "shielded",
           "sealed"
         ]
       },
@@ -53,8 +51,6 @@
         "network": "allowlist",
         "perDay": 20,
         "tiers": [
-          "shared",
-          "shielded",
           "sealed"
         ]
       },
@@ -117,8 +113,6 @@
       "memory": "2Gi",
       "network": "limited",
       "tiers": [
-        "shared",
-        "shielded",
         "sealed"
       ]
     }

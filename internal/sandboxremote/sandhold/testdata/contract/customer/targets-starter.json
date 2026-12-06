@@ -1,6 +1,6 @@
 {
   "name": "targets-starter",
-  "about": "A Starter account sees only the tiers its grant allows (shared, shielded and sealed by default; Vault after a card check), and starter says so: never an open network (an open network asked for gets the starter allow list).",
+  "about": "A Starter account sees only the tiers its grant allows (sealed by default: Shared and Shielded share the host kernel; Shared, Shielded and Vault after a card check), and starter says so: never an open network (an open network asked for gets the starter allow list).",
   "method": "GET",
   "path": "/v1/targets",
   "status": 200,
@@ -10,8 +10,6 @@
       "isolation": "sealed",
       "openNetwork": false,
       "tiers": [
-        "shared",
-        "shielded",
         "sealed"
       ]
     },
@@ -53,45 +51,6 @@
         "tier": "sealed",
         "tierMeans": "its own kernel in user space",
         "tierRank": 3
-      },
-      {
-        "about": {
-          "benefits": [
-            "Hardened container: no capabilities, syscall filter, non-root user, read-only /usr",
-            "Full network control: allow list, per-request HTTP rules and credentials injected on the wire",
-            "Warm start about <span> from the node's pool"
-          ],
-          "limits": [
-            "Shares the host's kernel",
-            "Cold start about <span> (the egress proxy starts with it)"
-          ],
-          "maker": "SandHold",
-          "title": "SandHold Shielded"
-        },
-        "capabilities": {
-          "egressAllowlist": true,
-          "isolation": "container",
-          "pty": true,
-          "runtime": "runc",
-          "separateKernel": false
-        },
-        "confirmedAt": "<time>",
-        "heavy": true,
-        "id": "runc",
-        "kind": "local",
-        "limits": {},
-        "name": "runc",
-        "product": "sandhold",
-        "sandboxes": 0,
-        "scope": "sb",
-        "size": {
-          "cpu": "1",
-          "memory": "1Gi"
-        },
-        "state": "active",
-        "tier": "shielded",
-        "tierMeans": "a hardened container on the host's kernel",
-        "tierRank": 2
       }
     ],
     "tiers": [

@@ -222,7 +222,7 @@ func TestSandholdConnect(t *testing.T) {
 // at SandHold's defaults (2026-12-06).
 var (
 	sandholdTestStarter = map[string]any{
-		"kind": "starter", "creditUsd": 10, "days": 14, "tiers": []string{"shared", "shielded", "sealed"}, "network": "allowlist",
+		"kind": "starter", "creditUsd": 10, "days": 14, "tiers": []string{"sealed"}, "network": "allowlist",
 		"maxRunMinutes": 30, "cpu": "1", "memory": "2Gi", "disk": "10Gi", "atOnce": 2, "perDay": 20,
 		"cpuThrottle": map[string]any{"abovePercent": 80, "afterMinutes": 10, "toPercent": 25},
 	}
@@ -266,11 +266,11 @@ func TestSandholdConnectDefaultNodeAndOffer(t *testing.T) {
 	}
 	for _, want := range []string{
 		"No node given: connecting to SandHold at " + f.srv.URL,
-		"New to SandHold? Start free with no card: $10 of credit for 14 days. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included.",
+		"New to SandHold? Start free with no card: $10 of credit for 14 days on Sealed sandboxes. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included.",
 		"by invitation for now",
 		"Plan: Starter: $10.00 of credit left, until 20 Dec 2026.",
 		"Add a card for a verified month (checked with a $1 charge, refunded at once): up to $80 of use in your first 30 days, Vault included, at " + f.srv.URL + "/app/#/billing.",
-		"Starter: $10 of credit until 20 Dec 2026; Shared, Shielded and Sealed, 2 at a time, up to 1 vCPU and 2 GiB each, 30 minutes per sandbox, 20 a day, allow-list network.",
+		"Starter: $10 of credit until 20 Dec 2026; Sealed, 2 at a time, up to 1 vCPU and 2 GiB each, 30 minutes per sandbox, 20 a day, allow-list network.",
 		"What to expect: The $1.00 card check is refunded at once. Nothing is charged on Starter or in your verified month.",
 		"  What to expect: The $1.00 card check is refunded at once. After that, your card is charged $20 each time your balance falls below $5.",
 	} {
