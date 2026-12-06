@@ -125,6 +125,8 @@ func newCloudCmd() *cobra.Command {
 		newCloudLogoutCmd(),
 		newCloudDeleteAccountCmd(),
 		newCloudRelayCmd(),
+		newCloudUsageCmd(),
+		newCloudOrgsCmd(),
 	)
 	return cmd
 }

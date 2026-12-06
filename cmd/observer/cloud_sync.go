@@ -687,3 +687,164 @@ func cloudOutOfPurposeHint(serverMessage, sessionID string) string {
 		missing, sessionID, string(cloudcontract.PurposeContextEnrichment),
 	)
 }
+
+// The Observer Cloud console's Usage and Organizations
+// pages as CLI verbs (T10 web/CLI parity, cloud_test.go). Each reads
+// the device API twin of the portal route (GET /v1/usage, GET /v1/orgs)
+// through the consent-gated gateway, with this device's own credential, so
+// the account and the permission are the signed-in account's own, and prints
+// JSON. Exit codes: 0 ok, 1 refused or failed.
+
+// newCloudUsageCmd is `observer cloud usage`: the plan, allowances and use
+// the console's Usage page shows (portal GET /portal/api/usage).
+func newCloudUsageCmd() *cobra.Command {
+	return newCloudReadCmd("usage", "Show the account's plan, allowances and use (console Usage page)", true,
+		func(ctx context.Context, gw *cloudgateway.Gateway) (any, error) {
+			var v cloudgateway.UsageView
+			err := gw.FeatureFetch(ctx, func(sess cloudgateway.ReadSession) error {
+				var ferr error
+				v, ferr = sess.Usage(ctx)
+				return ferr
+			})
+			return v, err
+		})
+}
+
+// newCloudOrgsCmd is `observer cloud orgs`: the organizations the signed-in
+// account belongs to (console Organizations page, GET /portal/api/orgs).
+func newCloudOrgsCmd() *cobra.Command {
+	return newCloudReadCmd("orgs", "List the organizations the signed-in account belongs to (console Organizations page)", false,
+		func(ctx context.Context, gw *cloudgateway.Gateway) (any, error) {
+			return gw.BootstrapListOrgs(ctx)
+		})
+}
+
+// newCloudReadCmd builds one JSON read verb over the cloud gateway. grants
+// says whether the read rides the consent-gated feature lane (it then needs
+// the grant store); a bootstrap read gets none, as `cloud status` does.
+func newCloudReadCmd(use, short string, grants bool, read func(context.Context, *cloudgateway.Gateway) (any, error)) *cobra.Command {
+	var configPath, baseURL, devToken string
+	cmd := &cobra.Command{
+		Use:   use,
+		Short: short,
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			cfg, database, cleanup, err := loadConfigAndDB(cmd.Context(), configPath)
+			if err != nil {
+				return err
+			}
+			defer cleanup()
+			resolved := resolveCloudBaseURL(baseURL, cfg)
+			if err := requireCloudBaseURL(resolved); err != nil {
+				return err
+			}
+			var gs cloudgateway.GrantStore
+			if grants {
+				gs = store.New(database)
+			}
+			gw, err := openCloudGateway(cfg, resolved, devToken, gs, nil)
+			if err != nil {
+				return err
+			}
+			v, err := read(cmd.Context(), gw)
+			switch {
+			case errors.Is(err, cloudgateway.ErrNoLiveGrant):
+				fmt.Fprintln(cmd.ErrOrStderr(), "observer: no live consent grant - nothing can be fetched (run `observer cloud consent` first)")
+				return exitErr(dashExitFailed)
+			case err != nil:
+				fmt.Fprintf(cmd.ErrOrStderr(), "observer: cloud %s: %v\n", use, err)
+				return exitErr(dashExitFailed)
+			}
+			enc := json.NewEncoder(cmd.OutOrStdout())
+			enc.SetIndent("", "  ")
+			return enc.Encode(v)
+		},
+	}
+	cmd.Flags().StringVar(&configPath, "config", "", "Path to config.toml (defaults to ~/.observer/config.toml)")
+	cmd.Flags().StringVar(&baseURL, "base-url", "", cloudBaseURLFlagUsage("Cloud base URL"))
+	cmd.Flags().StringVar(&devToken, "dev-token", "", "Dev access token for local testing (never stored)")
+	return cmd
+}
+
+// cloudPortalTODOMax is the ratchet on cloudPortalWebParity's TODO rows.
+const cloudPortalTODOMax = 18
+
+// cloudPortalWebParity is the web/CLI parity table of the Observer Cloud
+// console (webcloud/, served by observer-cloud at /portal and /connect): every
+// browser-facing route registered in internal/cloudserver/api maps to the
+// `observer` verb that does the same with the device's own credential (the
+// /v1 device API twin), a reasoned exemption (WebAuthn, OAuth redirects,
+// payment checkout, webhooks, the approving half of the connect device flow,
+// retiring personal-plane pages), or a TODO row. TestCloudPortalWebCLIParity
+// reads the registrations from the package source (the precedent of
+// cloudserver/api's own retired_test.go), so a new console route without a
+// row fails.
+var cloudPortalWebParity = map[string]webParity{
+	"/portal/":                                          {Exempt: "the console SPA shell: the page itself, no data"},
+	"GET /{$}":                                          {Exempt: "root redirect to the console page"},
+	"GET /connect":                                      {Exempt: "browser landing page of the `observer connect` device flow (the machine side is `observer connect`)"},
+	"GET /connect/{id}":                                 {Exempt: "browser landing page of the `observer connect` device flow"},
+	"GET /portal/auth/workos/callback":                  {Exempt: "browser OAuth sign-in callback; the CLI signs in with `observer cloud login`"},
+	"GET /portal/auth/workos/start":                     {Exempt: "browser OAuth sign-in redirect; the CLI signs in with `observer cloud login` / `observer connect`"},
+	"POST /portal/auth/login":                           {Exempt: "browser OAuth sign-in; the CLI signs in with `observer cloud login`"},
+	"POST /portal/auth/logout":                          {Exempt: "ends the browser's own sign-in session (the device's is `observer cloud logout`)"},
+	"POST /portal/webhooks/paddle":                      {Exempt: "payment provider webhook (server to server), not a page"},
+	"POST /portal/webhooks/workos":                      {Exempt: "identity provider webhook (server to server), not a page"},
+	"GET /portal/api/auth-config":                       {Exempt: "sign-in page configuration for the browser sign-in"},
+	"GET /portal/api/session":                           {Verb: "cloud status"},
+	"GET /portal/api/overview":                          {Verb: "cloud status"},
+	"GET /portal/api/usage":                             {Verb: "cloud usage"},
+	"GET /portal/api/digests":                           {Exempt: "personal-plane page being retired (retired.go, SBCI_PERSONAL_PLANE): digests moved to the personal organization; `observer cloud sync` pulls them"},
+	"GET /portal/api/insights":                          {Exempt: "personal-plane page being retired (retired.go)"},
+	"GET /portal/api/community":                         {Exempt: "personal-plane page being retired (retired.go)"},
+	"GET /portal/api/community/metrics":                 {Exempt: "personal-plane page being retired (retired.go)"},
+	"GET /portal/api/sessions":                          {Exempt: "personal-plane page being retired (retired.go); `observer intel results` reads enrichment results locally"},
+	"GET /portal/api/sessions/{id}":                     {Exempt: "personal-plane page being retired (retired.go)"},
+	"POST /portal/api/results/{id}/correction":          {Exempt: "personal-plane page being retired (retired.go)"},
+	"GET /portal/api/devices":                           {TODO: "devices page: list signed-in machines (no device-API client method yet)"},
+	"DELETE /portal/api/devices/{id}":                   {TODO: "devices page: sign a machine out"},
+	"GET /portal/api/sessions/browser":                  {Exempt: "the account's browser sign-in sessions (a CLI has no browser session)"},
+	"POST /portal/api/sessions/browser/revoke-all":      {Exempt: "signs out every browser session of the account (browser sign-in plumbing)"},
+	"GET /portal/api/consents":                          {Verb: "cloud consent list"},
+	"GET /portal/api/consent":                           {Verb: "cloud consent list"},
+	"POST /portal/api/consent":                          {Verb: "cloud consent grant"},
+	"GET /portal/api/grants":                            {Verb: "cloud consent list"},
+	"GET /portal/api/me/orgs":                           {Verb: "cloud orgs"},
+	"OPTIONS /portal/api/me/orgs":                       {Exempt: "CORS preflight, not a page"},
+	"GET /portal/api/orgs":                              {Verb: "cloud orgs"},
+	"POST /portal/api/orgs":                             {TODO: "organizations page: create an organization"},
+	"POST /portal/api/orgs/personal":                    {Verb: "connect"},
+	"GET /portal/api/orgs/slug-availability":            {TODO: "organizations page: slug check while creating"},
+	"GET /portal/api/orgs/{id}":                         {TODO: "organization page"},
+	"PATCH /portal/api/orgs/{id}":                       {TODO: "organization page: rename / settings"},
+	"GET /portal/api/orgs/{id}/billing":                 {TODO: "organization billing view"},
+	"POST /portal/api/orgs/{id}/billing/checkout":       {Exempt: "payment checkout iframe (Paddle), browser only"},
+	"GET /portal/api/billing":                           {TODO: "account billing view"},
+	"POST /portal/api/billing/checkout":                 {Exempt: "payment checkout iframe (Paddle), browser only"},
+	"POST /portal/api/orgs/{id}/billing/portal-session": {Exempt: "redirect to the payment provider's hosted billing portal, browser only"},
+	"POST /portal/api/billing/portal-session":           {Exempt: "redirect to the payment provider's hosted billing portal, browser only"},
+	"POST /portal/api/deletion-requests":                {Verb: "cloud delete-account"},
+	"GET /portal/api/account/deletion-precheck":         {TODO: "account page: what deleting the account would remove"},
+	"POST /portal/api/exports":                          {TODO: "privacy page: request a data export"},
+	"GET /portal/api/exports":                           {TODO: "privacy page: list exports"},
+	"GET /portal/api/exports/{id}/download":             {TODO: "privacy page: download an export"},
+	"GET /portal/api/orgs/{id}/deletion":                {TODO: "organization deletion status"},
+	"POST /portal/api/orgs/{id}/deletion":               {TODO: "schedule organization deletion"},
+	"DELETE /portal/api/orgs/{id}/deletion":             {TODO: "cancel organization deletion"},
+	"GET /portal/api/mfa":                               {Exempt: "passkey and recovery-code factors of the browser sign-in (WebAuthn)"},
+	"POST /portal/api/mfa/passkeys/register/begin":      {Exempt: "passkey registration (WebAuthn ceremony), browser only"},
+	"POST /portal/api/mfa/passkeys/register/finish":     {Exempt: "passkey registration (WebAuthn ceremony), browser only"},
+	"DELETE /portal/api/mfa/passkeys/{id}":              {Exempt: "passkey removal needs a fresh WebAuthn assertion, browser only"},
+	"POST /portal/api/mfa/recovery-codes":               {Exempt: "recovery codes of the browser sign-in second factor, shown once in the browser"},
+	"POST /portal/api/mfa/assert/begin":                 {Exempt: "WebAuthn assertion ceremony, browser only"},
+	"POST /portal/api/mfa/assert/finish":                {Exempt: "WebAuthn assertion ceremony, browser only"},
+	"POST /portal/api/mfa/recover":                      {Exempt: "browser sign-in recovery with a recovery code"},
+	"POST /portal/api/mfa/devices/approve":              {Exempt: "approving a new browser sign-in with a passkey (WebAuthn), browser only"},
+	"GET /portal/api/orgs/{id}/signin-policy":           {TODO: "organization sign-in policy view"},
+	"PUT /portal/api/orgs/{id}/signin-policy":           {TODO: "organization sign-in policy edit"},
+	"GET /portal/api/connect/requests/{id}":             {Exempt: "approving half of the `observer connect` device flow: the signed-in browser approves the machine by design"},
+	"POST /portal/api/connect/lookup":                   {Exempt: "approving half of the `observer connect` device flow (code entry in the browser)"},
+	"POST /portal/api/connect/requests/{id}/approve":    {Exempt: "approving half of the `observer connect` device flow"},
+	"POST /portal/api/connect/requests/{id}/decline":    {Exempt: "approving half of the `observer connect` device flow"},
+	"GET /portal/api/connect/machines":                  {TODO: "connect page: machines connected to the account"},
+}

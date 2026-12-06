@@ -256,6 +256,11 @@ func newRootCmdWith(deps usageDeps) *cobra.Command {
 	// selection verbs status/select/add/remove/teardown/purge
 	// (components_manage.go, P1).
 	root.AddCommand(withComponentsManageVerbs(newComponentsCmd()))
+	// Web/CLI parity (T10): `observer api` and the named dashboard verbs
+	// (daemon_handoff.go); TestDashboardWebCLIParity fails when a dashboard
+	// route has none.
+	root.AddCommand(newAPICmd())
+	installDashVerbs(root)
 	// L2 gate on every verb an optional component owns (components_gate.go,
 	// modular packaging P1): an inactive component's verb refuses with its
 	// state and the fix, exit code 3. Inert with no [components] block.

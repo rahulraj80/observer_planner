@@ -3,15 +3,22 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
+	"github.com/marmutapp/superbased-observer/internal/db"
+	"github.com/marmutapp/superbased-observer/internal/db/dbtemplate"
+	"github.com/marmutapp/superbased-observer/internal/intelligence/dashboard"
 )
 
 // fakeHandoffDaemon is a dashboard of one of four kinds: "same" and "other"
@@ -205,5 +212,198 @@ func TestDaemonHandoffLiveRuns(t *testing.T) {
 				t.Fatalf("daemon ended runs = %v, want %v", ended, tc.wantEnded)
 			}
 		})
+	}
+}
+
+// webDashboardRoutes is every route the dashboard serves to the web UI, read
+// from the real registration: the dashboard's own reg() table plus the
+// ExtraRoutes `observer start` mounts (start.go), built the same way.
+func webDashboardRoutes(t *testing.T) []string {
+	t.Helper()
+	database, err := dbtemplate.Open(context.Background(), db.Options{Path: filepath.Join(t.TempDir(), "observer.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	s, err := dashboard.New(dashboard.Options{DB: database})
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := s.RegisteredRoutes()
+	routes = append(routes, obsRoutePatterns()...)
+	for _, set := range [][]string{
+		extraPatterns(hostedDashboardRoutes("", nil)),
+		extraPatterns(gatesSandboxDashboardRoutes("")),
+		extraPatterns(sandholdDashboardRoutes("", nil)),
+		extraPatterns(sdkSandboxRoutes("", nil)),
+		extraPatterns(telemetryDashboardRoutes(nil)),
+	} {
+		routes = append(routes, set...)
+	}
+	sort.Strings(routes)
+	return routes
+}
+
+// findVerb resolves a verb path ("guard mcp list") in the real command tree
+// and reports whether it names exactly that command.
+func findVerb(root *cobra.Command, verb string) bool {
+	c := root
+	for _, part := range strings.Fields(verb) {
+		next := dashChild(c, part)
+		if next == nil {
+			return false
+		}
+		c = next
+	}
+	return c != root
+}
+
+// TestDashboardWebCLIParity: every dashboard route the web UI uses has a CLI
+// verb, a reasoned exemption, or a TODO row (reachable via `observer api`),
+// and the TODO list never grows.
+func TestDashboardWebCLIParity(t *testing.T) {
+	routes := webDashboardRoutes(t)
+	if len(routes) < 400 {
+		t.Fatalf("only %d routes found; the walk would be vacuous", len(routes))
+	}
+	root := newRootCmd()
+	seen := map[string]bool{}
+	todo := 0
+	for _, r := range routes {
+		seen[r] = true
+		p, ok := dashboardWebParity[r]
+		if !ok {
+			t.Errorf("dashboard route %q has no CLI verb: add a verb (one dashVerbs row in daemon_handoff.go) and a parity row, or a reasoned exemption", r)
+			continue
+		}
+		set := 0
+		for _, v := range []string{p.Verb, p.Exempt, p.TODO} {
+			if strings.TrimSpace(v) != "" {
+				set++
+			}
+		}
+		if set != 1 {
+			t.Errorf("row %q must set exactly one of Verb, Exempt, TODO", r)
+		}
+		if p.Verb != "" && !findVerb(root, p.Verb) {
+			t.Errorf("row %q names `observer %s`, which is not in the command tree", r, p.Verb)
+		}
+		if p.TODO != "" {
+			todo++
+		}
+	}
+	for r := range dashboardWebParity {
+		if !seen[r] {
+			t.Errorf("row %q names a route the dashboard does not register (stale row)", r)
+		}
+	}
+	if todo > webParityTODOMax {
+		t.Errorf("%d TODO rows, more than webParityTODOMax %d: a new route needs a verb, not a TODO", todo, webParityTODOMax)
+	}
+	if todo < webParityTODOMax {
+		t.Errorf("%d TODO rows, fewer than webParityTODOMax %d: lower the ratchet", todo, webParityTODOMax)
+	}
+}
+
+// TestDashVerbsCallTheirRoute: every named dashboard verb calls a route the
+// dashboard registers (so it reads the page's own data source), and its row
+// in the parity table points back at it.
+func TestDashVerbsCallTheirRoute(t *testing.T) {
+	routes := map[string]bool{}
+	for _, r := range webDashboardRoutes(t) {
+		routes[r] = true
+	}
+	for _, v := range dashVerbs {
+		method, path := v.routePath()
+		var pattern string
+		switch {
+		case routes[method+" "+path]:
+			pattern = method + " " + path
+		case routes[path]:
+			pattern = path
+		default:
+			// A bare subtree registration ("/api/action/") serves "/api/action/{id}".
+			if i := strings.Index(path, "{"); i > 0 && routes[path[:i]] {
+				pattern = path[:i]
+			}
+		}
+		if pattern == "" {
+			t.Errorf("verb %q calls %s %s, which the dashboard does not register", v.Path, method, path)
+			continue
+		}
+		if got := dashboardWebParity[pattern].Verb; got != v.Path {
+			t.Errorf("verb %q calls %q but that route's parity row names %q", v.Path, pattern, got)
+		}
+	}
+}
+
+// extraPatterns lists the patterns of a set of ExtraRoutes.
+func extraPatterns(rs []dashapi.ExtraRoute) []string {
+	out := make([]string, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, r.Pattern)
+	}
+	return out
+}
+
+// TestDashVerbExitCodesAndRequests pins what a named verb sends and how the
+// daemon's answer maps onto the exit code (0 ok, 1 refused, 2 usage).
+func TestDashVerbExitCodesAndRequests(t *testing.T) {
+	type call struct{ method, path, body string }
+	var got []call
+	status := 200
+	orig := dashCall
+	t.Cleanup(func() { dashCall = orig })
+	dashCall = func(_ context.Context, _ string, method, path string, body []byte) (dashResponse, error) {
+		got = append(got, call{method, path, string(body)})
+		return dashResponse{Status: status, Body: []byte(`{"ok":true}`)}, nil
+	}
+	run := func(args ...string) error {
+		root := newRootCmd()
+		root.SetArgs(args)
+		root.SetOut(&strings.Builder{})
+		root.SetErr(&strings.Builder{})
+		return root.Execute()
+	}
+	exitOf := func(err error) int {
+		if err == nil {
+			return 0
+		}
+		var ec exitErr
+		if errors.As(err, &ec) {
+			return int(ec)
+		}
+		return -1
+	}
+	cases := []struct {
+		args   []string
+		status int
+		exit   int
+		want   *call
+	}{
+		{args: []string{"remote", "sessions", "revoke", "fp1"}, exit: 2},
+		{args: []string{"remote", "sessions", "revoke", "fp1", "--yes"}, status: 200, exit: 0, want: &call{"DELETE", "/api/remote/sessions/fp1", `{}`}},
+		{args: []string{"remote", "sessions", "revoke", "fp1", "--yes"}, status: 403, exit: 1, want: &call{"DELETE", "/api/remote/sessions/fp1", `{}`}},
+		{args: []string{"notifications", "set", "a", "b", "--action", "read"}, status: 200, exit: 0, want: &call{"POST", "/api/notifications/state", `{"action":"read","ids":["a","b"]}`}},
+		{args: []string{"notifications", "set"}, exit: 2},
+		{args: []string{"actions", "show", "x/y"}, status: 200, exit: 0, want: &call{"GET", "/api/action/x%2Fy", ""}},
+		{args: []string{"analysis", "headline", "--days", "7"}, status: 200, exit: 0, want: &call{"GET", "/api/analysis/headline?days=7", ""}},
+		{args: []string{"api", "get", "/api/status"}, status: 200, exit: 0, want: &call{"GET", "/api/status", ""}},
+		{args: []string{"api", "get", "status"}, exit: 2},
+		{args: []string{"api", "delete", "/api/sdk/apps/x"}, exit: 2},
+		{args: []string{"api", "post", "/api/config/reload"}, status: 500, exit: 1, want: &call{"POST", "/api/config/reload", `{}`}},
+	}
+	for _, tc := range cases {
+		got = nil
+		status = tc.status
+		if e := exitOf(run(tc.args...)); e != tc.exit {
+			t.Errorf("%v: exit %d, want %d", tc.args, e, tc.exit)
+		}
+		switch {
+		case tc.want == nil && len(got) != 0:
+			t.Errorf("%v: sent %v, want nothing sent", tc.args, got)
+		case tc.want != nil && (len(got) != 1 || got[0] != *tc.want):
+			t.Errorf("%v: sent %v, want %v", tc.args, got, *tc.want)
+		}
 	}
 }
