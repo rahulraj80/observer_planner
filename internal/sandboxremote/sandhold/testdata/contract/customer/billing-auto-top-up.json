@@ -158,6 +158,7 @@
       "hibernateGibHourUsd": 0.0003425,
       "minBilledSeconds": 2.3,
       "suspendGibMonthUsd": 0.063,
+      "vaultMinBilledSeconds": 5.3,
       "vcpuHourUsd": 0.04
     },
     "provider": "paddle",
