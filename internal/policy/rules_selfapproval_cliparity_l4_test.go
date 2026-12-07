@@ -127,3 +127,30 @@ func TestSelfApprovalT18TelemetryAndRescan(t *testing.T) {
 	}
 	runCoreRuleCases(t, cases)
 }
+
+// TestSelfApprovalT18DaemonOnlyVerbs pins the CLI verbs whose daemon routes
+// already refuse an AI agent (personOnly): sandbox oci devcontainer accept,
+// cloud-session init and cloud-session remove. Every spelling is denied;
+// --help stays open.
+func TestSelfApprovalT18DaemonOnlyVerbs(t *testing.T) {
+	t.Parallel()
+	var cases []coreRuleCase
+	for _, v := range []struct{ name, verb string }{
+		{"devcontainer accept", "sandbox oci devcontainer accept"},
+		{"cloud-session init", "cloud-session init"},
+		{"cloud-session remove", "cloud-session remove"},
+	} {
+		first, rest := v.verb[:strings.IndexByte(v.verb, ' ')], v.verb[strings.IndexByte(v.verb, ' ')+1:]
+		cases = append(cases,
+			sh(v.name+" plain", "observer "+v.verb, "R-165", DecisionDeny),
+			sh(v.name+" with flags", "observer "+v.verb+" --agent claude-code --repo .", "R-165", DecisionDeny),
+			sh(v.name+" flags first", "observer --config /tmp/c.toml "+v.verb, "R-165", DecisionDeny),
+			sh(v.name+" flag with value before the verb", "observer --config /tmp/c.toml "+first+" --repo . "+rest, "R-165", DecisionDeny),
+			sh(v.name+" through npx", "npx -y @superbased/observer "+v.verb, "R-165", DecisionDeny),
+			sh(v.name+" through npx flags first", "npx -y @superbased/observer --config /tmp/c.toml "+v.verb, "R-165", DecisionDeny),
+			sh(v.name+" dry run still denied", "observer "+v.verb+" --dry-run", "R-165", DecisionDeny),
+			sh(v.name+" help is open", "observer "+v.verb+" --help", "", 0),
+		)
+	}
+	runCoreRuleCases(t, cases)
+}

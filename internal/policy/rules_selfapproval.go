@@ -542,6 +542,14 @@ var selfApprovalVerbs = []selfApprovalVerb{
 		path: []string{"aggregate", "submit"}, grant: true, desc: "sends a month's aggregate to the aggregate endpoint",
 		when: func(args, _ []string) bool { return !boolFlagTrue(args, "--dry-run") },
 	},
+	// T18.3b follow-up (2026-12-07): the daemon routes of these verbs refuse
+	// an AI agent's process (personOnly), so the CLI verbs are the person's
+	// too. `devcontainer accept` makes a repository's image the base of its
+	// sandboxes; `cloud-session init|remove` write or take out the hook files
+	// and setup script a cloud agent runs.
+	{path: []string{"sandbox", "oci", "devcontainer", "accept"}, grant: true, desc: "makes a repository's .devcontainer image (by digest) the base of its container sandboxes"},
+	{path: []string{"cloud-session", "init"}, grant: true, desc: "writes the hook files and setup script that run Observer in a cloud agent's sandbox into a repository"},
+	{path: []string{"cloud-session", "remove"}, grant: true, desc: "removes a cloud agent's Observer hook files and setup script from a repository"},
 	// end T18.3
 	// Sweep finding SA-2: the gate hooks are how the guard judges a tool's
 	// actions at all, so removing them from an AI tool switches every rule
