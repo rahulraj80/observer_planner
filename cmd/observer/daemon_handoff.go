@@ -2437,6 +2437,7 @@ var cliWebTwins = map[string]cliWebTwin{
 	"sandbox org-shell fetch":             {Page: "components/SandboxOrgShellCard.tsx", Route: "POST /api/terminal/sandbox/orgshell/held/{run}/fetch"},
 	"sandbox org-shell hold":              {Page: "components/SandboxOrgShellCard.tsx", Route: "POST /api/terminal/sandbox/orgshell/held/{run}/hold"},
 	"sandbox org-shell opt-out":           {Page: "components/SandboxOrgShellCard.tsx", Route: "POST /api/terminal/sandbox/orgshell/laptop-relay"},
+	"sandbox profiles dup":                {Page: "components/SandholdProfiles.tsx", Route: "PUT /api/terminal/sandbox/sandhold/profiles/{name}"}, // Duplicate opens a copy of the profile in the editor and saves it under the new name
 	"sandbox profiles create":             {Page: "components/SandholdProfiles.tsx", Route: "PUT /api/terminal/sandbox/sandhold/profiles/{name}"},
 	"sandbox secrets rm":                  {TODO: "no route"},
 	"sandbox secrets set":                 {TODO: "no route"},

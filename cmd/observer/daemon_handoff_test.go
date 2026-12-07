@@ -868,7 +868,7 @@ func (w *webSources) fileCalls(f string, lits []string, n string, subtree bool) 
 				if seg == "" || seg == "{}" {
 					continue
 				}
-				if !strings.Contains(w.files[f], seg) && !w.quotedAnywhere(seg) {
+				if !segSpelled(w.files[f], seg) && !w.quotedAnywhere(seg) {
 					ok = false
 					break
 				}
@@ -903,6 +903,13 @@ func holeMatch(lit, n string) bool {
 		return false
 	}
 	return true
+}
+
+// segSpelled reports whether src spells seg as a whole path segment or
+// string: "/hold" inside "/holds" does not count.
+func segSpelled(src, seg string) bool {
+	re := regexp.MustCompile("[/\"'`]" + regexp.QuoteMeta(seg) + "([/\"'`?$]|$)")
+	return re.MatchString(src)
 }
 
 // quotedAnywhere reports whether seg is a quoted string in some file.
