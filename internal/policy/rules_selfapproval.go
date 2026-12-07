@@ -516,6 +516,33 @@ var selfApprovalVerbs = []selfApprovalVerb{
 		when: func(args, _ []string) bool { return hasFlag(args, "--apply") },
 	},
 	// end cli-parity L4
+	// T18.3 (CLI-web parity): the dashboard refuses an AI agent's change to
+	// usage telemetry or linked machines (telemetry_dashboard.go, process
+	// ancestry), so the CLI verbs that make the same changes are the
+	// developer's too. `telemetry show`, `data` and a `nudge-scan` without
+	// --apply only read. `guard rescan` re-evaluates captured history and
+	// persists new verdicts (it has no dry run), so it is a guard write.
+	{path: []string{"guard", "rescan"}, grant: true, desc: "re-evaluates captured history and persists new guard verdicts"},
+	{path: []string{"telemetry", "enable"}, grant: true, desc: "turns the usage telemetry sending loop on"},
+	{path: []string{"telemetry", "disable"}, grant: true, desc: "turns the usage telemetry sending loop off"},
+	{path: []string{"telemetry", "consent"}, grant: true, desc: "sets the usage telemetry consent tier (the developer's consent)"},
+	{path: []string{"telemetry", "register"}, grant: true, desc: "registers this install with a self-hosted telemetry reporter"},
+	{path: []string{"telemetry", "reset-id"}, grant: true, desc: "rotates the usage telemetry install id"},
+	{path: []string{"telemetry", "delete"}, grant: true, desc: "deletes what the telemetry server holds for this machine"},
+	{path: []string{"telemetry", "link"}, grant: true, desc: "links or unlinks this machine with the developer's other machines"},
+	{
+		path: []string{"telemetry", "nudge-scan"}, grant: true, desc: "saves prompt-pattern suggestions to this machine's local rules",
+		when: func(args, _ []string) bool { return hasFlag(args, "--apply") },
+	},
+	// The aggregate share is the developer's sharing consent: enable records
+	// the consent receipt, and a real submit sends a month's aggregate. The
+	// dashboard twins refuse an AI agent the same way.
+	{path: []string{"aggregate", "enable"}, grant: true, desc: "records the aggregate share consent and turns sharing on"},
+	{
+		path: []string{"aggregate", "submit"}, grant: true, desc: "sends a month's aggregate to the aggregate endpoint",
+		when: func(args, _ []string) bool { return !boolFlagTrue(args, "--dry-run") },
+	},
+	// end T18.3
 	// Sweep finding SA-2: the gate hooks are how the guard judges a tool's
 	// actions at all, so removing them from an AI tool switches every rule
 	// off for it. The uninstall verbs remove them (only an explicit

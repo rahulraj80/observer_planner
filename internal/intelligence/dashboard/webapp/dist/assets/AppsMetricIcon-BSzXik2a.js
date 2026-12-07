@@ -1,1 +1,0 @@
-import{j as a}from"./vendor-react-DcQPdiaM.js";import{H as e,d2 as r,ee as o,gs as t,g2 as n,gh as i,cw as c,d6 as p,fo as m,cB as u}from"./index-Bx44vW_-.js";const d={traces:m,spans:p,duration:c,errorRate:i,latency:n,endUsers:t,runs:o,items:r,datasets:e};function f({metric:s}){return a.jsx(u,{icon:d[s],size:"sm"})}export{f as A};

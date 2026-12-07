@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -470,7 +471,7 @@ func (w *webSources) fileCalls(f string, lits []string, n string, subtree bool) 
 				if seg == "" || seg == "{}" {
 					continue
 				}
-				if !segSpelled(w.files[f], seg) && !w.quotedAnywhere(seg) {
+				if !segSpelled(w.files[f], seg) && !w.quotedInImporter(f, seg) {
 					ok = false
 					break
 				}
@@ -514,11 +515,30 @@ func segSpelled(src, seg string) bool {
 	return re.MatchString(src)
 }
 
-// quotedAnywhere reports whether seg is a quoted string in some file.
-func (w *webSources) quotedAnywhere(seg string) bool {
-	for _, c := range w.files {
-		if strings.Contains(c, `"`+seg+`"`) || strings.Contains(c, "'"+seg+"'") {
-			return true
+// importRe captures an import specifier.
+var importRe = regexp.MustCompile(`(?:from|import)\s*\(?\s*["']([^"']+)["']`)
+
+// quotedInImporter reports whether seg is a quoted string in a file that
+// imports f ("@/lib/x" or a relative "./x", resolved against the importer).
+func (w *webSources) quotedInImporter(f, seg string) bool {
+	mod := strings.TrimSuffix(strings.TrimSuffix(f, ".tsx"), ".ts")
+	for g, c := range w.files {
+		if g == f || !(strings.Contains(c, `"`+seg+`"`) || strings.Contains(c, "'"+seg+"'")) {
+			continue
+		}
+		for _, m := range importRe.FindAllStringSubmatch(c, -1) {
+			spec := strings.TrimSuffix(strings.TrimSuffix(m[1], ".tsx"), ".ts")
+			switch {
+			case strings.HasPrefix(spec, "@/"):
+				spec = spec[2:]
+			case strings.HasPrefix(spec, "."):
+				spec = path.Join(path.Dir(g), spec)
+			default:
+				continue
+			}
+			if spec == mod || spec+"/index" == mod {
+				return true
+			}
 		}
 	}
 	return false

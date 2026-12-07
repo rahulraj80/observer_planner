@@ -97,3 +97,33 @@ func TestCLIParityL4AdviceNamesTheDashboard(t *testing.T) {
 		}
 	}
 }
+
+// TestSelfApprovalT18TelemetryAndRescan pins the T18.3 rows of R-165: the CLI
+// verbs whose dashboard twins refuse an AI agent (usage telemetry changes)
+// and `guard rescan`, which persists new verdicts, are the developer's.
+// Reads stay allowed.
+func TestSelfApprovalT18TelemetryAndRescan(t *testing.T) {
+	t.Parallel()
+	cases := []coreRuleCase{
+		sh("guard rescan", `observer guard rescan`, "R-165", DecisionDeny),
+		sh("guard rescan through npx", `npx -y @superbased/observer guard rescan`, "R-165", DecisionDeny),
+		sh("telemetry enable", `observer telemetry enable`, "R-165", DecisionDeny),
+		sh("telemetry disable", `observer telemetry disable`, "R-165", DecisionDeny),
+		sh("telemetry consent off", `observer telemetry consent off`, "R-165", DecisionDeny),
+		sh("telemetry register", `observer telemetry register --code abc`, "R-165", DecisionDeny),
+		sh("telemetry reset-id", `observer telemetry reset-id --yes`, "R-165", DecisionDeny),
+		sh("telemetry delete", `observer telemetry delete --yes`, "R-165", DecisionDeny),
+		sh("telemetry link join", `observer telemetry link join ABCD-1234`, "R-165", DecisionDeny),
+		sh("telemetry nudge-scan --apply", `observer telemetry nudge-scan --apply`, "R-165", DecisionDeny),
+		sh("telemetry nudge-scan report is a read", `observer telemetry nudge-scan --days 7`, "", 0),
+		sh("telemetry show is a read", `observer telemetry show`, "", 0),
+		sh("telemetry data is a read", `observer telemetry data`, "", 0),
+		sh("aggregate enable", `observer aggregate enable --yes`, "R-165", DecisionDeny),
+		sh("aggregate submit", `observer aggregate submit --month 2026-11`, "R-165", DecisionDeny),
+		sh("aggregate submit dry run is a rehearsal", `observer aggregate submit --month 2026-11 --dry-run`, "", 0),
+		sh("aggregate preview is a read", `observer aggregate preview`, "", 0),
+		sh("aggregate disable stops sharing", `observer aggregate disable`, "", 0),
+		sh("guard status is a read", `observer guard status`, "", 0),
+	}
+	runCoreRuleCases(t, cases)
+}
