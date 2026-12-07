@@ -29,6 +29,8 @@
     "cardCheck": "none",
     "credit": {
       "expiredUsd": 0,
+      "freeGrant": "starter",
+      "freeUsd": 10,
       "leftUsd": 10,
       "starterUsd": 10,
       "topUpsUsd": 0,
