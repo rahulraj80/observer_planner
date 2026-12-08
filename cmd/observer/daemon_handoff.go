@@ -2122,7 +2122,7 @@ type cliWebTwin struct {
 }
 
 // cliWebTwinTODOMax is the ratchet on TODO rows: lower it when a twin lands.
-const cliWebTwinTODOMax = 165
+const cliWebTwinTODOMax = 158
 
 // cliWebExemptKinds are the only reasons a verb may have no web twin.
 var cliWebExemptKinds = []string{
@@ -2250,11 +2250,11 @@ var cliWebTwins = map[string]cliWebTwin{
 	"security provenance trailer":       {Exempt: "machine: the prepare-commit-msg hook step"},
 	"security scan-child":               {Exempt: "machine: the dependency scan child the daemon starts through its runner"},
 	"shell-wrap launch-env":             {Exempt: "machine: a Windows bridge shim calls it through wsl.exe"},
-	"cloud grade-commit":                {TODO: "no dashboard route grades one prompt against its linked commit (Cloud Intelligence)"},
+	"cloud grade-commit":                {Page: "components/projectdetail/PromptsTab.tsx", Route: "POST /api/project/{id}/prompts/{action_id}/grade"}, // the route's cloud tier calls CommitAlignmentAvailability, the function whose answer the verb prints
 	"cloud job":                         {TODO: "no dashboard route shows one hosted enrichment job's status"},
 	"unenroll":                          {Page: "pages/settings/AccountSection.tsx", Route: "/api/enrolment/leave"},
 	"sdk status":                        {Exempt: "machine: the SDK sandbox status an app reads with its own Bearer sandbox token; the route refuses any browser request by design (SDKSBX-2)"},
-	"statusline":                        {TODO: "its twin (pages/settings/StatuslineCard.tsx calling /api/statusline) is private-only for now"},
+	"statusline":                        {Page: "pages/settings/StatuslineCard.tsx", Route: "/api/statusline"},
 	"eval run":                          {TODO: "scoring a dataset runs in the CLI process; GET /api/obs/eval/experiments/{id} (AppEvals run slide-over) only reads an SDK experiment"},
 	// `observer api`: the dashboard's generic caller.
 	"api get":                             {Exempt: "generic: calls any dashboard route; every route a verb names has a page or a row here (TestGenericCallersReachOnlyTwinnedRoutes), the rest are T10 exemptions (the SPA shell, streams, ingest)"},
@@ -2303,7 +2303,7 @@ var cliWebTwins = map[string]cliWebTwin{
 	"cloud-session remove":                {TODO: "no route"},
 	"cloud-session setup":                 {Exempt: "bootstrap: the vendor sandbox's setup step builds the database the committed MCP server reads; no dashboard exists there"},
 	"cloud-session status":                {Exempt: "bootstrap: reports whether this process runs inside a cloud agent's sandbox; it means nothing to the dashboard host"},
-	"cloud-session token mint":            {TODO: "its twin (pages/settings/CloudSessionTokensCard.tsx) is private-only for now"},
+	"cloud-session token mint":            {Page: "pages/settings/CloudSessionTokensCard.tsx", Route: "POST /api/cloud-session/tokens"},
 	"cloud-session worker check":          {Exempt: "bootstrap: runs on customer-run worker compute for one agent run, where no dashboard exists"},
 	"cloud-session worker run":            {Exempt: "daemon: a foreground proxy plus the agent child on a customer worker"},
 	"cloud-session worker start":          {Exempt: "daemon: starts a background proxy on a customer worker for one run"},
@@ -2389,8 +2389,8 @@ var cliWebTwins = map[string]cliWebTwin{
 	"org emit-managed-settings":           {TODO: "no route"},
 	"org policy decline":                  {Page: "pages/settings/PolicyFamiliesCard.tsx", Route: "POST /api/enrolment/policy-families/decide"},
 	"org policy repair":                   {TODO: "no route"},
-	"org request":                         {TODO: "older channel"},
-	"org requests":                        {TODO: "older channel"},
+	"org request":                         {Page: "pages/Requests.tsx", Route: "POST /api/requests"}, // the route sends through PostAccessRequest; PostOrgRequest wraps it
+	"org requests":                        {Page: "pages/Requests.tsx", Route: "GET /api/requests"},  // the handler calls ListMyOrgRequests, as the verb does
 	"pi":                                  {Page: "components/NewTerminalDialog.tsx", Route: "POST /api/terminal/launch"},
 	"plans refresh":                       {Page: "pages/Plans.tsx", Route: "POST /api/plans/accounts/{id}/refresh"},
 	"plans sources":                       {Page: "components/plans/AddAccountModal.tsx", Route: "GET /api/plans"},
@@ -2519,13 +2519,13 @@ var cliWebTwins = map[string]cliWebTwin{
 	"shell-wrap preview":                  {Page: "pages/settings/ShellWrapCard.tsx", Route: "POST /api/shell-wrap/apply"},
 	"start":                               {Exempt: "daemon: runs the proxy, watcher and dashboard in the foreground (the server that serves the web UI)"},
 	"tag":                                 {Page: "components/sessiondetail/SessionEnrichmentHeader.tsx", Route: "POST /api/session/{id}/tags"},
-	"tags rm":                             {TODO: "its twin (components/TagManageList.tsx) is private-only for now"},
+	"tags rm":                             {Page: "components/TagManageList.tsx", Route: "POST /api/sessions/tags/manage"},
 	"terminals reject":                    {Page: "components/HeldLaunches.tsx", Route: "POST /api/terminal/pending/{id}/reject"},
 	"terminals stop":                      {TODO: "no route"},
 	"terminals wait":                      {Exempt: "machine: a blocking wait that scripts and agents use to sequence a launch"},
 	"uninstall":                           {Page: "pages/settings/SetupWizard.tsx", Route: "POST /api/setup/hooks"},
 	"update check":                        {Page: "pages/settings/HealthSection.tsx", Route: "GET /api/update/status"},
-	"update rollback":                     {TODO: "its twin (pages/settings/UpdateRollbackControls.tsx) is private-only for now"},
+	"update rollback":                     {Page: "pages/settings/UpdateRollbackControls.tsx", Route: "POST /api/update/apply"},
 	"usage":                               {Exempt: "bootstrap: a one-shot cost table with no daemon and a throwaway database"},
 	"vibe":                                {Page: "components/NewTerminalDialog.tsx", Route: "POST /api/terminal/launch"},
 	"watch":                               {Exempt: "daemon: the foreground fsnotify watcher"},

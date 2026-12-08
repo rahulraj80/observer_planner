@@ -53,6 +53,7 @@ import { LaunchToolPathsCard } from "./settings/LaunchToolPathsCard";
 import { DefaultWorkspaceCard } from "./settings/DefaultWorkspaceCard";
 import { RoutingShapesCards } from "./settings/RoutingShapesCards";
 import { StatuslineCard } from "./settings/StatuslineCard"; // cli-parity L2
+import { ReloadConfigButton } from "./settings/ReloadConfigButton"; // T18 web twin of `observer config reload`
 import { StartAtLoginCard } from "./settings/StartAtLoginCard"; // cli-parity L2
 import { BrowserCaptureCard } from "./settings/BrowserCaptureCard"; // cli-parity L2
 import { CodeIntelCard } from "./settings/CodeIntelCard";
@@ -998,9 +999,12 @@ function SettingsHeader({
           </>
         }
         right={
-          <Button size="sm" onClick={onToggleHelp}>
-            {helpOpen ? "Hide help" : "Show help"}
-          </Button>
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <ReloadConfigButton />
+            <Button size="sm" onClick={onToggleHelp}>
+              {helpOpen ? "Hide help" : "Show help"}
+            </Button>
+          </span>
         }
       />
     </div>

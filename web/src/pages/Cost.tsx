@@ -47,6 +47,8 @@ import {
 import { GranControl } from "@/components/GranControl";
 import { asGranularity, granularityUnit, perBucketTitle } from "@shared/lib/granularity";
 import { useApi } from "@/lib/useApi";
+import { buildUrl } from "@/lib/api";
+import { CostRollupCard } from "@/components/CostRollupCard";
 import {
   costLabel,
   dollarsShown,
@@ -341,6 +343,18 @@ export function CostPage() {
                 Export
               </Button>
             </Tooltip>
+            {/* The dashboard's Excel workbook (`observer export-xlsx`): cost,
+                models, tools and sessions sheets for this window. */}
+            <Tooltip content="Download the Excel workbook for this window (cost, models, tools and sessions)">
+              <a
+                href={buildUrl("/api/export.xlsx", { days: locDays, tool: toolParam, project: projectParam, model: modelParam })}
+                download
+                className="inline-flex items-center gap-1.5 rounded-2 border border-line-2 bg-bg-2 px-2.5 py-1 text-[11px] font-medium text-fg-1 hover:border-line-3"
+              >
+                <Icon icon={Download} size="xs" />
+                Excel
+              </a>
+            </Tooltip>
           </div>
         }
       >
@@ -359,6 +373,10 @@ export function CostPage() {
           )}
         </ChartState>
       </ChartShell>
+      <CostRollupCard
+        params={{ ...winParams, tool: toolParam, project: projectParam, model: modelParam }}
+        deps={[win, customRange, tool, model, project]}
+      />
       </TabPanel>
 
       <TabPanel id="overview" active={tab} idPrefix="cost" className="space-y-6">
