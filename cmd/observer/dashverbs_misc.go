@@ -60,15 +60,15 @@ func init() {
 		{Path: "backfill jobs", Short: "List backfill jobs started from the dashboard", Method: http.MethodGet, Route: "/api/backfill/jobs"},
 		{Path: "backfill job", Short: "Show one backfill job's progress", Method: http.MethodGet, Route: "/api/backfill/jobs/{id}", Args: []string{"id"}},
 		{
-			Path: "cloud digests", Short: "List the stored project digests (Settings > Cloud)", Method: http.MethodGet, Route: "/api/cloud/digests",
+			Path: "cloud digests", Short: "List the stored project digests (Settings > Account > AI summaries)", Method: http.MethodGet, Route: "/api/cloud/digests",
 			Fields: []dashField{{Flag: "project", JSON: "project", Usage: "limit to one project root"}, {Flag: "limit", JSON: "limit", Kind: "int"}},
 		},
 		{
-			Path: "cloud events", Short: "List recent cloud activity events (Settings > Cloud)", Method: http.MethodGet, Route: "/api/cloud/events",
+			Path: "cloud events", Short: "List recent cloud activity events (Settings > Account > AI summaries)", Method: http.MethodGet, Route: "/api/cloud/events",
 			Fields: []dashField{{Flag: "since", JSON: "since", Usage: "RFC 3339 start time (default: the page's window)"}},
 		},
 		{
-			Path: "cloud ledger", Short: "Show the cloud egress ledger: what left this machine (Settings > Cloud)", Method: http.MethodGet, Route: "/api/cloud/ledger",
+			Path: "cloud ledger", Short: "Show the cloud egress ledger: what left this machine (Settings > Account > AI summaries)", Method: http.MethodGet, Route: "/api/cloud/ledger",
 			Fields: []dashField{{Flag: "limit", JSON: "limit", Kind: "int"}},
 		},
 		{Path: "cloud session", Short: "Show one session's cloud eligibility, receipts and enrichment", Method: http.MethodGet, Route: "/api/cloud/session/{id}", Args: []string{"id"}},
@@ -99,7 +99,7 @@ func init() {
 		{Path: "instances connect", Short: "Connect to a remote instance (opens its forward)", Method: http.MethodPost, Route: "/api/instances/{name}/connect", Args: []string{"name"}, Destructive: true},
 		{Path: "instances disconnect", Short: "Disconnect a remote instance", Method: http.MethodPost, Route: "/api/instances/{name}/disconnect", Args: []string{"name"}},
 		{Path: "instances test", Short: "Test a remote instance's connection (changes nothing)", Method: http.MethodPost, Route: "/api/instances/{name}/test", Args: []string{"name"}},
-		{Path: "intel digests", Short: "List the organization's project digests for this member (Settings > Intel)", Method: http.MethodGet, Route: "/api/intel/digests"},
+		{Path: "intel digests", Short: "List the organization's project digests for this member (Settings > Team AI summaries)", Method: http.MethodGet, Route: "/api/intel/digests"},
 		{
 			Path: "jobs list", Short: "List background command jobs started from the dashboard", Method: http.MethodGet, Route: "/api/jobs",
 			Fields: []dashField{{Flag: "mode", JSON: "mode", Usage: "limit to one job kind"}},

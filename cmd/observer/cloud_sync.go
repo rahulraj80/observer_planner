@@ -15,7 +15,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/marmutapp/superbased-observer/internal/cloudclient"
 	"github.com/marmutapp/superbased-observer/internal/cloudcontract"
 	"github.com/marmutapp/superbased-observer/internal/cloudgateway"
 	"github.com/marmutapp/superbased-observer/internal/intelligence/cost"
@@ -755,9 +754,11 @@ func newCloudReadCmd(use, short string, grants bool, read func(context.Context, 
 				return exitErr(dashExitRefused)
 			case err != nil:
 				fmt.Fprintf(cmd.ErrOrStderr(), "observer: cloud %s: %v\n", use, err)
-				var apiErr *cloudclient.APIError
-				if errors.As(err, &apiErr) {
-					return exitErr(dashExitForStatus(apiErr.StatusCode))
+				// The gateway names the service's status without this
+				// package importing the network lane (the consent-gateway
+				// isolation pin, tests/invariant/cloud_egress_test.go).
+				if status, ok := cloudgateway.HTTPStatus(err); ok {
+					return exitErr(dashExitForStatus(status))
 				}
 				return exitErr(dashErrExit(err))
 			}

@@ -360,7 +360,7 @@ var dashVerbs = []dashVerb{
 	{Path: "compression rolling-cost", Short: "Rolling cost with and without compression", Method: http.MethodGet, Route: "/api/compression/rolling-cost", Fields: dashWindowFields},
 	{Path: "compression timeseries", Short: "Compression time series", Method: http.MethodGet, Route: "/api/compression/timeseries", Fields: dashWindowFields},
 	// Settings.
-	{Path: "config reload", Short: "Ask the daemon to re-read config.toml (Settings > Reload)", Method: http.MethodPost, Route: "/api/config/reload"},
+	{Path: "config reload", Short: "Ask the daemon to re-read config.toml (the Reload config button in the Settings header)", Method: http.MethodPost, Route: "/api/config/reload"},
 	{Path: "config schema", Short: "Print the settings schema the Settings page renders", Method: http.MethodGet, Route: "/api/config/schema"},
 	// Guard (Security > Guard).
 	{Path: "guard budget", Short: "Guard budget state (Security > Guard)", Method: http.MethodGet, Route: "/api/guard/budget"},
