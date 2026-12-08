@@ -61,6 +61,9 @@ import { ReloadConfigButton } from "./settings/ReloadConfigButton"; // T18 web t
 import { StartAtLoginCard } from "./settings/StartAtLoginCard"; // cli-parity L2
 import { ServiceStatusCard } from "./settings/ServiceStatusCard"; // T18.3: `observer service status|logs`
 import { ConfigMigrateCard } from "./settings/ConfigMigrateCard"; // T18.3: `observer config migrate`
+import { ReportsCard } from "./settings/ReportsCard"; // T23d: `observer report latency|errors|cache`
+import { TurnKindsCard } from "./settings/TurnKindsCard"; // T23d: `observer kinds stats|backfill`
+import { DemoSeedCard } from "./settings/DemoSeedCard"; // T23d: `observer demoseed`
 import { ManagedSettingsCard } from "./settings/ManagedSettingsCard"; // T18.3: `observer org emit-managed-settings`
 import { BrowserCaptureCard } from "./settings/BrowserCaptureCard"; // cli-parity L2
 import { CodeIntelCard } from "./settings/CodeIntelCard";
@@ -911,13 +914,16 @@ export function SettingsPage() {
               )}
               {active === "pricing" && <RepriceCard />}
               {active === "backfill" && <BackfillSection />}
+              {active === "backfill" && <TurnKindsCard />}
               {active === "tools" && <ConnectedToolsSection icon={sectionIcon("tools")} />}
               {active === "tools" && <StatuslineCard readOnly={readOnly} />}
               {active === "health" && <HealthSection icon={sectionIcon("health")} />}
               {active === "health" && <StartAtLoginCard readOnly={readOnly} />}
               {active === "health" && <ServiceStatusCard />}
               {active === "health" && <ConfigMigrateCard />}
+              {active === "health" && <ReportsCard />}
               {active === "storage" && <StorageSection icon={sectionIcon("storage")} />}
+              {active === "storage" && !readOnly && <DemoSeedCard />}
               {active === "enrolment" && (
                 <AccountSection
                   icon={sectionIcon("enrolment")}

@@ -17,6 +17,7 @@ import {
   suspendCta,
 } from "@/lib/briefingCta";
 import { navIcon } from "@/lib/nav";
+import { BriefingToolsPanel } from "./briefing/BriefingToolsPanel";
 
 // Daily briefing (docs/design/standup-briefing.md Phase A + Stage 2
 // "Apply CTA"). Data-only: the server composes the day's cost/usage facts
@@ -1013,6 +1014,7 @@ export function BriefingPage() {
             return null;
         }
       })}
+      <BriefingToolsPanel date={b.date} sessionIds={topSessions.map((s) => s.id)} />
     </div>
   );
 }

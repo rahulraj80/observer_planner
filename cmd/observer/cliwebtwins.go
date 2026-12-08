@@ -48,7 +48,7 @@ type cliWebTwin struct {
 }
 
 // cliWebTwinTODOMax is the ratchet on TODO rows: lower it when a twin lands.
-const cliWebTwinTODOMax = 62
+const cliWebTwinTODOMax = 45
 
 // cliWebExemptKinds are the only reasons a verb may have no web twin.
 var cliWebExemptKinds = []string{
@@ -93,9 +93,6 @@ func (r cliWebTwin) check() string {
 
 // cliWebTwins is the table.
 var cliWebTwins = map[string]cliWebTwin{
-	"report latency":                  {TODO: "planner-only verb: its route (GET) has no page that calls it yet; the private fork has no twin to port"},
-	"report errors":                   {TODO: "planner-only verb: its route (GET) has no page that calls it yet; the private fork has no twin to port"},
-	"report cache":                    {TODO: "planner-only verb: its route (GET) has no page that calls it yet; the private fork has no twin to port"},
 	"obs views save":                  {TODO: "AI Apps (obs/eval): the private fork's web twin is not ported to this public fork (T23c scope leaves the obs/AI Apps parts out)"},
 	"obs views list":                  {TODO: "AI Apps (obs/eval): the private fork's web twin is not ported to this public fork (T23c scope leaves the obs/AI Apps parts out)"},
 	"obs views delete":                {TODO: "AI Apps (obs/eval): the private fork's web twin is not ported to this public fork (T23c scope leaves the obs/AI Apps parts out)"},
@@ -120,22 +117,8 @@ var cliWebTwins = map[string]cliWebTwin{
 	"obs admission status":            {TODO: "AI Apps (obs/eval): the private fork's web twin is not ported to this public fork (T23c scope leaves the obs/AI Apps parts out)"},
 	"obs admission setup":             {TODO: "AI Apps (obs/eval): the private fork's web twin is not ported to this public fork (T23c scope leaves the obs/AI Apps parts out)"},
 	"obs admission budget status":     {TODO: "AI Apps (obs/eval): the private fork's web twin is not ported to this public fork (T23c scope leaves the obs/AI Apps parts out)"},
-	"llm setup":                       {TODO: "planner-only verb with no dashboard route yet; the private fork has no twin to port"},
-	"llm remove":                      {TODO: "planner-only verb with no dashboard route yet; the private fork has no twin to port"},
-	"llm list":                        {TODO: "planner-only verb with no dashboard route yet; the private fork has no twin to port"},
-	"kinds stats":                     {TODO: "planner-only verb with no dashboard route yet; the private fork has no twin to port"},
-	"kinds backfill":                  {TODO: "planner-only verb with no dashboard route yet; the private fork has no twin to port"},
 	"eval dataset list":               {TODO: "AI Apps (obs/eval): the private fork's web twin is not ported to this public fork (T23c scope leaves the obs/AI Apps parts out)"},
 	"eval dataset create-from-traces": {TODO: "AI Apps (obs/eval): the private fork's web twin is not ported to this public fork (T23c scope leaves the obs/AI Apps parts out)"},
-	"demoseed":                        {TODO: "planner-only verb with no dashboard route yet; the private fork has no twin to port"},
-	"briefing triage":                 {TODO: "planner-only verb: its route (POST) has no page that calls it yet; the private fork has no twin to port"},
-	"briefing session":                {TODO: "planner-only verb: its route (GET) has no page that calls it yet; the private fork has no twin to port"},
-	"briefing opportunities":          {TODO: "planner-only verb: its route (GET) has no page that calls it yet; the private fork has no twin to port"},
-	"briefing ledger":                 {TODO: "planner-only verb: its route (GET) has no page that calls it yet; the private fork has no twin to port"},
-	"briefing diagnose":               {TODO: "planner-only verb: its route (POST) has no page that calls it yet; the private fork has no twin to port"},
-	"briefing coaching":               {TODO: "planner-only verb: its route (POST) has no page that calls it yet; the private fork has no twin to port"},
-	"briefing ask-past":               {TODO: "planner-only verb: its route (POST) has no page that calls it yet; the private fork has no twin to port"},
-	"briefing ask":                    {TODO: "planner-only verb: its route (POST) has no page that calls it yet; the private fork has no twin to port"},
 	// The org console's own verbs (its route verbs are checked against web2).
 	// Hidden verbs other programs call.
 	"enroll":                            {Page: "pages/settings/EnrolmentSection.tsx", Route: "/api/enrolment/enrol"},

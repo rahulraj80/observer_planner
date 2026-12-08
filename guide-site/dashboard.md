@@ -123,12 +123,17 @@ observer briefing revert --key <key>
 ```
 
 ### Ask the briefing
-Page: /briefing (LLM open questions, Ask, Coaching, Diagnose)
-What: With a model connection set up, the briefing can write its open questions with a model, answer a question about a day or about past sessions, give coaching notes and explain a spend change. Each is one model call; without a connection the briefing stays deterministic.
+Page: /briefing → Ask and analyze (at the foot of the page)
+What: With a model connection set up (Settings → LLM analysis), the briefing can write its open questions with a model, answer a question about the day or about past sessions (from your own session summaries, never transcripts), write a coaching note and diagnose recurring failures. Opportunities in priority order lists the day's opportunities and can have the model reorder and group them; Session detail opens one of the day's top sessions; Changes the briefing made is the action ledger. Each model answer is one call; without a connection the briefing stays deterministic and these cards say where to add one.
 Why: Questions about your own history, answered from it.
 ```twin
 observer briefing ask "why did spend go up?"
+observer briefing ask-past "when did I last fix the flaky test?"
+observer briefing coaching
 observer briefing diagnose
+observer briefing triage
+observer briefing session <id>
+observer briefing ledger
 ```
 
 ### The Briefing tour
@@ -222,6 +227,29 @@ Why: Every option in one place, with the same effect as the command line.
 ![Settings: every config.toml option](21-settings.webp "test data")
 ```twin
 observer config set --yes routing.mode advise
+```
+
+### LLM analysis connections
+Page: /settings → LLM analysis
+What: The model connections the briefing's questions use. Find local model servers adds a keyless connection for an Ollama, vLLM or llama.cpp server running on this machine; the list under it shows each connection in use (enabled, roles, inert until Allow remote is on); Remove takes one out of `config.toml`. A key for a remote provider goes to the OS keychain and is never shown back.
+Why: Point the briefing at a model you choose, local first.
+```twin
+observer llm list
+observer llm setup
+observer llm remove <id>
+```
+
+### Reports, turn kinds and demo data
+Page: /settings → Health, Backfill and Storage
+What: Health has Latency, errors and cache by model: response-time percentiles, error rates with the most common errors, and cache savings per model over 7, 30 or 90 days. Backfill has Turn kinds: how many turns are chat, agentic and so on, with Preview and Fill missing kinds for turns the router did not classify. Storage has Load demo data, which asks twice and then writes made-up activity from synthetic users into this database (a new load replaces the previous demo rows, not your own).
+Why: Check model speed and errors, fill in turn kinds after an upgrade, or give a demo without real data.
+```twin
+observer report latency
+observer report errors
+observer report cache
+observer kinds stats
+observer kinds backfill --dry-run
+observer demoseed --days 5
 ```
 
 ### Privacy

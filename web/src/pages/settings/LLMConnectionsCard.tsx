@@ -4,6 +4,9 @@ import { HelpInd } from "@/components/HelpInd";
 import { fetchJSON } from "@/lib/api";
 import { markRestartPending } from "@/lib/restartPending";
 import type { ConfigResponse, LLMConnectionConfig, LLMConfig } from "@/lib/types";
+import { useApi } from "@/lib/useApi";
+import { apiReason } from "@/lib/api";
+import { LLM_CONNECTIONS_PATH, llmRemove, llmSetup, type LLMConnectionsReply } from "@/lib/cliTwinsPlanner";
 
 // LLMConnectionsCard - Settings → LLM analysis. Edits the [llm.connections]
 // map: add/rename/remove connections, edit base_url / kind / model list, save
@@ -17,6 +20,11 @@ import type { ConfigResponse, LLMConnectionConfig, LLMConfig } from "@/lib/types
 //     (0600-file fallback) and sets the label. DELETE clears it.
 //   - POST /api/config/llm/test/<id> probes the endpoint (reachability +
 //     model list), resolving env then keychain credentials.
+//   - the `observer llm list | setup | remove` twins (T23d): GET
+//     /api/config/llm/connections is the "in use" summary, POST
+//     /api/config/llm/setup adds any local Ollama/vLLM server it finds
+//     (keyless), and Remove on a saved connection is POST
+//     /api/config/llm/remove. None of them takes or returns a key.
 //
 // Restart-honest like every non-pricing config write: the briefing runner
 // binds connections at daemon start.
@@ -86,6 +94,48 @@ export function LLMConnectionsCard({
   const [keyInput, setKeyInput] = useState<Record<string, string>>({});
 
   const stored = useMemo(() => connsOf(config), [config]);
+  const listed = useApi<LLMConnectionsReply>(LLM_CONNECTIONS_PATH, undefined, [config]);
+  const [setupNote, setSetupNote] = useState("");
+
+  const findLocal = async () => {
+    setBusy(true);
+    setError("");
+    setSetupNote("");
+    try {
+      const res = await llmSetup();
+      if (res.found.length === 0) {
+        setSetupNote("No local model server answered on 127.0.0.1:11434 (Ollama) or 127.0.0.1:8000 (vLLM, llama.cpp). Start one and try again, or add a connection below.");
+      } else {
+        const added = res.added.map((a) => `${a.id} (default model ${a.default_model || "none"})`);
+        setSetupNote(
+          (added.length ? `Added ${added.join(", ")}.` : "") +
+            (res.existing.length ? ` Already set up: ${res.existing.join(", ")}.` : "") +
+            (res.saved ? " Restart required." : ""),
+        );
+        if (res.saved) markRestartPending("llm");
+      }
+      onReload();
+    } catch (e) {
+      setError(apiReason(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeSaved = async (id: string) => {
+    setBusy(true);
+    setError("");
+    try {
+      await llmRemove(id);
+      markRestartPending("llm");
+      removeConnection(id);
+      onReload();
+    } catch (e) {
+      setError(apiReason(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     setDrafts((prev) => {
@@ -231,6 +281,33 @@ export function LLMConnectionsCard({
           <strong>Allow remote</strong> checked plus a key, which
           is stored in the OS keychain - the config file holds only the label, never the key. Restart required after save.
         </p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void findLocal()}
+            disabled={busy}
+            className="rounded-2 border border-line-1 bg-bg-1 px-3 py-1.5 text-[12px] text-fg-1 hover:border-line-2 disabled:opacity-50"
+          >
+            Find local model servers
+          </button>
+          <span className="text-fg-3">Adds a keyless connection for each local server it finds. Nothing leaves this machine.</span>
+        </div>
+        {setupNote && (
+          <p role="status" className="m-0 mt-2 text-fg-1">
+            {setupNote}
+          </p>
+        )}
+        {(listed.data?.connections ?? []).length > 0 && (
+          <ul className="m-0 mt-2 list-none space-y-0.5 p-0" data-testid="llm-connections-in-use">
+            {(listed.data?.connections ?? []).map((c) => (
+              <li key={c.id} className="text-fg-2">
+                <code className="font-mono text-fg-1">{c.id}</code> {c.kind}, {c.enabled ? "enabled" : "disabled"}
+                {c.inert ? ", inert until Allow remote is on" : ""}
+                {c.remote && !c.has_key_ref ? ", no key set" : ""}, roles {c.roles.length ? c.roles.join(", ") : "all"}
+              </li>
+            ))}
+          </ul>
+        )}
         {error && <p className="m-0 mt-2 text-danger">{error}</p>}
       </div>
 
@@ -257,7 +334,7 @@ export function LLMConnectionsCard({
                 </button>
                 <button
                   type="button"
-                  onClick={() => removeConnection(id)}
+                  onClick={() => (stored[id] ? void removeSaved(id) : removeConnection(id))}
                   disabled={busy}
                   className="rounded-2 border border-line-1 bg-bg-1 px-3 py-1.5 text-[12px] text-danger hover:border-line-2 disabled:opacity-50"
                 >
