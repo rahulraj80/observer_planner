@@ -901,6 +901,9 @@ var guardGrantRoutes = []guardGrantRoute{
 	// (OS-2); the sibling path is reserved should that accept move to one.
 	{path: "/api/security/scanners/db", desc: "the scanner database accept route"},
 	{path: "/api/security/scanners/db/os", desc: "the OS release databases' accept route"},
+	// The dashboard form of `observer security scan db import DIR` (T18.3):
+	// what it installs is what every dependency scan matches against.
+	{path: "/api/security/scanners/db/import", desc: "the OSV database set import route"},
 	// Reserved for the Trivy image driver (plan 6.7, lane OS-2 T): its
 	// database accept route.
 	{path: "/api/security/scanners/trivydb", desc: "the Trivy database accept route"},
@@ -1042,6 +1045,13 @@ var guardGrantRoutes = []guardGrantRoute{
 	// also refuses a write an agent's process sent). The GETs are reads, and
 	// choosing an existing profile for a launch is the launch route's.
 	{path: "/api/terminal/sandbox/sandhold/profiles", prefix: true, deletes: true, desc: "the SandHold profile routes, which create, change or delete the sandbox profiles of the person's SandHold account"},
+	// The dashboard forms of `observer sandbox secrets set|rm` (T18.3,
+	// web/CLI parity): POST .../secrets/set sends a secret's value to the
+	// node and decides the hosts it may go to, POST .../secrets/rm deletes
+	// one, the person's call like the verbs (R-165 rows above; the daemon
+	// also refuses one an agent's process sent). The GET list (exact path)
+	// is a read.
+	{path: "/api/terminal/sandbox/sandhold/secrets", prefix: true, desc: "the SandHold org secret routes, which set or delete a secret of the person's SandHold account"},
 	// The Apps list of Terminals > Sandboxes (SDK sandbox, owner decision
 	// 2026-12-02, ledger row SDKSBX-2): approving an app's token, allowing
 	// it a sandbox profile, agreeing that its files and code leave this

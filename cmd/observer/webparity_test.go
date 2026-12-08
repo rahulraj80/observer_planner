@@ -42,6 +42,7 @@ func webDashboardRoutes(t *testing.T) []string {
 		extraPatterns(sandholdDashboardRoutes("", nil)),
 		extraPatterns(sdkSandboxRoutes("", nil)),
 		extraPatterns(telemetryDashboardRoutes(nil)),
+		extraPatterns(cliTwinDashboardRoutes(cliTwinEnv{})),
 	} {
 		routes = append(routes, set...)
 	}

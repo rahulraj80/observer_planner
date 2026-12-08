@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { ContractCard } from "./settings/ContractCard";
 import { Link, useSearchParams } from "react-router-dom";
 import clsx from "clsx";
 import {
@@ -40,6 +41,9 @@ import { SchemaSection } from "./settings/SchemaSection";
 import { AntigravityHelperCard } from "./settings/AntigravityHelperCard";
 import { ETWCapturerCard } from "./settings/ETWCapturerCard";
 import { ProcessCaptureEstimateCard } from "./settings/ProcessCaptureEstimateCard";
+import { ProcessCaptureStatusCard } from "./settings/ProcessCaptureStatusCard";
+import { CodeIndexCard } from "./settings/CodeIndexCard";
+import { CodeQueryCard } from "./settings/CodeQueryCard";
 import { ShellWrapCard } from "./settings/ShellWrapCard";
 import { SetUpWithMyAgentCard } from "./settings/SetUpWithMyAgentCard";
 import { SDK_DESTINATION_FIELDS, SdkDestinationCard } from "./settings/SdkDestinationCard";
@@ -55,6 +59,9 @@ import { RoutingShapesCards } from "./settings/RoutingShapesCards";
 import { StatuslineCard } from "./settings/StatuslineCard"; // cli-parity L2
 import { ReloadConfigButton } from "./settings/ReloadConfigButton"; // T18 web twin of `observer config reload`
 import { StartAtLoginCard } from "./settings/StartAtLoginCard"; // cli-parity L2
+import { ServiceStatusCard } from "./settings/ServiceStatusCard"; // T18.3: `observer service status|logs`
+import { ConfigMigrateCard } from "./settings/ConfigMigrateCard"; // T18.3: `observer config migrate`
+import { ManagedSettingsCard } from "./settings/ManagedSettingsCard"; // T18.3: `observer org emit-managed-settings`
 import { BrowserCaptureCard } from "./settings/BrowserCaptureCard"; // cli-parity L2
 import { CodeIntelCard } from "./settings/CodeIntelCard";
 import { ToolProfilesCard } from "./settings/ToolProfilesCard";
@@ -908,6 +915,8 @@ export function SettingsPage() {
               {active === "tools" && <StatuslineCard readOnly={readOnly} />}
               {active === "health" && <HealthSection icon={sectionIcon("health")} />}
               {active === "health" && <StartAtLoginCard readOnly={readOnly} />}
+              {active === "health" && <ServiceStatusCard />}
+              {active === "health" && <ConfigMigrateCard />}
               {active === "storage" && <StorageSection icon={sectionIcon("storage")} />}
               {active === "enrolment" && (
                 <AccountSection
@@ -921,6 +930,7 @@ export function SettingsPage() {
               {/* Usage telemetry: the person's own switch and linked machines.
                   Not governed: an organization's policy cannot change it. */}
               {active === "enrolment" && <UsageTelemetryCard />}
+              {active === "enrolment" && <ManagedSettingsCard />}
               {active === "intel" && <OrgIntelSection icon={sectionIcon("intel")} readOnly={readOnly} />}
               {active === "intel" && <OrgDigestsCard icon={sectionIcon("intel")} />}
               {active === "intelligence" && (
@@ -2363,6 +2373,8 @@ function IntelligenceSection({
         {/* Code intelligence is opt-in (D-307): one click turns it on,
             no command to run. */}
         <CodeIntelCard config={config} readOnly={readOnly} onSaved={onReload} />
+        <CodeIndexCard />
+        <CodeQueryCard />
         {/* Every other key the schema places in this section ([codeintel]
             tuning, [predict], [guidance], [projects], scoring) - this
             bespoke section rendered none of them before. */}
@@ -2460,6 +2472,7 @@ function SectionView({
             ) : section === "process" ? (
               <>
                 <ProcessCaptureEstimateCard draft={processDraft} />
+                <ProcessCaptureStatusCard />
                 <ETWCapturerCard />
               </>
             ) : section === "retention" ? (
@@ -2475,6 +2488,7 @@ function SectionView({
               <>
                 <SetUpWithMyAgentCard />
                 <MCPValueMeterCard />
+                <ContractCard />
               </>
             ) : section === "routing" ? (
               <>

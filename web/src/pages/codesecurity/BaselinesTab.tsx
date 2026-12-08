@@ -19,6 +19,7 @@ import {
 } from "@/lib/codeSecurityExceptions";
 import { projectLabel, type SecurityProject } from "@/lib/codeSecurity";
 import { EditorFindingsCard, HistoryScanCard } from "./HistoryAndEditorCards";
+import { ProvenanceExportCard } from "./ProvenanceExportCard";
 
 // BaselinesTab is the Code security page's Baselines tab (lane sec-c3): the
 // commit a project's findings are judged against (a finding the same rules
@@ -296,6 +297,9 @@ export function BaselinesTab({ projects }: { projects: SecurityProject[] }) {
       </div>
       <div className="mt-4">
         <ProvenanceCard project={chosen} />
+      </div>
+      <div className="mt-4">
+        <ProvenanceExportCard root={projects.find((p) => p.project_root_hash === chosen)?.root_path} />
       </div>
       <div className="mt-4">
         <HistoryScanCard project={chosen} />

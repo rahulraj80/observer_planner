@@ -134,6 +134,21 @@ var secretReadValue = func(in io.Reader, out io.Writer, name string) (string, er
 	return strings.TrimRight(string(b), "\r\n"), nil
 }
 
+// sandholdSecretSetCheck checks a set before anything is read or sent:
+// `observer sandbox secrets set` and the dashboard's Set secret form share
+// it.
+func sandholdSecretSetCheck(name string, hosts []string, plain bool) error {
+	switch {
+	case !sandhold.ValidSecretName(name):
+		return fmt.Errorf("%q cannot be a secret's name: letters, digits and _, not starting with a digit", sandhold.PlainLine(name))
+	case plain && len(hosts) > 0:
+		return errors.New("a secret is either bound to hosts (--host) or plain (--plain), not both")
+	case !plain && len(hosts) == 0:
+		return fmt.Errorf("say which hosts %s is for: --host api.example.com (or --plain, only if code in the sandbox must read the real value)", name)
+	}
+	return nil
+}
+
 func newSecretsSetCmd(f *profilesCLIFlags) *cobra.Command {
 	var (
 		hosts []string
@@ -154,13 +169,8 @@ func newSecretsSetCmd(f *profilesCLIFlags) *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			switch {
-			case !sandhold.ValidSecretName(name):
-				return fmt.Errorf("%q cannot be a secret's name: letters, digits and _, not starting with a digit", sandhold.PlainLine(name))
-			case plain && len(hosts) > 0:
-				return errors.New("a secret is either bound to hosts (--host) or plain (--plain), not both")
-			case !plain && len(hosts) == 0:
-				return fmt.Errorf("say which hosts %s is for: --host api.example.com (or --plain, only if code in the sandbox must read the real value)", name)
+			if err := sandholdSecretSetCheck(name, hosts, plain); err != nil {
+				return err
 			}
 			b, err := f.box(cmd.Context())
 			if err != nil {

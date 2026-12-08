@@ -87,7 +87,7 @@ func telemetryDashboardRoutes(caller func(context.Context, netip.AddrPort, netip
 	route := func(pattern string, h http.HandlerFunc) dashapi.ExtraRoute {
 		return dashapi.ExtraRoute{Pattern: pattern, Capability: dashapi.CapabilityLocal, Handler: h}
 	}
-	return []dashapi.ExtraRoute{
+	routes := []dashapi.ExtraRoute{
 		route("GET /api/telemetry/settings", telemetrySettingsHandler),
 		route("POST /api/telemetry/consent", person(telemetryConsentHandler)),
 		route("GET /api/telemetry/link", telemetryLinkHandler(func(ctx context.Context, cfg config.Config, _ map[string]string) (telemetryLinkView, error) {
@@ -106,6 +106,8 @@ func telemetryDashboardRoutes(caller func(context.Context, netip.AddrPort, netip
 			return telemetryLinkRemove(ctx, cfg, strings.TrimSpace(body["install_id"]))
 		}))),
 	}
+	// The other `observer telemetry` verbs (telemetry_dashboard_ops.go).
+	return append(routes, telemetryOpsRoutes(person, route)...)
 }
 
 func telemetrySettingsHandler(w http.ResponseWriter, _ *http.Request) {

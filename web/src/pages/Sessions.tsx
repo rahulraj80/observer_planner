@@ -96,6 +96,7 @@ import {
 } from "./sessions/FiltersDrawer";
 import { navIcon } from "@/lib/nav";
 import { OwnAgentsView } from "./sessions/OwnAgentsView";
+import { HandoffsCard } from "./sessions/HandoffsCard";
 import { ColumnsPicker } from "./sessions/ColumnsPicker";
 import { agentFromSurfaceHost } from "@/lib/ownAgents";
 import {
@@ -1139,6 +1140,8 @@ export function SessionsPage() {
           </div>
         )}
       </ChartShell>
+
+      {view === "table" && <HandoffsCard />}
 
       <SlideOver open={enrichmentSession !== null} onClose={() => setEnrichmentSession(null)}
         title={SESSION_ENRICH_PLANE_COPY[enrichmentSession ? sessionEnrichPlane(enrichmentSession) : "personal"].drawerTitle}

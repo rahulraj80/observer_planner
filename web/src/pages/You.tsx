@@ -11,6 +11,7 @@ import { dollarsShown, fmtBytes, fmtCompact, fmtDateTime, fmtUSD } from "@/lib/f
 import { orgDisplayLabel } from "@/lib/orgName";
 import { CLOUD_PURPOSE_LABELS } from "@/lib/cloud";
 import { ORG_INTEL_STATUS_PATH } from "@/pages/settings/OrgIntelSection";
+import { AggregateShareCard } from "@/pages/you/AggregateShareCard";
 import { useGovernance } from "@/lib/governance";
 import { cardPill, cardTitle, fmtAmount, healthText, type PlansResponse } from "@/lib/plans";
 import type { BudgetStatus } from "@/lib/budgetWarning";
@@ -130,6 +131,7 @@ export function YouPage() {
       <CloudCard />
       <SpendCard />
       <ConsentsCard />
+      <AggregateShareCard />
       <CredentialsCard />
       <DevicesCard />
       <IntegrationsCard />
@@ -443,7 +445,7 @@ function ConsentsCard() {
       </ul>
       <p className="pt-2 text-[11px] text-fg-3">
         Withdrawing the vulnerability database download, the sign-in seed, signed change records and the organization grant happens on their own pages
-        (the grant ends when you leave the organization). Community aggregate sharing has no dashboard control yet.
+        (the grant ends when you leave the organization). Community aggregate sharing is turned on and off in its own card below.
       </p>
     </Card>
   );

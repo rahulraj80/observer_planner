@@ -1100,6 +1100,8 @@ func newStartCmd() *cobra.Command {
 				// Usage telemetry card: switch, tier and linked machines
 				// (telemetry_dashboard.go).
 				opts.ExtraRoutes = append(opts.ExtraRoutes, telemetryDashboardRoutes(surfaces.launchCaller)...)
+				// T18.3: the routes of CLI verbs that had none (cliparity_routes.go).
+				opts.ExtraRoutes = append(opts.ExtraRoutes, cliTwinDashboardRoutes(cliTwinEnv{ConfigPath: configPath, DB: database, Caller: surfaces.launchCaller})...)
 				// The first-start install's version picker (lane LEFT-SBX): nil in
 				// a build without the container driver.
 				opts.SandboxInstallVersions = sandboxInstallVersionsSeam(resolvedConfigPath)

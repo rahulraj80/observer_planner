@@ -151,7 +151,6 @@ func newAggregateEnableCmd() *cobra.Command {
 				return err
 			}
 			defer cleanup()
-			st := store.New(db)
 			out := cmd.OutOrStdout()
 
 			// (1) Show the exact payload that would be sent.
@@ -187,25 +186,9 @@ func newAggregateEnableCmd() *cobra.Command {
 				}
 			}
 
-			// (4) Record the consent receipt.
-			now := time.Now().UTC()
-			receipt := aggregate.Receipt{
-				SchemaVersion:       aggregate.SchemaVersion,
-				Endpoint:            aggregate.NormalizeEndpoint(cfg.AggregateShare.Endpoint),
-				PricingVersion:      aggregate.PricingVersion,
-				CostMethodVersion:   aggregate.CostMethodVersion(),
-				ToolRegistryVersion: integration.RegistryVersion,
-				Actor:               actor,
-				DisclosureHash:      aggregate.HashDisclosure(disclosure),
-				ScopeDBPath:         cfg.Observer.DBPath,
-				ConsentedAt:         now,
-			}
-			if err := st.SaveConsentReceipt(cmd.Context(), receipt); err != nil {
-				return err
-			}
-
-			// (5) Flip [aggregate_share].enabled = true in config.toml.
-			if err := setAggregateEnabled(configPath, true); err != nil {
+			// (4) Record the consent receipt and (5) flip
+			// [aggregate_share].enabled = true in config.toml.
+			if err := aggregateEnable(cmd.Context(), configPath, cfg, db, actor, disclosure); err != nil {
 				return err
 			}
 			fmt.Fprintln(out, "\naggregate rail ENABLED - consent receipt recorded.")
@@ -236,11 +219,7 @@ func newAggregateDisableCmd() *cobra.Command {
 				return err
 			}
 			defer cleanup()
-			st := store.New(db)
-			if err := st.RevokeConsent(cmd.Context(), time.Now().UTC()); err != nil {
-				return err
-			}
-			if err := setAggregateEnabled(configPath, false); err != nil {
+			if err := aggregateDisable(cmd.Context(), configPath, db); err != nil {
 				return err
 			}
 			out := cmd.OutOrStdout()
@@ -349,12 +328,9 @@ func runAggregateSubmit(cmd *cobra.Command, cfg config.Config, db *sql.DB, month
 	if err != nil {
 		return err
 	}
-	res, err := col.SubmitMonth(cmd.Context(), month, dryRun)
+	res, err := aggregateSubmitMonth(cmd.Context(), col, month, dryRun)
 	if err != nil {
-		if errors.Is(err, aggregateclient.ErrNotConsented) {
-			return fmt.Errorf("aggregate submit: %w - run `observer aggregate enable`", err)
-		}
-		return fmt.Errorf("aggregate submit: %w", err)
+		return err
 	}
 	switch {
 	case res.Skipped != "":
@@ -368,6 +344,52 @@ func runAggregateSubmit(cmd *cobra.Command, cfg config.Config, db *sql.DB, month
 			res.Month, res.Cells, res.SubmissionID, res.Endpoint)
 	}
 	return nil
+}
+
+// aggregateSubmitMonth is the one gated month submission `aggregate submit`
+// and the You page's Send (POST /api/me/aggregate-share/submit) both run.
+func aggregateSubmitMonth(ctx context.Context, col *aggregatesvc.Collector, month string, dryRun bool) (aggregatesvc.Result, error) {
+	res, err := col.SubmitMonth(ctx, month, dryRun)
+	if err != nil {
+		if errors.Is(err, aggregateclient.ErrNotConsented) {
+			return res, fmt.Errorf("aggregate submit: %w - run `observer aggregate enable`", err)
+		}
+		return res, fmt.Errorf("aggregate submit: %w", err)
+	}
+	return res, nil
+}
+
+// aggregateEnable records the consent receipt for disclosure (the exact
+// text the person was shown, hashed into the receipt) and switches
+// [aggregate_share].enabled on: `aggregate enable` after its typed yes, and
+// the You page's Agree after its disclosure (POST
+// /api/me/aggregate-share/enable).
+func aggregateEnable(ctx context.Context, configPath string, cfg config.Config, db *sql.DB, actor, disclosure string) error {
+	receipt := aggregate.Receipt{
+		SchemaVersion:       aggregate.SchemaVersion,
+		Endpoint:            aggregate.NormalizeEndpoint(cfg.AggregateShare.Endpoint),
+		PricingVersion:      aggregate.PricingVersion,
+		CostMethodVersion:   aggregate.CostMethodVersion(),
+		ToolRegistryVersion: integration.RegistryVersion,
+		Actor:               actor,
+		DisclosureHash:      aggregate.HashDisclosure(disclosure),
+		ScopeDBPath:         cfg.Observer.DBPath,
+		ConsentedAt:         time.Now().UTC(),
+	}
+	if err := store.New(db).SaveConsentReceipt(ctx, receipt); err != nil {
+		return err
+	}
+	return setAggregateEnabled(configPath, true)
+}
+
+// aggregateDisable revokes the consent receipt and switches
+// [aggregate_share].enabled off: `aggregate disable` and the You page's Stop
+// sharing (POST /api/me/aggregate-share/disable).
+func aggregateDisable(ctx context.Context, configPath string, db *sql.DB) error {
+	if err := store.New(db).RevokeConsent(ctx, time.Now().UTC()); err != nil {
+		return err
+	}
+	return setAggregateEnabled(configPath, false)
 }
 
 // runAggregateStatus prints the rail's current state via the collector.

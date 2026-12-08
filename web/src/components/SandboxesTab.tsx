@@ -37,6 +37,7 @@ import { backendState } from "@/lib/sandboxIsolation";
 import type { SandholdFlow } from "@/lib/sandholdConnect";
 import { SandholdProfiles } from "@/components/SandholdProfiles";
 import { SandholdApps } from "@/components/SandholdApps";
+import { SandholdSecrets } from "@/components/SandholdSecrets";
 import { SandholdConnect } from "@/components/SandholdConnect";
 import { SandholdUse } from "@/components/SandholdUse";
 import type { SandholdUseView } from "@/lib/sandholdUse";
@@ -1063,6 +1064,11 @@ export function SandboxesTab() {
       {!placeMissing && place.data?.connected && place.data.confirm_token && (
         <ChartShell title="Profiles" sub="Sandbox setups the connected SandHold node keeps under a name">
           <SandholdProfiles confirmToken={place.data.confirm_token} />
+        </ChartShell>
+      )}
+      {!placeMissing && place.data?.connected && (
+        <ChartShell title="Org secrets" sub="Values a sandbox uses by name, sent only to the hosts each is for">
+          <SandholdSecrets />
         </ChartShell>
       )}
       {!placeMissing && place.data?.connected && (

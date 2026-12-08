@@ -164,6 +164,9 @@ func TestSelfApprovalRuleR165(t *testing.T) {
 		sh("POST the reserved OS accept route", `curl -X POST http://127.0.0.1:8821/api/security/scanners/db/os -d '{}'`, "R-165", DecisionDeny),
 		sh("wget the reserved OS accept route", `wget --post-data='{}' http://127.0.0.1:8821/api/security/scanners/db/os`, "R-165", DecisionDeny),
 		sh("GET the reserved OS accept route is a read", `curl http://127.0.0.1:8821/api/security/scanners/db/os`, "", 0),
+		sh("POST the OSV database import route (T18.3)", `curl -X POST -H 'Content-Type: application/json' http://127.0.0.1:8821/api/security/scanners/db/import -d '{"dir":"/tmp/x"}'`, "R-165", DecisionDeny),
+		sh("POST the code rule pack import route", `curl -X POST http://127.0.0.1:8821/api/security/code/rules/import -d '{"dir":"/tmp/x"}'`, "R-165", DecisionDeny),
+		sh("the OSV database refresh route is not a grant", `curl -X POST http://127.0.0.1:8821/api/security/scanners/db/refresh -d '{}'`, "", 0),
 		sh("POST the reserved Trivy database accept", `curl -X POST http://127.0.0.1:8821/api/security/scanners/trivydb -d '{}'`, "R-165", DecisionDeny),
 		sh("GET the Trivy database state is a read", `curl http://127.0.0.1:8821/api/security/scanners/trivydb`, "", 0),
 		{

@@ -336,6 +336,88 @@ func (r *briefingDigestRunner) tick(ctx context.Context) {
 	r.logger.Info("briefing digest sent", "period", period.Key)
 }
 
+// digestSendResult is what `observer digest send` composed (and sent).
+type digestSendResult struct {
+	Kind    string   `json:"kind"`
+	Period  string   `json:"period"`
+	To      []string `json:"to"`
+	Subject string   `json:"subject"`
+	Text    string   `json:"text"`
+	Sent    bool     `json:"sent"`
+}
+
+// digestSend composes the digest of kind ("node", the default: the personal
+// cost digest for the most recently completed [digest].frequency period; or
+// "briefing": the daily briefing for the most recently completed local day)
+// and, unless dryRun, emails it through [email] (refused while [email] is
+// off) and records the send-once marker. The verb and the dashboard route
+// (POST /api/digest/send) both call it.
+func digestSend(ctx context.Context, cfg config.Config, db *sql.DB, kind string, dryRun bool) (digestSendResult, error) {
+	if kind == "" {
+		kind = "node"
+	}
+	if kind != "node" && kind != "briefing" {
+		return digestSendResult{}, fmt.Errorf("digest send: unknown kind %q (node or briefing)", kind)
+	}
+	logger := newLogger(cfg.Observer.LogLevel)
+	var notifier *email.Notifier
+	if !dryRun {
+		if !cfg.Email.Enabled {
+			return digestSendResult{}, errDigestEmailOff
+		}
+		n, nerr := email.NewNotifier(cfg.Email, logger)
+		if nerr != nil {
+			return digestSendResult{}, fmt.Errorf("digest send: %w", nerr)
+		}
+		notifier = n
+	}
+	if kind == "briefing" {
+		br := newBriefingDigestRunner(cfg, db, notifier, logger)
+		period, _ := notifydigest.DuePeriod(notifydigest.Daily, cfg.Digest.SendHourOrDefault(), br.now())
+		data, err := br.assemble(ctx, period)
+		if err != nil {
+			return digestSendResult{}, err
+		}
+		msg := notifydigest.ComposeBriefing(data)
+		res := digestSendResult{Kind: briefingDigestKind, Period: period.Label, To: data.To, Subject: msg.Subject, Text: msg.Text}
+		if res.To == nil {
+			res.To = []string{}
+		}
+		if dryRun {
+			return res, nil
+		}
+		notifier.Send(ctx, msg)
+		if err := digestRecordSent(ctx, db, briefingDigestKind, period.Key, br.now()); err != nil {
+			logger.Warn("briefing digest: persist marker failed", "err", err)
+		}
+		res.Sent = true
+		return res, nil
+	}
+	r := newNodeDigestRunner(cfg, db, notifier, logger)
+	period, _ := notifydigest.DuePeriod(cfg.Digest.FrequencyOrDefault(), cfg.Digest.SendHourOrDefault(), r.now())
+	data, err := r.assemble(ctx, period)
+	if err != nil {
+		return digestSendResult{}, err
+	}
+	msg := notifydigest.Compose(data)
+	res := digestSendResult{Kind: "node", Period: period.Label, To: data.To, Subject: msg.Subject, Text: msg.Text}
+	if res.To == nil {
+		res.To = []string{}
+	}
+	if dryRun {
+		return res, nil
+	}
+	notifier.Send(ctx, msg)
+	if err := r.recordSent(ctx, period.Key); err != nil {
+		logger.Warn("digest: persist marker failed", "err", err)
+	}
+	res.Sent = true
+	return res, nil
+}
+
+// errDigestEmailOff refuses a real send while [email] is off.
+var errDigestEmailOff = errors.New("digest send: [email].enabled is false - enable [email] or use --dry-run")
+
 // newDigestCmd is `observer digest send [--dry-run]`: compose the current
 // period's personal cost digest and email it (or print it, with --dry-run).
 func newDigestCmd() *cobra.Command {
@@ -369,58 +451,20 @@ func newDigestSendCmd() *cobra.Command {
 				return err
 			}
 			defer cleanup()
-			logger := newLogger(cfg.Observer.LogLevel)
-
-			var notifier *email.Notifier
-			if !dryRun {
-				if !cfg.Email.Enabled {
-					return errors.New("digest send: [email].enabled is false - enable [email] or use --dry-run")
-				}
-				n, nerr := email.NewNotifier(cfg.Email, logger)
-				if nerr != nil {
-					return fmt.Errorf("digest send: %w", nerr)
-				}
-				notifier = n
+			res, err := digestSend(cmd.Context(), cfg, db, kind, dryRun)
+			if err != nil {
+				return err
 			}
-
-			switch kind {
-			case "briefing":
-				br := newBriefingDigestRunner(cfg, db, notifier, logger)
-				period, _ := notifydigest.DuePeriod(notifydigest.Daily, cfg.Digest.SendHourOrDefault(), br.now())
-				data, err := br.assemble(cmd.Context(), period)
-				if err != nil {
-					return err
-				}
-				msg := notifydigest.ComposeBriefing(data)
-				if dryRun {
-					fmt.Fprintf(cmd.OutOrStdout(), "To: %v\nSubject: %s\n\n%s\n", data.To, msg.Subject, msg.Text)
-					return nil
-				}
-				notifier.Send(cmd.Context(), msg)
-				if err := digestRecordSent(cmd.Context(), db, briefingDigestKind, period.Key, br.now()); err != nil {
-					logger.Warn("briefing digest: persist marker failed", "err", err)
-				}
+			if dryRun {
+				fmt.Fprintf(cmd.OutOrStdout(), "To: %v\nSubject: %s\n\n%s\n", res.To, res.Subject, res.Text)
+				return nil
+			}
+			if res.Kind == briefingDigestKind {
 				fmt.Fprintln(cmd.OutOrStdout(), "briefing digest sent")
-				return nil
-			default:
-				r := newNodeDigestRunner(cfg, db, notifier, logger)
-				period, _ := notifydigest.DuePeriod(cfg.Digest.FrequencyOrDefault(), cfg.Digest.SendHourOrDefault(), r.now())
-				data, err := r.assemble(cmd.Context(), period)
-				if err != nil {
-					return err
-				}
-				msg := notifydigest.Compose(data)
-				if dryRun {
-					fmt.Fprintf(cmd.OutOrStdout(), "To: %v\nSubject: %s\n\n%s\n", data.To, msg.Subject, msg.Text)
-					return nil
-				}
-				notifier.Send(cmd.Context(), msg)
-				if err := r.recordSent(cmd.Context(), period.Key); err != nil {
-					logger.Warn("digest: persist marker failed", "err", err)
-				}
+			} else {
 				fmt.Fprintln(cmd.OutOrStdout(), "digest sent")
-				return nil
 			}
+			return nil
 		},
 	}
 	cmd.Flags().StringVar(&configPath, "config", "", "path to config.toml")

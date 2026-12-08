@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 
@@ -43,4 +44,12 @@ func newTelemetryDeleteCmd() *cobra.Command {
 		Short: "Delete server-side telemetry (cloud lane not in this build)",
 		RunE:  func(*cobra.Command, []string) error { return errNoCloudTelemetryLane },
 	}
+}
+
+func telemetryOwnData(context.Context, bool) (json.RawMessage, error) {
+	return nil, errNoCloudTelemetryLane
+}
+
+func telemetryOwnDelete(context.Context) (json.RawMessage, bool, error) {
+	return nil, false, errNoCloudTelemetryLane
 }

@@ -114,6 +114,16 @@ func requireDepsScanSelected(configPath string) error {
 		depscan.ScalibrComponent, depscan.OSVComponent, securityDepsComponent)
 }
 
+// openSelectedDepsScanEnv opens the deps env of the `scan db refresh` and
+// `scan db import` verbs (and of their dashboard routes), refused unless a
+// dependency driver is selected.
+func openSelectedDepsScanEnv(ctx context.Context, configPath string) (*depsScanEnv, error) {
+	if err := requireDepsScanSelected(configPath); err != nil {
+		return nil, err
+	}
+	return openDepsScanEnv(ctx, configPath)
+}
+
 func runSecurityScanCmd(cmd *cobra.Command, args []string) error {
 	configPath, _ := cmd.Flags().GetString("config")
 	only, _ := cmd.Flags().GetString("driver")
@@ -408,10 +418,7 @@ func newSecurityScanDBCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			configPath, _ := cmd.Flags().GetString("config")
-			if err := requireDepsScanSelected(configPath); err != nil {
-				return err
-			}
-			e, err := openDepsScanEnv(cmd.Context(), configPath)
+			e, err := openSelectedDepsScanEnv(cmd.Context(), configPath)
 			if err != nil {
 				return err
 			}
@@ -464,10 +471,7 @@ func newSecurityScanDBImportCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			configPath, _ := cmd.Flags().GetString("config")
-			if err := requireDepsScanSelected(configPath); err != nil {
-				return err
-			}
-			e, err := openDepsScanEnv(cmd.Context(), configPath)
+			e, err := openSelectedDepsScanEnv(cmd.Context(), configPath)
 			if err != nil {
 				return err
 			}

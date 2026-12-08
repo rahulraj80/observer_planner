@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -370,20 +371,33 @@ func newTelemetryRegisterCmd() *cobra.Command {
 			if strings.TrimSpace(code) == "" {
 				return fmt.Errorf("register: --code is required (ask the reporter operator: reporterd admin enroll <user>)")
 			}
-			cfg, err := config.Load(config.LoadOptions{GlobalPath: ""})
-			if err != nil {
-				return fmt.Errorf("load config: %w", err)
-			}
-			_, iid, err := telemetryRegister(cfg, strings.TrimSpace(code))
+			msg, err := telemetryRegisterWithCode(code)
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "registered install %s with %s; token stored at %s\n", iid, cfg.Telemetry.EffectiveEndpoint(), telemetryTokenPath(cfg))
+			fmt.Fprintln(cmd.OutOrStdout(), msg)
 			return nil
 		},
 	}
 	cmd.Flags().StringVar(&code, "code", "", "enrollment code from the reporter operator")
 	return cmd
+}
+
+// telemetryRegisterWithCode is `observer telemetry register --code` (and
+// POST /api/telemetry/register): register this install with the self-hosted
+// reporter at the [telemetry] endpoint. It returns the line the CLI prints,
+// which names the install id, the endpoint and the token's path, never the
+// token or the code.
+func telemetryRegisterWithCode(code string) (string, error) {
+	cfg, err := config.Load(config.LoadOptions{GlobalPath: ""})
+	if err != nil {
+		return "", fmt.Errorf("load config: %w", err)
+	}
+	_, iid, err := telemetryRegister(cfg, strings.TrimSpace(code))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("registered install %s with %s; token stored at %s", iid, cfg.Telemetry.EffectiveEndpoint(), telemetryTokenPath(cfg)), nil
 }
 
 // telemetryRegister mints an install + token via POST /v1/register and
@@ -469,40 +483,54 @@ func newTelemetryResetIDCmd() *cobra.Command {
 		Short: "Rotate the install id (orphans prior history; purges staged rows)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, database, cleanup, err := openTelemetryCollectorDB()
+			msg, err := telemetryResetID(cmd.Context(), yes)
 			if err != nil {
 				return err
 			}
-			defer cleanup()
-			c := telemetry.NewCollector(database, telemetry.CollectorConfig{
-				Tier: cfg.Telemetry.EffectiveTier(),
-			})
-			// Cloud lane (no reporter install token): the install id is
-			// derived from the device key, so rotating means a new key.
-			if telemetryLoadToken(cfg) == "" {
-				if !yes {
-					return fmt.Errorf("on the cloud telemetry lane, reset-id revokes this machine's install and replaces its cloud device key, which also signs this machine out of cloud intelligence; re-run with --yes to confirm")
-				}
-				if err := resetCloudTelemetryID(cmd.Context(), cfg, c); err != nil {
-					return err
-				}
-				fmt.Fprintln(cmd.OutOrStdout(), "install revoked server-side and the device key cleared; the next batch creates a new key and install id. Prior history is orphaned and ages out. Sign in to cloud intelligence again if you use it.")
-				return nil
-			}
-			fresh, err := c.ResetInstallID(context.Background())
-			if err != nil {
-				return err
-			}
-			// Drop the stored token: the new identity is unregistered.
-			if p := telemetryTokenPath(cfg); p != "" {
-				_ = os.Remove(p)
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "install id rotated to %s; prior history orphaned server-side. Run `observer telemetry register` to re-register.\n", fresh)
+			fmt.Fprintln(cmd.OutOrStdout(), msg)
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, "confirm a cloud-lane reset (replaces the device key)")
 	return cmd
+}
+
+// errTelemetryResetNeedsYes is reset-id's refusal on the cloud lane without
+// --yes (the dashboard's confirm).
+var errTelemetryResetNeedsYes = errors.New("on the cloud telemetry lane, reset-id revokes this machine's install and replaces its cloud device key, which also signs this machine out of cloud intelligence; re-run with --yes to confirm")
+
+// telemetryResetID is `observer telemetry reset-id` (and POST
+// /api/telemetry/reset-id): rotate the install id. yes confirms a cloud-lane
+// reset, which replaces the device key. It returns the line the CLI prints.
+func telemetryResetID(ctx context.Context, yes bool) (string, error) {
+	cfg, database, cleanup, err := openTelemetryCollectorDB()
+	if err != nil {
+		return "", err
+	}
+	defer cleanup()
+	c := telemetry.NewCollector(database, telemetry.CollectorConfig{
+		Tier: cfg.Telemetry.EffectiveTier(),
+	})
+	// Cloud lane (no reporter install token): the install id is
+	// derived from the device key, so rotating means a new key.
+	if telemetryLoadToken(cfg) == "" {
+		if !yes {
+			return "", errTelemetryResetNeedsYes
+		}
+		if err := resetCloudTelemetryID(ctx, cfg, c); err != nil {
+			return "", err
+		}
+		return "install revoked server-side and the device key cleared; the next batch creates a new key and install id. Prior history is orphaned and ages out. Sign in to cloud intelligence again if you use it.", nil
+	}
+	fresh, err := c.ResetInstallID(context.Background())
+	if err != nil {
+		return "", err
+	}
+	// Drop the stored token: the new identity is unregistered.
+	if p := telemetryTokenPath(cfg); p != "" {
+		_ = os.Remove(p)
+	}
+	return fmt.Sprintf("install id rotated to %s; prior history orphaned server-side. Run `observer telemetry register` to re-register.", fresh), nil
 }
 
 // --- shared plumbing -------------------------------------------------------

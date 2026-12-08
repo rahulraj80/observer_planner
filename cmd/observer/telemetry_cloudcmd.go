@@ -37,17 +37,9 @@ func newTelemetryDataCmd() *cobra.Command {
 		Short: "Show what the telemetry server holds for this machine (--full: every event)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := loadTelemetryConfig()
+			raw, err := telemetryOwnData(cmd.Context(), full)
 			if err != nil {
 				return err
-			}
-			lane, err := ownTelemetryLane(cfg)
-			if err != nil {
-				return err
-			}
-			raw, err := lane.OwnData(cmd.Context(), full)
-			if err != nil {
-				return fmt.Errorf("read telemetry data: %w", err)
 			}
 			return printIndentedJSON(cmd, raw)
 		},
@@ -66,22 +58,14 @@ func newTelemetryDeleteCmd() *cobra.Command {
 			if !yes {
 				return fmt.Errorf("telemetry delete removes this machine's server-side telemetry; re-run with --yes to confirm")
 			}
-			cfg, err := loadTelemetryConfig()
+			raw, stillOn, err := telemetryOwnDelete(cmd.Context())
 			if err != nil {
 				return err
-			}
-			lane, err := ownTelemetryLane(cfg)
-			if err != nil {
-				return err
-			}
-			raw, err := lane.OwnDelete(cmd.Context())
-			if err != nil {
-				return fmt.Errorf("delete telemetry data: %w", err)
 			}
 			if err := printIndentedJSON(cmd, raw); err != nil {
 				return err
 			}
-			if cfg.Telemetry.EffectiveTier() != contract.TierOff && cfg.Telemetry.Enabled {
+			if stillOn {
 				fmt.Fprintln(cmd.OutOrStdout(), "note: telemetry is still on; the next batch starts a new record. Run `observer telemetry consent off` to stop sending.")
 			}
 			return nil
@@ -89,6 +73,45 @@ func newTelemetryDeleteCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&yes, "yes", false, "confirm the deletion")
 	return cmd
+}
+
+// telemetryOwnData is `observer telemetry data` (and GET
+// /api/telemetry/data): what the telemetry server holds for this machine,
+// as the server's JSON document. full includes every stored event.
+func telemetryOwnData(ctx context.Context, full bool) (json.RawMessage, error) {
+	cfg, err := loadTelemetryConfig()
+	if err != nil {
+		return nil, err
+	}
+	lane, err := ownTelemetryLane(cfg)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := lane.OwnData(ctx, full)
+	if err != nil {
+		return nil, fmt.Errorf("read telemetry data: %w", err)
+	}
+	return raw, nil
+}
+
+// telemetryOwnDelete is `observer telemetry delete --yes` (and POST
+// /api/telemetry/delete): delete everything the telemetry server holds for
+// this machine. stillOn reports that telemetry is still sending, so the next
+// batch starts a new record.
+func telemetryOwnDelete(ctx context.Context) (raw json.RawMessage, stillOn bool, err error) {
+	cfg, err := loadTelemetryConfig()
+	if err != nil {
+		return nil, false, err
+	}
+	lane, err := ownTelemetryLane(cfg)
+	if err != nil {
+		return nil, false, err
+	}
+	raw, err = lane.OwnDelete(ctx)
+	if err != nil {
+		return nil, false, fmt.Errorf("delete telemetry data: %w", err)
+	}
+	return raw, cfg.Telemetry.EffectiveTier() != contract.TierOff && cfg.Telemetry.Enabled, nil
 }
 
 // resetCloudTelemetryID is reset-id on the cloud lane: revoke the install

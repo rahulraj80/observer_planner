@@ -34,6 +34,8 @@ import {
   TokensByModelChart,
 } from "@/components/charts";
 import { ChartState } from "@/components/ChartState";
+import { CacheShareChart, overallCacheReadShare } from "@/components/CacheShareChart";
+import { CostReportsCard } from "@/components/CostReportsCard";
 import { BudgetCard } from "@/components/BudgetCard";
 import { LOCPerDollarTile } from "@/components/LOCPerDollarTile";
 import { HeroWordmark } from "@/components/HeroWordmark";
@@ -481,6 +483,33 @@ export function CostPage() {
         </ChartShell>
       </div>
 
+      {/* Cache read share per bucket (`observer chart cache-share`): the
+          same buckets as the charts above, so it follows their window and
+          granularity. Tokens only, so it shows in either cost display. */}
+      <ChartShell
+        title="Cache read share"
+        icon={SECTION_ICONS.cacheSavingsTrend}
+        sub={(() => {
+          const overall = costTs.data ? overallCacheReadShare(costTs.data.series) : null;
+          return `cache read ÷ (input + cache read + cache write) per bucket${overall !== null ? ` · ${(overall * 100).toFixed(1)}% over the window` : ""}`;
+        })()}
+        right={<GranControl served={costTs.data} />}
+      >
+        <ChartState
+          loading={costTs.loading}
+          stale={costTs.isStale}
+          onRetry={costTs.reload}
+          error={costTs.error}
+          denied={costTs.denied}
+          deniedPermission={costTs.deniedPermission}
+          empty={!hasNonZero(costTs.data?.series, ["input", "cache_read", "cache_creation"])}
+          emptyHint="No input-side tokens in window."
+          height={180}
+        >
+          {costTs.data && <CacheShareChart data={costTs.data.series} granularity={costGran} />}
+        </ChartState>
+      </ChartShell>
+
       {/* Cache savings trend: dollars saved, so hidden in the org's
           token-usage view. */}
       {dollarsShown() && (
@@ -517,8 +546,10 @@ export function CostPage() {
 
       {/* The monthly statement (was the standalone /report page): its own
           month / project pickers and print layout, no second header. */}
-      <TabPanel id="statement" active={tab} idPrefix="cost">
+      <TabPanel id="statement" active={tab} idPrefix="cost" className="space-y-6">
         <StatementView />
+        {/* The share card is a dollar figure: not offered in the token view. */}
+        <CostReportsCard showShare={dollarsShown()} />
       </TabPanel>
 
       {/* Cowork reconciliation — the tab exists only when there's data */}

@@ -20,6 +20,7 @@ import type { CodeSecurityTab } from "@/lib/nodePageTabs";
 import { toneOf } from "@shared/lib/tone";
 import { BoxAssessCard } from "@/components/secassess/BoxAssessCard";
 import { SecAssessCard } from "@/components/secassess/SecAssessCard";
+import { FrameworkReportCard } from "./FrameworkReportCard";
 import { NamedLoading } from "./NamedLoading";
 import { ScanJobSummary } from "./ScanJobSummary";
 import { SEVERITY_TONE } from "./ProjectsCard";
@@ -415,6 +416,8 @@ export function OverviewTab({
         <SecAssessCard projects={projects} />
 
         <BoxAssessCard projects={projects} />
+
+        <FrameworkReportCard />
       </div>
     </div>
   );

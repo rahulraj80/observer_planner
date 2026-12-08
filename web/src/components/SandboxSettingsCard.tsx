@@ -18,6 +18,8 @@ import {
 } from "@/components/primitives";
 import { Summary } from "@/components/Summary";
 import { SandboxOCIPanel, type SandboxOCIConfig } from "@/components/SandboxOCIPanel";
+import { SandboxOCITools } from "@/components/SandboxOCITools";
+import { SandboxContentCard } from "@/components/SandboxContentCard";
 import { SandboxWindowsPanel, type SandboxMXCConfig } from "@/components/SandboxWindowsPanel";
 import { SandboxMacPanel, type SandboxAppleContainerConfig, type SandboxSeatbeltConfig } from "@/components/SandboxMacPanel";
 import { SandboxNativePanel } from "@/components/SandboxNativePanel";
@@ -1172,6 +1174,7 @@ export function SandboxSettingsCard() {
             </div>
 
             {draft.oci && ociSelected && <SandboxOCIPanel value={draft.oci} pinned={pinned} writable={writable} onChange={(v) => update("oci", v)} />}
+            {draft.oci && ociSelected && <SandboxOCITools />}
             {draft.mxc && <SandboxWindowsPanel value={draft.mxc} view={componentState.data?.view} pinned={pinned} writable={writable} onChange={(v) => update("mxc", v)} />}
             {draft.vm && <SandboxVMPanel value={draft.vm} view={componentState.data?.view} writable={writable} onChange={(v) => update("vm", v)} confirmToken={settings.data?.confirm_token} />}
             {draft.landlock && <SandboxLandlockPanel value={draft.landlock} view={componentState.data?.view} pinned={pinned} writable={writable} onChange={(v) => update("landlock", v)} />}
@@ -1187,6 +1190,7 @@ export function SandboxSettingsCard() {
             {draft.seatbelt && draft.apple_container && <SandboxMacPanel seatbelt={draft.seatbelt} appleContainer={draft.apple_container} view={componentState.data?.view} pinned={pinned} writable={writable} onChange={(k, v) => update(k, v as never)} />}
             <SandboxNativePanel value={(draft as { vendor_forced_native?: string }).vendor_forced_native} pinned={pinned} writable={writable} onChange={(v) => update("vendor_forced_native" as never, v as never)} />
             {draft.hosted && <SandboxHostedPanel value={draft.hosted} view={componentState.data?.view} pinned={pinned} writable={writable} onChange={(v) => update("hosted", v)} />}
+            <SandboxContentCard />
             <SandboxOrgShellCard />
             <SandboxCredentialsPanel
               value={draft.readopt}

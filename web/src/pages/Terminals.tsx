@@ -3,6 +3,8 @@ import { placeLink } from "@/lib/settingsPlaces";
 import { NeedsSettingNotice } from "@/components/NeedsSettingNotice";
 import { SANDBOX_REFUSALS_CARD, SANDBOX_SETTINGS_CARD, SANDBOXES_TAB } from "@/lib/components.gen";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { StopRunButton } from "@/components/StopRunButton";
+import { ManagedWorkspacesCard } from "@/components/ManagedWorkspacesCard";
 import { Boxes, LayoutGrid, SlidersHorizontal, Swords, type LucideIcon } from "lucide-react";
 import { useUrlTab } from "@/lib/useUrlTab";
 import { usePageTabs } from "@/lib/governance";
@@ -897,7 +899,10 @@ export function TerminalsPage() {
                   <td className="py-1 pr-2">{r.kind}</td>
                   <td className="py-1 pr-2">
                     {r.running ? (
-                      <Pill variant="success">running</Pill>
+                      <span className="inline-flex items-center gap-1">
+                        <Pill variant="success">running</Pill>
+                        <StopRunButton runId={r.run_id} onStopped={() => runs.reload()} />
+                      </span>
                     ) : r.exit_code === 0 || r.exit_code === undefined ? (
                       <span className="text-fg-3">exited</span>
                     ) : (
@@ -928,6 +933,8 @@ export function TerminalsPage() {
           )}
         </div>
       </ChartShell>
+
+      <ManagedWorkspacesCard />
 
       {/* Refused connections (OpenShell lane N5): the sandbox egress refusal
           audit, a compgen feature row: null in a build without the

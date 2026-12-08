@@ -15,6 +15,7 @@ import {
   type TrustAcceptBody,
   type TrustReply,
 } from "@/lib/trustChip";
+import { TrustAcceptedList } from "@/components/TrustAcceptedList";
 import { projectPolicyView, type ProjectPolicyReply } from "@/lib/projectPolicyLine";
 import {
   ISOLATION_AUTO,
@@ -2790,6 +2791,7 @@ export function NewTerminalDialog({
               {trustErr && <p className="mt-1 text-danger">{trustErr}</p>}
             </details>
           )}
+          <TrustAcceptedList dir={effectiveRoot} reply={trustReply} onReply={setTrustReply} />
         </div>
       )}
 

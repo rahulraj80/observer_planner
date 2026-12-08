@@ -24,3 +24,18 @@ func TestSelfApprovalSandholdProfiles(t *testing.T) {
 	}
 	runCoreRuleCases(t, cases, "R-165")
 }
+
+// TestSelfApprovalSandholdSecretRoutes: the dashboard forms of `observer
+// sandbox secrets set|rm` are R-165's like the verbs; the list is a read.
+func TestSelfApprovalSandholdSecretRoutes(t *testing.T) {
+	t.Parallel()
+	const base = "http://127.0.0.1:8821"
+	cases := []coreRuleCase{
+		sh("POST a SandHold secret set", `curl -X POST -H 'X-Observer-Confirm: t' -H 'Content-Type: application/json' -d '{"name":"GH_TOKEN","hosts":["api.github.com"],"value":"x"}' `+base+`/api/terminal/sandbox/sandhold/secrets/set`, "R-165", DecisionDeny),
+		sh("POST a SandHold secret rm", `curl -X POST -H 'Content-Type: application/json' -d '{"name":"GH_TOKEN"}' `+base+`/api/terminal/sandbox/sandhold/secrets/rm`, "R-165", DecisionDeny),
+		sh("observer sandbox secrets set", `observer sandbox secrets set GH_TOKEN --host api.github.com`, "R-165", DecisionDeny),
+		sh("observer sandbox secrets rm", `observer sandbox secrets rm GH_TOKEN --yes`, "R-165", DecisionDeny),
+		sh("GET the SandHold secrets is a read", `curl -H 'X-Observer-Confirm: t' `+base+`/api/terminal/sandbox/sandhold/secrets`, "", 0),
+	}
+	runCoreRuleCases(t, cases, "R-165")
+}
