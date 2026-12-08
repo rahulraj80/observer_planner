@@ -69,7 +69,7 @@ var pages = []page{
 	{"analysis", "analysis", "Analysis", "AnalysisPage", "core"},
 	// observer_planner fork pages (always present, owned by core).
 	{"briefing", "briefing", "Briefing", "BriefingPage", "core"},
-	{"guide", "guide", "Guide", "GuidePage", "core"},
+	{"guide", "briefing-tour", "Guide", "GuidePage", "core"},
 	{"sessions", "sessions", "Sessions", "SessionsPage", "core"},
 	{"actions", "actions", "Actions", "ActionsPage", "core"},
 	{"projects", "projects", "Projects", "ProjectsPage", "projects"},

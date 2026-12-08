@@ -65,7 +65,7 @@ export const PAGE_ROUTES: readonly PageRoute[] = [
   },
   {
     navId: "guide",
-    path: "guide",
+    path: "briefing-tour",
     component: "core",
     Page: lazy(() => import("@/pages/Guide").then((m) => ({ default: m.GuidePage }))),
   },

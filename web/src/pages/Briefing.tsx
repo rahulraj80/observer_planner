@@ -622,10 +622,10 @@ export function BriefingPage() {
               )}
             </div>
             <Link
-              to="/guide"
+              to="/briefing-tour"
               className="flex items-center gap-1.5 rounded-3 border border-line-2 bg-bg-2 px-2 py-1 text-[12px] text-fg-2 transition-colors hover:bg-bg-3 hover:text-fg-1"
             >
-              Guide
+              Tour
             </Link>
           </div>
         }

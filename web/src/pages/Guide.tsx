@@ -2,7 +2,8 @@ import { Link } from "react-router-dom";
 import { PageHeader, Pill } from "@/components/primitives";
 import { navIcon } from "@/lib/nav";
 
-// Guide - the single-page demo tour for the Daily Briefing + virtuous-cycle
+// Briefing tour (route /briefing-tour; it was /guide until the dashboard
+// guide took /guide/, T23b) - the single-page demo tour for the Daily Briefing + virtuous-cycle
 // workstream. Static by design (zero data, zero polling): it tells the story
 // of the six-step loop the briefing surfaces, how to run the seeded demo, and
 // exactly which parts of the repo were built upon vs tweaked vs added anew.
@@ -124,7 +125,7 @@ export function GuidePage() {
   return (
     <div className="mx-auto max-w-4xl space-y-8 p-6">
       <PageHeader icon={navIcon("guide")}
-        title="Guide"
+        title="Briefing tour"
         sub="The Daily Briefing's six-step virtuous cycle, the demo, and exactly what this build added to the stock observer."
       />
 

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import clsx from "clsx";
-import { ChevronLeft, RotateCw, ShieldQuestion, Telescope, X } from "lucide-react";
+import { BookOpen, ChevronLeft, RotateCw, ShieldQuestion, Telescope, X } from "lucide-react";
 import { APPS_NAV_IDS, NAV_GROUPS, navGroupsForTrack } from "@/lib/nav";
 import { FIRST_RUN_PATH, type FirstRunResponse } from "@/lib/firstRun";
 import { useApi } from "@/lib/useApi";
@@ -352,6 +352,23 @@ export function Sidebar({
             </div>
           ))}
         </nav>
+        {/* Guide (T23b): the dashboard guide, a plain same-origin page the
+            server serves from the embed (guide-site/dashboard.md), not an
+            SPA route, so a full page load. */}
+        <Tooltip content="Guide: the dashboard step by step" side="right">
+          <a
+            href="/guide/"
+            className={clsx(
+              "flex items-center gap-2 border-t border-line-1 px-3 py-2 text-[12px] text-fg-2 transition-colors hover:bg-bg-2 hover:text-fg-1",
+              collapsed && "lg:justify-center",
+            )}
+          >
+            <span className="grid h-6 w-6 shrink-0 place-items-center">
+              <Icon icon={BookOpen} size={14} />
+            </span>
+            <span className={clsx(collapsed && "lg:hidden", reveal)}>Guide</span>
+          </a>
+        </Tooltip>
         {/* Below sm the top bar gives the theme's room to the page, so the
             theme lives here too; at sm and up the bar carries it. Compact
             is a switch in Settings, Appearance (L-266 item 7). */}

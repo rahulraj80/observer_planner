@@ -104,7 +104,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { id: "plans", label: "Plans & limits", path: "/plans", icon: Hourglass },
       { id: "analysis", label: "Analysis", path: "/analysis", icon: ChartLine },
       { id: "briefing", label: "Briefing", path: "/briefing", icon: Newspaper },
-      { id: "guide", label: "Guide", path: "/guide", icon: BookOpen },
+      { id: "guide", label: "Briefing tour", path: "/briefing-tour", icon: BookOpen },
       { id: "tools", label: "Tools", path: "/tools", icon: Wrench },
       { id: "modelfit", label: "Model Fit", path: "/modelfit", icon: Grid3x3 },
       { id: "apiexplorer", label: "API Explorer", path: "/apiexplorer", icon: Braces },

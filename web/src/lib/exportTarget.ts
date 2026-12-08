@@ -176,7 +176,7 @@ export const EXPORT_ROUTES: readonly ExportRow[] = [
   { path: "/settings", endpoint: "/api/config" },
   // observer_planner fork pages.
   { path: "/briefing", endpoint: "/api/briefing" },
-  { path: "/guide", none: "Nothing to export here: the guide is static help text." },
+  { path: "/briefing-tour", none: "Nothing to export here: the Briefing tour is static help text." },
   { path: "/modelfit", endpoint: "/api/evidence/matrix" },
   { path: "/apiexplorer", none: "Nothing to export here: the API explorer shows each endpoint's own response." },
   { path: "/licenses", endpoint: "/api/license/usage" },
