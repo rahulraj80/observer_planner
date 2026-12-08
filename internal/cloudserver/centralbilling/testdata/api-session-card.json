@@ -1,0 +1,21 @@
+{
+  "name": "api-session-card",
+  "about": "a card session, minted at the provider with the server's key (simulated here)",
+  "client": "node:sb",
+  "method": "POST",
+  "path": "/billing/v1/sessions",
+  "request": {
+    "amountCents": 0,
+    "org": "org_a",
+    "purpose": "card",
+    "returnUrl": "https://sandhold.example/app/#/billing"
+  },
+  "status": 201,
+  "response": {
+    "session": "\u003cses\u003e",
+    "provider": "simulated",
+    "url": "http://127.0.0.1:18310/billing/v1/sessions/\u003cses\u003e/simulated",
+    "testMode": true,
+    "simulated": true
+  }
+}

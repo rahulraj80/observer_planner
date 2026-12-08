@@ -1,0 +1,16 @@
+{
+  "name": "api-account-close",
+  "about": "the org was deleted on the node: its account is closed (its verified-card claims stay)",
+  "client": "node:sb",
+  "method": "POST",
+  "path": "/billing/v1/accounts/close",
+  "request": {
+    "org": "org_a"
+  },
+  "status": 200,
+  "response": {
+    "org": "org_a",
+    "account": "\u003cacc\u003e",
+    "closed": true
+  }
+}

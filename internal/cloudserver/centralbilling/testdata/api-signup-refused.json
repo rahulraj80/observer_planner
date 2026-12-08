@@ -1,0 +1,31 @@
+{
+  "name": "api-signup-refused",
+  "about": "a full address instead of a /24 (400 bad_signal): the client must never send one",
+  "client": "node:sb",
+  "method": "POST",
+  "path": "/billing/v1/accounts/signup",
+  "request": {
+    "acceptances": [
+      {
+        "acceptedAt": "2026-12-06T12:00:00Z",
+        "doc": "terms",
+        "version": "2026-12-06"
+      },
+      {
+        "acceptedAt": "2026-12-06T12:00:00Z",
+        "doc": "dpa",
+        "version": "2026-12-06"
+      }
+    ],
+    "org": "org_a",
+    "signals": {
+      "netPrefix": "203.0.113.7/32",
+      "uaFamily": "chrome/desktop"
+    }
+  },
+  "status": 400,
+  "response": {
+    "code": "bad_signal",
+    "error": "netPrefix is an IPv4 /24 or an IPv6 /48 (a network, never an address): got 203.0.113.7/32"
+  }
+}

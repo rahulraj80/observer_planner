@@ -1,0 +1,34 @@
+{
+  "name": "api-signup-observer",
+  "about": "an Observer sign-up from IPv6 (a /48)",
+  "client": "app:observer-cloud",
+  "method": "POST",
+  "path": "/billing/v1/accounts/signup",
+  "request": {
+    "acceptances": [
+      {
+        "acceptedAt": "2026-12-06T12:00:00Z",
+        "doc": "terms",
+        "version": "2026-12-06"
+      },
+      {
+        "acceptedAt": "2026-12-06T12:00:00Z",
+        "doc": "dpa",
+        "version": "2026-12-06"
+      }
+    ],
+    "org": "obs_1",
+    "signals": {
+      "netPrefix": "2001:db8:1::/48",
+      "uaFamily": "safari/mobile"
+    }
+  },
+  "status": 200,
+  "response": {
+    "org": "obs_1",
+    "account": "\u003cacc\u003e",
+    "recorded": 2,
+    "already": 0,
+    "signals": true
+  }
+}

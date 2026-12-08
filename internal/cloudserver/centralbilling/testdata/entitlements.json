@@ -1,0 +1,175 @@
+{
+  "about": "Signed entitlements (§3, §7): the verdict a node reaches on each with the server's public key (keys.json).",
+  "cases": [
+    {
+      "name": "valid",
+      "about": "may create, $10 left",
+      "envelope": {
+        "payload": "eyJ2IjoxLCJjbGllbnQiOiJub2RlOnNiIiwib3JnIjoib3JnX2EiLCJhY2NvdW50IjoiYWNjX2NvbnRyYWN0IiwiaXNzdWVkIjoiMjAyNi0xMi0wNlQxMjowMDowMFoiLCJleHBpcmVzIjoiMjAyNi0xMi0wNlQxMzowMDowMFoiLCJjcmVkaXRMZWZ0Q2VudHMiOjEwMDAsInBheWluZyI6ZmFsc2UsIm1heUNyZWF0ZSI6dHJ1ZSwidGhyb3R0bGUiOmZhbHNlLCJoZWxkIjpmYWxzZX0=",
+        "keyid": "10d2703ec0d19e602106c70b61febf96",
+        "sig": "XCfzifhO7kX+fI1oCaKVy92lBSopk9abLVuAc2mcN6JuiaBnIAxJy9IozHVT8DfI3h271WeaplfsBcpmiupUAw=="
+      },
+      "client": "node:sb",
+      "org": "org_a",
+      "now": "2026-12-06T12:01:00Z",
+      "expect": "accept",
+      "decoded": {
+        "v": 1,
+        "client": "node:sb",
+        "org": "org_a",
+        "account": "acc_contract",
+        "issued": "2026-12-06T12:00:00Z",
+        "expires": "2026-12-06T13:00:00Z",
+        "creditLeftCents": 1000,
+        "paying": false,
+        "mayCreate": true,
+        "throttle": false,
+        "held": false
+      }
+    },
+    {
+      "name": "held",
+      "about": "held by an operator: may not create, with the reason",
+      "envelope": {
+        "payload": "eyJ2IjoxLCJjbGllbnQiOiJub2RlOnNiIiwib3JnIjoib3JnX2EiLCJhY2NvdW50IjoiYWNjX2NvbnRyYWN0IiwiaXNzdWVkIjoiMjAyNi0xMi0wNlQxMjowMDowMFoiLCJleHBpcmVzIjoiMjAyNi0xMi0wNlQxMzowMDowMFoiLCJjcmVkaXRMZWZ0Q2VudHMiOjEwMDAsInBheWluZyI6ZmFsc2UsIm1heUNyZWF0ZSI6ZmFsc2UsInRocm90dGxlIjpmYWxzZSwiaGVsZCI6dHJ1ZSwicmVhc29uIjoiaGVsZCBieSBiaWxsaW5nOiBsaXZlIGNoZWNrIn0=",
+        "keyid": "10d2703ec0d19e602106c70b61febf96",
+        "sig": "S5RvMbHHmI5zy/jrVAOAyYVoqrVEQi+9VXaFJrLrQrdSmqODuaIfpEfKYxZJAciU+Xevg3xGIzuCRZtD85uKBw=="
+      },
+      "client": "node:sb",
+      "org": "org_a",
+      "now": "2026-12-06T12:00:00Z",
+      "expect": "accept",
+      "decoded": {
+        "v": 1,
+        "client": "node:sb",
+        "org": "org_a",
+        "account": "acc_contract",
+        "issued": "2026-12-06T12:00:00Z",
+        "expires": "2026-12-06T13:00:00Z",
+        "creditLeftCents": 1000,
+        "paying": false,
+        "mayCreate": false,
+        "throttle": false,
+        "held": true,
+        "reason": "held by billing: live check"
+      }
+    },
+    {
+      "name": "paying",
+      "about": "a checked card on file: may create below zero",
+      "envelope": {
+        "payload": "eyJ2IjoxLCJjbGllbnQiOiJub2RlOnNiIiwib3JnIjoib3JnX2EiLCJhY2NvdW50IjoiYWNjX2NvbnRyYWN0IiwiaXNzdWVkIjoiMjAyNi0xMi0wNlQxMjowMDowMFoiLCJleHBpcmVzIjoiMjAyNi0xMi0wNlQxMzowMDowMFoiLCJjcmVkaXRMZWZ0Q2VudHMiOi0yNTAsInBheWluZyI6dHJ1ZSwibWF5Q3JlYXRlIjp0cnVlLCJ0aHJvdHRsZSI6ZmFsc2UsImhlbGQiOmZhbHNlfQ==",
+        "keyid": "10d2703ec0d19e602106c70b61febf96",
+        "sig": "2hRX5Xzg6pSB85Z9A/GhGV91cRVvQvZh6jxQBlWv/YGxcRgi805QCcpoUrfc/AtY7Ggi4aE2uwt9434bk+YdAw=="
+      },
+      "client": "node:sb",
+      "org": "org_a",
+      "now": "2026-12-06T12:00:00Z",
+      "expect": "accept",
+      "decoded": {
+        "v": 1,
+        "client": "node:sb",
+        "org": "org_a",
+        "account": "acc_contract",
+        "issued": "2026-12-06T12:00:00Z",
+        "expires": "2026-12-06T13:00:00Z",
+        "creditLeftCents": -250,
+        "paying": true,
+        "mayCreate": true,
+        "throttle": false,
+        "held": false
+      }
+    },
+    {
+      "name": "expired",
+      "about": "at its expiry: expired (the node's grace reads the decoded entitlement)",
+      "envelope": {
+        "payload": "eyJ2IjoxLCJjbGllbnQiOiJub2RlOnNiIiwib3JnIjoib3JnX2EiLCJhY2NvdW50IjoiYWNjX2NvbnRyYWN0IiwiaXNzdWVkIjoiMjAyNi0xMi0wNlQxMjowMDowMFoiLCJleHBpcmVzIjoiMjAyNi0xMi0wNlQxMzowMDowMFoiLCJjcmVkaXRMZWZ0Q2VudHMiOjEwMDAsInBheWluZyI6ZmFsc2UsIm1heUNyZWF0ZSI6dHJ1ZSwidGhyb3R0bGUiOmZhbHNlLCJoZWxkIjpmYWxzZX0=",
+        "keyid": "10d2703ec0d19e602106c70b61febf96",
+        "sig": "XCfzifhO7kX+fI1oCaKVy92lBSopk9abLVuAc2mcN6JuiaBnIAxJy9IozHVT8DfI3h271WeaplfsBcpmiupUAw=="
+      },
+      "client": "node:sb",
+      "org": "org_a",
+      "now": "2026-12-06T13:00:00Z",
+      "expect": "expired",
+      "decoded": {
+        "v": 1,
+        "client": "node:sb",
+        "org": "org_a",
+        "account": "acc_contract",
+        "issued": "2026-12-06T12:00:00Z",
+        "expires": "2026-12-06T13:00:00Z",
+        "creditLeftCents": 1000,
+        "paying": false,
+        "mayCreate": true,
+        "throttle": false,
+        "held": false
+      }
+    },
+    {
+      "name": "other-org",
+      "about": "an entitlement of another org",
+      "envelope": {
+        "payload": "eyJ2IjoxLCJjbGllbnQiOiJub2RlOnNiIiwib3JnIjoib3JnX2EiLCJhY2NvdW50IjoiYWNjX2NvbnRyYWN0IiwiaXNzdWVkIjoiMjAyNi0xMi0wNlQxMjowMDowMFoiLCJleHBpcmVzIjoiMjAyNi0xMi0wNlQxMzowMDowMFoiLCJjcmVkaXRMZWZ0Q2VudHMiOjEwMDAsInBheWluZyI6ZmFsc2UsIm1heUNyZWF0ZSI6dHJ1ZSwidGhyb3R0bGUiOmZhbHNlLCJoZWxkIjpmYWxzZX0=",
+        "keyid": "10d2703ec0d19e602106c70b61febf96",
+        "sig": "XCfzifhO7kX+fI1oCaKVy92lBSopk9abLVuAc2mcN6JuiaBnIAxJy9IozHVT8DfI3h271WeaplfsBcpmiupUAw=="
+      },
+      "client": "node:sb",
+      "org": "org_b",
+      "now": "2026-12-06T12:00:00Z",
+      "expect": "other_org"
+    },
+    {
+      "name": "other-client",
+      "about": "an entitlement of another client",
+      "envelope": {
+        "payload": "eyJ2IjoxLCJjbGllbnQiOiJub2RlOnNiIiwib3JnIjoib3JnX2EiLCJhY2NvdW50IjoiYWNjX2NvbnRyYWN0IiwiaXNzdWVkIjoiMjAyNi0xMi0wNlQxMjowMDowMFoiLCJleHBpcmVzIjoiMjAyNi0xMi0wNlQxMzowMDowMFoiLCJjcmVkaXRMZWZ0Q2VudHMiOjEwMDAsInBheWluZyI6ZmFsc2UsIm1heUNyZWF0ZSI6dHJ1ZSwidGhyb3R0bGUiOmZhbHNlLCJoZWxkIjpmYWxzZX0=",
+        "keyid": "10d2703ec0d19e602106c70b61febf96",
+        "sig": "XCfzifhO7kX+fI1oCaKVy92lBSopk9abLVuAc2mcN6JuiaBnIAxJy9IozHVT8DfI3h271WeaplfsBcpmiupUAw=="
+      },
+      "client": "node:two",
+      "org": "org_a",
+      "now": "2026-12-06T12:00:00Z",
+      "expect": "other_client"
+    },
+    {
+      "name": "other-key",
+      "about": "signed by a key that is not the server's",
+      "envelope": {
+        "payload": "eyJ2IjoxLCJjbGllbnQiOiJub2RlOnNiIiwib3JnIjoib3JnX2EiLCJhY2NvdW50IjoiYWNjX2NvbnRyYWN0IiwiaXNzdWVkIjoiMjAyNi0xMi0wNlQxMjowMDowMFoiLCJleHBpcmVzIjoiMjAyNi0xMi0wNlQxMzowMDowMFoiLCJjcmVkaXRMZWZ0Q2VudHMiOjEwMDAsInBheWluZyI6ZmFsc2UsIm1heUNyZWF0ZSI6dHJ1ZSwidGhyb3R0bGUiOmZhbHNlLCJoZWxkIjpmYWxzZX0=",
+        "keyid": "218c7138f538c0e3c86a85dc08cb927f",
+        "sig": "h9Uu8fNqP48l8Fu9jb7S0m9PbQq9IXVAAb9aKpJ6qtHv17JZa7We9mYBXfMrZYWz8y53Z6wUJMiQoC0uj2y3AQ=="
+      },
+      "client": "node:sb",
+      "org": "org_a",
+      "now": "2026-12-06T12:00:00Z",
+      "expect": "unknown_key"
+    },
+    {
+      "name": "tampered",
+      "about": "the payload changed after signing",
+      "envelope": {
+        "payload": "eyJ2IjoxLCJjbGllbnQiOiJub2RlOnNiIiwib3JnIjoib3JnX2EiLCJhY2NvdW50IjoiYWNjX2NvbnRyYWN0IiwiaXNzdWVkIjoiMjAyNi0xMi0wNlQxMjowMDowMFoiLCJleHBpcmVzIjoiMjAyNi0xMi0wNlQxMzowMDowMFoiLCJjcmVkaXRMZWZ0Q2VudHMiOjkwMDAsInBheWluZyI6ZmFsc2UsIm1heUNyZWF0ZSI6dHJ1ZSwidGhyb3R0bGUiOmZhbHNlLCJoZWxkIjpmYWxzZX0=",
+        "keyid": "10d2703ec0d19e602106c70b61febf96",
+        "sig": "XCfzifhO7kX+fI1oCaKVy92lBSopk9abLVuAc2mcN6JuiaBnIAxJy9IozHVT8DfI3h271WeaplfsBcpmiupUAw=="
+      },
+      "client": "node:sb",
+      "org": "org_a",
+      "now": "2026-12-06T12:00:00Z",
+      "expect": "bad_signature"
+    },
+    {
+      "name": "version-2",
+      "about": "a version this code does not read",
+      "envelope": {
+        "payload": "eyJ2IjoyLCJjbGllbnQiOiJub2RlOnNiIiwib3JnIjoib3JnX2EiLCJhY2NvdW50IjoiYWNjX2NvbnRyYWN0IiwiaXNzdWVkIjoiMjAyNi0xMi0wNlQxMjowMDowMFoiLCJleHBpcmVzIjoiMjAyNi0xMi0wNlQxMzowMDowMFoiLCJjcmVkaXRMZWZ0Q2VudHMiOjEwMDAsInBheWluZyI6ZmFsc2UsIm1heUNyZWF0ZSI6dHJ1ZSwidGhyb3R0bGUiOmZhbHNlLCJoZWxkIjpmYWxzZX0=",
+        "keyid": "10d2703ec0d19e602106c70b61febf96",
+        "sig": "MSS+a4rRirewp/mpL69gZtYiFVV3HusDLmOeTc+z908nSzMtZbgRa+FJHgqMHV1vZU9RxV9VKhXxVcAEqG1zBw=="
+      },
+      "client": "node:sb",
+      "org": "org_a",
+      "now": "2026-12-06T12:00:00Z",
+      "expect": "unknown_version"
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "name": "api-seats",
+  "about": "Observer seats (shadow mode)",
+  "client": "app:observer-cloud",
+  "method": "POST",
+  "path": "/billing/v1/seats",
+  "request": {
+    "org": "obs_1",
+    "plan": "team",
+    "seats": 5
+  },
+  "status": 200,
+  "response": {}
+}

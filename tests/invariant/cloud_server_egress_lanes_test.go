@@ -72,6 +72,12 @@ var cloudEgressLanes = []cloudEgressLane{
 		Gate:     "SBCI_HOSTAPI_HOSTS_FILE (unset: off) plus the document signer's host-API key",
 	},
 	{
+		ID: "cloud.centralbilling", Pkg: "internal/cloudserver/centralbilling", Kind: egressRemote,
+		Reaches:  "SandHold's billing service client API at SBCI_CENTRAL_BILLING_URL (signed requests; answers verified against the service's entitlement key)",
+		Triggers: []cloudEgressTrigger{cloudTrigOperator},
+		Gate:     "SBCI_CENTRAL_BILLING_URL (unset: off); only `observer-cloud central-billing check` calls it in this fork",
+	},
+	{
 		ID: "cloud.anthropic", Pkg: "internal/cloudserver/anthropic", Kind: egressRemote,
 		Reaches:  "the Anthropic Messages API for session enrichment and project digests",
 		Triggers: []cloudEgressTrigger{cloudTrigJob, cloudTrigOperator},

@@ -1,0 +1,17 @@
+{
+  "name": "api-account-close-again",
+  "about": "the same close again (a retry after a lost answer): 200, already",
+  "client": "node:sb",
+  "method": "POST",
+  "path": "/billing/v1/accounts/close",
+  "request": {
+    "org": "org_a"
+  },
+  "status": 200,
+  "response": {
+    "org": "org_a",
+    "account": "\u003cacc\u003e",
+    "closed": true,
+    "already": true
+  }
+}

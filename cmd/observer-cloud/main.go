@@ -68,6 +68,7 @@ func newRootCmd() *cobra.Command {
 	root.AddCommand(newTierCmd())      // R-AI1: enrichment tiers (platform configuration)
 	root.AddCommand(newDeletionsCmd()) // M6.9 / M7a.1: deletion status, dry run, resume
 	root.AddCommand(newMigratePersonalCmd())
+	root.AddCommand(newCentralBillingCmd()) // T13 B1: SandHold billing client (flag, off by default)
 	return root
 }
 

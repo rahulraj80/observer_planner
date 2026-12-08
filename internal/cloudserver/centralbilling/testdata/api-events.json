@@ -1,0 +1,37 @@
+{
+  "name": "api-events",
+  "about": "the client's feed after the card was saved",
+  "client": "node:sb",
+  "method": "GET",
+  "path": "/billing/v1/events?after=0\u0026limit=100",
+  "status": 200,
+  "response": {
+    "events": [
+      {
+        "seq": 1,
+        "org": "org_a",
+        "type": "card.saved",
+        "at": "2026-12-06T12:01:00Z",
+        "data": {
+          "brand": "visa",
+          "checkRef": "test-card",
+          "checked": true,
+          "exp": "12/2029",
+          "fingerprint": "fp_test_1e42f20d8ab910440a2c5d30",
+          "fingerprintKind": "test",
+          "last4": "3184",
+          "pm": "\u003cbpm\u003e",
+          "testCard": true
+        }
+      },
+      {
+        "seq": 2,
+        "org": "org_a",
+        "type": "entitlement.changed",
+        "at": "2026-12-06T12:01:00Z",
+        "data": {}
+      }
+    ],
+    "next": 2
+  }
+}

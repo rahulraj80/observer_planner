@@ -1,0 +1,12 @@
+{
+  "about": "TEST ONLY keys: seed = sha256(\"sandhold-billing-contract-test-only:\" + name). Nothing may trust them.",
+  "clients": {
+    "app:observer-cloud": "gGI0MYNY/b8CiEETnm++viS2RpTkyA8gOHbly/gng1w=",
+    "node:sb": "AHpxXMuFRPmdyeJ3IjgH7vc8acsIKLOPJMgk/BvNMCk=",
+    "node:two": "uuZ8JFZmp4Y5083zLorrwtlSt0VUqE1v4OjFw+WAbiU="
+  },
+  "server": {
+    "keyid": "10d2703ec0d19e602106c70b61febf96",
+    "publicKey": "853TN8SbaRv0fmxe6jGUNFpVus11vzaLBO06pJLdhWw="
+  }
+}

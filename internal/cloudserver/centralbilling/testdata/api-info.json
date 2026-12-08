@@ -1,0 +1,17 @@
+{
+  "name": "api-info",
+  "about": "what the service is: provider, test mode, whether charges are simulated",
+  "client": "node:sb",
+  "method": "GET",
+  "path": "/billing/v1/info",
+  "status": 200,
+  "response": {
+    "provider": "simulated",
+    "label": "Simulated",
+    "testMode": true,
+    "simulated": true,
+    "instant": false,
+    "entitlementTtl": "1h0m0s",
+    "keyid": "10d2703ec0d19e602106c70b61febf96"
+  }
+}

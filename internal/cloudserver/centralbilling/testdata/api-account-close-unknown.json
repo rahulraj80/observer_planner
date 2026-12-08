@@ -1,0 +1,16 @@
+{
+  "name": "api-account-close-unknown",
+  "about": "an org the service never heard of (deleted before upstream mode): 200, unknown, nothing to close",
+  "client": "node:sb",
+  "method": "POST",
+  "path": "/billing/v1/accounts/close",
+  "request": {
+    "org": "org_gone"
+  },
+  "status": 200,
+  "response": {
+    "org": "org_gone",
+    "closed": false,
+    "unknown": true
+  }
+}
