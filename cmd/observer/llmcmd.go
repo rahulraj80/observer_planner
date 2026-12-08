@@ -71,24 +71,20 @@ func newLLMListCmd() *cobra.Command {
 				return err
 			}
 			out := cmd.OutOrStdout()
-			conns := cfg.LLM.ToConnections()
-			if len(conns) == 0 {
+			rows := llmConnectionRows(cfg)
+			if len(rows) == 0 {
 				fmt.Fprintln(out, "no LLM analysis connections configured (config: "+path+")")
 				fmt.Fprintln(out, "hint: run `observer llm setup` to auto-discover a local Ollama/vLLM server, or `observer llm add`.")
 				return nil
 			}
 			fmt.Fprintf(out, "%-20s %-18s %-8s %-14s %-12s %s\n", "ID", "KIND", "ENABLED", "MODEL", "ROLES", "BASE_URL")
-			for _, c := range conns {
+			for _, c := range rows {
 				roles := "all"
-				if len(c.TaskRoles) > 0 {
-					parts := make([]string, 0, len(c.TaskRoles))
-					for _, r := range c.TaskRoles {
-						parts = append(parts, string(r))
-					}
-					roles = strings.Join(parts, ",")
+				if len(c.Roles) > 0 {
+					roles = strings.Join(c.Roles, ",")
 				}
 				suffix := ""
-				if c.Remote() && !c.AllowRemote {
+				if c.Inert {
 					suffix = " (inert: allow_remote off)"
 				}
 				fmt.Fprintf(out, "%-20s %-18s %-8v %-14s %-12s %s%s\n", c.ID, c.Kind, c.Enabled, c.DefaultModel, roles, c.BaseURL, suffix)
@@ -240,11 +236,7 @@ func newLLMRemoveCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, ok := cfg.LLM.Connections[id]; !ok {
-				return fmt.Errorf("no connection %q - nothing removed", id)
-			}
-			delete(cfg.LLM.Connections, id)
-			if err := config.WriteToml(path, cfg); err != nil {
+			if err := llmRemoveConnection(path, cfg, id); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "removed %q (config: %s)\n", id, path)
@@ -277,44 +269,21 @@ func newLLMSetupCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			ctx, cancel := context.WithTimeout(cmd.Context(), 30*time.Second)
 			defer cancel()
-			servers := probeLocalModelServers(ctx)
-			if len(servers) == 0 {
+			res, err := llmSetupLocal(ctx, path, cfg)
+			if err != nil {
+				return err
+			}
+			if len(res.Found) == 0 {
 				fmt.Fprintln(out, "no reachable local model server found (tried 127.0.0.1:11434 and 127.0.0.1:8000).")
 				fmt.Fprintln(out, "start Ollama (`ollama serve`), then re-run `observer llm setup`, or add one manually:")
 				fmt.Fprintln(out, "  observer llm add --id local-ollama --kind local_openai_compat --base-url http://127.0.0.1:11434/v1")
 				return nil
 			}
-			if cfg.LLM.Connections == nil {
-				cfg.LLM.Connections = map[string]config.LLMConnectionConfig{}
+			for _, id := range res.Existing {
+				fmt.Fprintf(out, "%s already configured - leaving as-is\n", id)
 			}
-			for _, srv := range servers {
-				id := slugFromURL(srv.BaseURL)
-				if _, exists := cfg.LLM.Connections[id]; exists {
-					fmt.Fprintf(out, "%s already configured - leaving as-is\n", id)
-					continue
-				}
-				conn := config.LLMConnectionConfig{
-					Name:    srv.Label,
-					Kind:    string(llmconn.KindLocalOpenAI),
-					BaseURL: srv.BaseURL,
-					Enabled: true,
-				}
-				// Discover the model list + a default from the running server.
-				if h, models := llmconn.NewClient(llmconn.Connection{
-					Kind:    llmconn.KindLocalOpenAI,
-					BaseURL: srv.BaseURL,
-				}, "").Test(ctx); h.OK && len(models) > 0 {
-					conn.Models = models
-					conn.DefaultModel = models[0]
-				}
-				cfg.LLM.Connections[id] = conn
-				fmt.Fprintf(out, "added %s (%s) - default model %q\n", id, srv.Label, conn.DefaultModel)
-			}
-			if err := config.Validate(cfg); err != nil {
-				return fmt.Errorf("refusing to save: %w", err)
-			}
-			if err := config.WriteToml(path, cfg); err != nil {
-				return err
+			for _, a := range res.Added {
+				fmt.Fprintf(out, "added %s (%s) - default model %q\n", a.ID, a.Label, a.DefaultModel)
 			}
 			fmt.Fprintf(out, "saved (config: %s)\n", path)
 			if pokeReload() {
@@ -327,6 +296,116 @@ func newLLMSetupCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&configPath, "config", "", "Path to config.toml (defaults to ~/.observer/config.toml)")
 	return cmd
+}
+
+// llmConnRow is one connection as `observer llm list` prints it and GET
+// /api/config/llm/connections serves it: names and flags only. A key is
+// never part of it (config holds an env var NAME or a keychain LABEL), and
+// the extra headers, which may carry a credential, are left out.
+type llmConnRow struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Kind         string   `json:"kind"`
+	Enabled      bool     `json:"enabled"`
+	DefaultModel string   `json:"default_model"`
+	Roles        []string `json:"roles"`
+	BaseURL      string   `json:"base_url"`
+	Remote       bool     `json:"remote"`
+	Inert        bool     `json:"inert"`
+	HasKeyRef    bool     `json:"has_key_ref"`
+}
+
+// llmConnectionRows lists the configured connections (`observer llm list`).
+func llmConnectionRows(cfg config.Config) []llmConnRow {
+	conns := cfg.LLM.ToConnections()
+	out := make([]llmConnRow, 0, len(conns))
+	for _, c := range conns {
+		roles := make([]string, 0, len(c.TaskRoles))
+		for _, r := range c.TaskRoles {
+			roles = append(roles, string(r))
+		}
+		out = append(out, llmConnRow{
+			ID: c.ID, Name: c.Name, Kind: string(c.Kind), Enabled: c.Enabled,
+			DefaultModel: c.DefaultModel, Roles: roles, BaseURL: c.BaseURL,
+			Remote: c.Remote(), Inert: c.Remote() && !c.AllowRemote,
+			HasKeyRef: c.APIKeyEnv != "" || c.APIKeyKeychain != "",
+		})
+	}
+	return out
+}
+
+// llmRemoveConnection deletes one connection from config.toml (`observer
+// llm remove`). A keychain entry the connection named stays where it is, as
+// the verb leaves it.
+func llmRemoveConnection(path string, cfg config.Config, id string) error {
+	if _, ok := cfg.LLM.Connections[id]; !ok {
+		return fmt.Errorf("no connection %q - nothing removed", id)
+	}
+	delete(cfg.LLM.Connections, id)
+	return config.WriteToml(path, cfg)
+}
+
+// llmSetupAdded is one connection `observer llm setup` added.
+type llmSetupAdded struct {
+	ID           string `json:"id"`
+	Label        string `json:"label"`
+	BaseURL      string `json:"base_url"`
+	DefaultModel string `json:"default_model"`
+}
+
+// llmSetupResult is what `observer llm setup` did.
+type llmSetupResult struct {
+	Found    []string        `json:"found"`    // base URLs of the reachable local servers
+	Added    []llmSetupAdded `json:"added"`    // connections written
+	Existing []string        `json:"existing"` // ids already configured, left as they are
+	Saved    bool            `json:"saved"`
+}
+
+// llmSetupLocal probes the local model servers (Ollama 11434, vLLM/llama.cpp
+// 8000) and adds a keyless loopback connection for each new one, with its
+// model list (`observer llm setup`). It never touches a remote provider and
+// never takes a key. Nothing found: nothing is written.
+func llmSetupLocal(ctx context.Context, path string, cfg config.Config) (llmSetupResult, error) {
+	res := llmSetupResult{Found: []string{}, Added: []llmSetupAdded{}, Existing: []string{}}
+	servers := probeLocalModelServers(ctx)
+	if len(servers) == 0 {
+		return res, nil
+	}
+	if cfg.LLM.Connections == nil {
+		cfg.LLM.Connections = map[string]config.LLMConnectionConfig{}
+	}
+	for _, srv := range servers {
+		res.Found = append(res.Found, srv.BaseURL)
+		id := slugFromURL(srv.BaseURL)
+		if _, exists := cfg.LLM.Connections[id]; exists {
+			res.Existing = append(res.Existing, id)
+			continue
+		}
+		conn := config.LLMConnectionConfig{
+			Name:    srv.Label,
+			Kind:    string(llmconn.KindLocalOpenAI),
+			BaseURL: srv.BaseURL,
+			Enabled: true,
+		}
+		// Discover the model list + a default from the running server.
+		if h, models := llmconn.NewClient(llmconn.Connection{
+			Kind:    llmconn.KindLocalOpenAI,
+			BaseURL: srv.BaseURL,
+		}, "").Test(ctx); h.OK && len(models) > 0 {
+			conn.Models = models
+			conn.DefaultModel = models[0]
+		}
+		cfg.LLM.Connections[id] = conn
+		res.Added = append(res.Added, llmSetupAdded{ID: id, Label: srv.Label, BaseURL: srv.BaseURL, DefaultModel: conn.DefaultModel})
+	}
+	if err := config.Validate(cfg); err != nil {
+		return res, fmt.Errorf("refusing to save: %w", err)
+	}
+	if err := config.WriteToml(path, cfg); err != nil {
+		return res, err
+	}
+	res.Saved = true
+	return res, nil
 }
 
 // findLLMConnection looks up a connection by id from the converted list.
