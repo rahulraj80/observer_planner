@@ -13,7 +13,7 @@ body.guide-page{margin:0;background:#f7f8fa}
 .guide .g-step{background:var(--g-card);border:1px solid var(--g-line);border-radius:12px;padding:16px;margin:16px 0}
 .guide .g-path{font-family:ui-monospace,monospace;font-size:.85rem;color:var(--g-muted);word-break:break-word}
 .guide .g-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:.6em 0}
-.guide .g-grid b{display:block;font-size:.78rem;text-transform:uppercase;letter-spacing:.04em;color:var(--g-muted)}
+.guide .g-grid>div>b:first-child{display:block;font-size:.78rem;text-transform:uppercase;letter-spacing:.04em;color:var(--g-muted)}
 .guide figure{margin:12px 0 0}.guide figure img{display:block;max-width:100%;height:auto;border:1px solid var(--g-line);border-radius:8px}
 .guide figure.g-narrow{max-width:390px}
 .guide figcaption{font-size:.85rem;color:var(--g-muted);margin-top:4px}
