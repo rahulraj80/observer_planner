@@ -772,12 +772,15 @@ func (g *gen) writeSession(ctx context.Context, s *sessionInfo, withRouter bool)
 	var tokens []models.TokenEvent
 	for i, t := range s.turns {
 		if t.http > 0 {
+			// An upstream error carries the model the request asked for, as
+			// the proxy records it (T28b: an empty model here gave the
+			// Health errors table rows with no model name).
 			if _, err := g.st.InsertAPITurn(ctx, models.APITurn{
 				SessionID:       s.id,
 				ProjectID:       pid,
 				Timestamp:       t.ts,
 				Provider:        providerFor(t.model),
-				Model:           "",
+				Model:           t.model,
 				RequestID:       "seedreq-" + s.id + "-" + strconv.Itoa(i),
 				HTTPStatus:      t.http,
 				ErrorClass:      t.errClass,

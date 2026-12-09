@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Card, Select } from "@/components/primitives";
 import { useApi } from "@/lib/useApi";
 import { fmtInt, fmtPct, fmtUSD } from "@/lib/format";
+import { modelLabel } from "@/lib/modelLabel";
 import {
   REPORT_CACHE_PATH,
   REPORT_ERRORS_PATH,
@@ -62,7 +63,7 @@ export function ReportsCard() {
               <tbody>
                 {lat.map((c) => (
                   <tr key={`${c.model}|${c.provider}|${c.kind}`} className="border-t border-line-2">
-                    <td className={`${td} font-mono`}>{c.model}</td>
+                    <td className={`${td} font-mono`}>{modelLabel(c.model)}</td>
                     <td className={td}>{c.kind}</td>
                     <td className={td}>{fmtInt(c.turns)}</td>
                     <td className={td}>
@@ -98,7 +99,7 @@ export function ReportsCard() {
               <tbody>
                 {errs.map((c) => (
                   <tr key={`${c.model}|${c.provider}|${c.kind}`} className="border-t border-line-2">
-                    <td className={`${td} font-mono`}>{c.model}</td>
+                    <td className={`${td} font-mono`}>{modelLabel(c.model)}</td>
                     <td className={td}>{c.kind}</td>
                     <td className={td}>{fmtInt(c.turns)}</td>
                     <td className={td}>{fmtInt(c.error_count)}</td>
@@ -132,7 +133,7 @@ export function ReportsCard() {
               <tbody>
                 {saved.map((c) => (
                   <tr key={`${c.model}|${c.provider}`} className="border-t border-line-2">
-                    <td className={`${td} font-mono`}>{c.model}</td>
+                    <td className={`${td} font-mono`}>{modelLabel(c.model)}</td>
                     <td className={td}>{fmtInt(c.turns)}</td>
                     <td className={td}>{fmtUSD(c.savings_usd)}</td>
                     <td className={td}>{fmtInt(c.cache_read_tokens)}</td>

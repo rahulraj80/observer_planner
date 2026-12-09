@@ -61,6 +61,19 @@ func TestSeedWritesFKOrderedActivity(t *testing.T) {
 			sessions, res.Sessions, apiturns, res.APITurns, tokens, res.TokenEvents, actions, res.Actions)
 	}
 
+	// Error turns name the model they asked for, as the proxy records them
+	// (T28b: the Health errors table showed rows with no model name).
+	var noModel, errTurns int
+	if err := database.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_turns WHERE model = '' OR model IS NULL`).Scan(&noModel); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.QueryRowContext(ctx, `SELECT COUNT(*) FROM api_turns WHERE error_class != ''`).Scan(&errTurns); err != nil {
+		t.Fatal(err)
+	}
+	if noModel != 0 || errTurns == 0 {
+		t.Errorf("api_turns without a model: %d (error turns %d), want 0 and some", noModel, errTurns)
+	}
+
 	// Every seeded model must be priceable by the engine the briefing/cost
 	// surfaces use, otherwise recorded-0 rows price to $0 and no opportunity
 	// card can compute savings.
