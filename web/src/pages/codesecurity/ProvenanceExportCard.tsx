@@ -9,7 +9,8 @@ import { PROVENANCE_EXPORT_PATH, isAbsPath, saveText, twinError, type Provenance
 // does not verify is refused. With "write git notes" (git-ai only) each log
 // is also written as a git note under refs/notes/ai, only in a repository
 // with the notes consent and never over an existing note. The output is
-// saved as a file; nothing is sent anywhere.
+// saved as a file on this machine; the export makes no network call of its
+// own.
 //
 // Working surface: calm register, zero delight elements.
 
