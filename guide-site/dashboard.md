@@ -9,7 +9,7 @@ sources: README.md, ADDING_BRIEFING_PLANNER.md
 home: /|← Back to the dashboard
 ---
 
-**Current as of 2026-12-09, build 8ca11e6689.**
+**Current as of 2026-12-09, build b79b4b9d67.**
 
 The dashboard, page by page: what each page is for, why you use it, what it looks like, and the same from a terminal. This is the individual build of Observer: one person, one machine, no account needed. It has the Daily Briefing and its tour; it has no organization console, and the AI Apps pages are not part of this edition. The pictures come from a test machine filled with sample data (`observer demoseed`); names, paths and numbers are examples. This page is built from `guide-site/dashboard.md` in the repo by `guide-site/build.py`.
 
