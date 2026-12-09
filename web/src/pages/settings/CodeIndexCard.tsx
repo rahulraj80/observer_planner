@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { HelpTooltip } from "@shared/primitives/HelpTooltip";
 import { ArchiveRestore, EyeOff, RefreshCw, Trash2 } from "lucide-react";
 import { Button, ChartShell, ConfirmButton, CopyOnClick, Table, confirmDialog } from "@/components/primitives";
 import { apiReason } from "@/lib/api";
@@ -158,10 +159,11 @@ export function CodeIndexCard() {
               Removed {ignoreLine.deleted.length} project index(es) under {ignoreLine.root}.
             </p>
             {ignoreLine.already_ignored ? (
-              <p>It is already covered by [codeintel].ignore_paths. Nothing to add.</p>
+              <p>It is already in the code index ignore list. Nothing to add.</p>
             ) : (
               <p>
-                To keep it out, add this under [codeintel] in {ignoreLine.config_file}:{" "}
+                To keep it out, add this line to the code index section of {ignoreLine.config_file}
+                <HelpTooltip technical subject="the code index ignore list" content="[codeintel] ignore_paths" className="ml-1 align-middle" />:{" "}
                 <CopyOnClick value={ignoreLine.ignore_line ?? ""}>
                   <code className="font-mono">{ignoreLine.ignore_line}</code>
                 </CopyOnClick>

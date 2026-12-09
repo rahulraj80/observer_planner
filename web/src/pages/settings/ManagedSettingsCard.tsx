@@ -16,12 +16,12 @@ type Opt = { key: string; label: string; providers: string[] };
 
 const SWITCHES: Opt[] = [
   { key: "no_mcp", label: "Leave out the MCP pin", providers: ["claude-code", "codex", "cortex-code"] },
-  { key: "exclusive_mcp", label: "Take exclusive MCP control (managed-mcp.json)", providers: ["claude-code"] },
+  { key: "exclusive_mcp", label: "Take exclusive MCP control (the managed MCP file)", providers: ["claude-code"] },
   { key: "no_telemetry", label: "Leave out the telemetry block", providers: ["claude-code"] },
   { key: "no_proxy_route", label: "Leave out the proxy route", providers: ["codex"] },
   { key: "enforce_managed_hooks", label: "Enforce managed hooks only", providers: ["codex"] },
   { key: "enforce_proxy_provider", label: "Enforce the proxy as model provider", providers: ["codex"] },
-  { key: "print_mdm_base64", label: "Also print requirements.toml as MDM base64", providers: ["codex"] },
+  { key: "print_mdm_base64", label: "Also print the Codex requirements file as MDM base64", providers: ["codex"] },
   { key: "include_content", label: "Export prompts and responses", providers: ["ibm-bob"] },
   { key: "all_os", label: "Every OS", providers: ["cursor", "devin"] },
 ];

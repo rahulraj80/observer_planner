@@ -49,7 +49,7 @@ export function ConfigMigrateCard() {
 
   const needed = migrateNeeded(p);
   return (
-    <Card id="settings-config-migrate" title="Settings file format" sub="Renames old setting names in config.toml to their current names. Your values and comments are kept.">
+    <Card id="settings-config-migrate" title="Settings file format" sub="Renames old setting names in your settings file to their current names. Your values and comments are kept.">
       <div className="space-y-2 text-[12px]">
         {!p.exists && <p className="text-fg-2">There is no settings file yet at <code className="break-all font-mono">{p.path}</code>. Nothing to update.</p>}
         {p.exists && p.skipped && <p className="text-fg-2">Cannot update safely: {p.skip_reason}</p>}
@@ -69,7 +69,7 @@ export function ConfigMigrateCard() {
               variant="primary"
               loading={busy}
               confirmLabel="Click again to update"
-              armedNote="Writes config.toml (a backup goes to config.toml.bak first)."
+              armedNote="Writes your settings file (a .bak backup copy is saved next to it first)."
               onConfirm={() => void migrate()}
             >
               Update the file

@@ -79,7 +79,7 @@ export function ProjectToolsCard({ projects }: { projects: SecurityProject[] }) 
                     .map(([c, n]) => `${c} ${n}`)
                     .join(", ")}`}
                 .{lic.capped && " The walk stopped at a cap: some files were not read."}
-                {!lic.policy_active && " No licence policy is set ([security.licenses]): nothing is flagged."}
+                {!lic.policy_active && " No licence policy is set, so nothing is flagged."}
                 {lic.recorded && " Findings recorded."}
               </p>
               {flagged.length > 0 && (
@@ -115,7 +115,7 @@ export function ProjectToolsCard({ projects }: { projects: SecurityProject[] }) 
             label="SBOM file"
             help="A CycloneDX (1.4 to 1.6) or SPDX 2.x JSON file another tool wrote. Findings are stored against the project above."
             mono
-            placeholder="/path/to/sbom.json"
+            placeholder="Path to an SBOM file"
             value={sbom}
             onChange={(e) => setSbom(e.target.value)}
           />

@@ -92,7 +92,7 @@ export function CodeRulePackCard() {
         <div className="space-y-2">
           <Input
             label="Import a signed pack"
-            help="The folder holds security.rule_pack/manifest.json and its bundle. A newer verified pack replaces the one in use."
+            help="The folder holds the signed rule pack: its manifest and its bundle. A newer verified pack replaces the one in use."
             mono
             placeholder="/path/to/folder"
             value={dir}

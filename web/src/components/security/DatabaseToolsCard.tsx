@@ -32,7 +32,7 @@ export function DatabaseToolsCard({ data, onChanged }: { data: SecurityScanners;
         <div className="space-y-2">
           <Input
             label="Import from a folder"
-            help="The folder holds security.osv_export/manifest.json and its files (and security.kev/, security.epss/ when present)."
+            help="The folder holds the OSV vulnerability export (its manifest and files), plus the KEV and EPSS lists when present."
             mono
             placeholder="/path/to/folder"
             value={dir}

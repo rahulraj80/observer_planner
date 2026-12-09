@@ -78,7 +78,7 @@ export function McpRetrievalLogCard() {
   return (
     <ChartShell
       title="MCP retrieval log"
-      sub="Each call an AI tool made to Observer's MCP retrieval tools (get_file, get_symbols, get_relations, retrieve_stashed), with why a call was denied."
+      sub="Each call an AI tool made to Observer's MCP retrieval tools (file, symbol, relation and stash lookups), with why a call was denied."
       right={
         <Button
           variant="secondary"

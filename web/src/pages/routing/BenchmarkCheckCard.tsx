@@ -37,7 +37,7 @@ export function BenchmarkCheckCard() {
   }
 
   return (
-    <ChartShell title="Check a benchmark file" sub="See the tier each model would get from a coding-score file. Nothing changes until you list the file in [routing] benchmark_files.">
+    <ChartShell title="Check a benchmark file" sub="See the tier each model would get from a coding-score file. Nothing changes until you add the file to the benchmark files list in the routing settings.">
       <div className="space-y-2 p-1 text-[12px]">
         <input
           type="file"
