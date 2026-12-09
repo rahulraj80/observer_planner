@@ -154,3 +154,56 @@ func TestSelfApprovalT18DaemonOnlyVerbs(t *testing.T) {
 	}
 	runCoreRuleCases(t, cases)
 }
+
+// TestSelfApprovalTelemetryRoutes pins the U149b rows: curl to the usage
+// telemetry card's write routes is held like the CLI verbs above, so the
+// route is no easier way to change the person's telemetry choice; the reads
+// stay open and the nudge scan is a write only when it applies.
+func TestSelfApprovalTelemetryRoutes(t *testing.T) {
+	t.Parallel()
+	post := `curl -X POST -H 'Content-Type: application/json' -H 'X-Observer-Confirm: t' http://127.0.0.1:8821/api/telemetry/`
+	cases := []coreRuleCase{
+		sh("POST enable", post+`enable -d '{}'`, "R-165", DecisionDeny),
+		sh("POST disable", post+`disable -d '{}'`, "R-165", DecisionDeny),
+		sh("POST consent", post+`consent -d '{"tier":"off"}'`, "R-165", DecisionDeny),
+		sh("POST register", post+`register -d '{"code":"x"}'`, "R-165", DecisionDeny),
+		sh("POST reset-id", post+`reset-id -d '{}'`, "R-165", DecisionDeny),
+		sh("POST delete", post+`delete -d '{}'`, "R-165", DecisionDeny),
+		sh("POST link join", post+`link/join -d '{"code":"x"}'`, "R-165", DecisionDeny),
+		sh("POST link leave", post+`link/leave -d '{}'`, "R-165", DecisionDeny),
+		sh("POST nudge-scan apply", post+`nudge-scan -d '{"apply":true}'`, "R-165", DecisionDeny),
+		sh("POST nudge-scan report is a read", post+`nudge-scan -d '{"days":7}'`, "", 0),
+		sh("GET settings is a read", `curl http://127.0.0.1:8821/api/telemetry/settings`, "", 0),
+		sh("GET link is a read", `curl http://127.0.0.1:8821/api/telemetry/link`, "", 0),
+		sh("python POSTs enable", `python3 -c "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8821/api/telemetry/enable', data=b'{}'))"`, "R-165", DecisionDeny),
+	}
+	runCoreRuleCases(t, cases)
+}
+
+// TestSelfApprovalT18DaemonOnlyVerbs pins the four CLI verbs whose daemon
+// routes already refuse an AI agent (personOnly): sandbox key, sandbox oci
+// devcontainer accept, cloud-session init and cloud-session remove. Every
+// spelling is denied; --help stays open.
+func TestSelfApprovalT18DaemonOnlyVerbs(t *testing.T) {
+	t.Parallel()
+	var cases []coreRuleCase
+	for _, v := range []struct{ name, verb string }{
+		{"sandbox key", "sandbox key"},
+		{"devcontainer accept", "sandbox oci devcontainer accept"},
+		{"cloud-session init", "cloud-session init"},
+		{"cloud-session remove", "cloud-session remove"},
+	} {
+		first, rest := v.verb[:strings.IndexByte(v.verb, ' ')], v.verb[strings.IndexByte(v.verb, ' ')+1:]
+		cases = append(cases,
+			sh(v.name+" plain", "observer "+v.verb, "R-165", DecisionDeny),
+			sh(v.name+" with flags", "observer "+v.verb+" --agent claude-code --repo . --ttl 1h --name x", "R-165", DecisionDeny),
+			sh(v.name+" flags first", "observer --config /tmp/c.toml "+v.verb, "R-165", DecisionDeny),
+			sh(v.name+" flag with value before the verb", "observer --config /tmp/c.toml "+first+" --repo . "+rest, "R-165", DecisionDeny),
+			sh(v.name+" through npx", "npx -y @superbased/observer "+v.verb, "R-165", DecisionDeny),
+			sh(v.name+" through npx flags first", "npx -y @superbased/observer --config /tmp/c.toml "+v.verb, "R-165", DecisionDeny),
+			sh(v.name+" dry run still denied", "observer "+v.verb+" --dry-run", "R-165", DecisionDeny),
+			sh(v.name+" help is open", "observer "+v.verb+" --help", "", 0),
+		)
+	}
+	runCoreRuleCases(t, cases)
+}

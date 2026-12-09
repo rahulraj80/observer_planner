@@ -1193,6 +1193,26 @@ var guardGrantRoutes = []guardGrantRoute{
 	{path: "/api/obs/egress/policy", desc: "the egress policy editor (where an app's model requests are routed)"},
 	{path: "/api/obs/alerts/slack", desc: "the Slack alert webhook, where alert data is sent off this machine"},
 	{path: "/api/obs/alerts/pagerduty", desc: "the PagerDuty routing key, where alert data is sent off this machine"},
+	// U149b: the usage telemetry card's writes (telemetry_dashboard.go,
+	// telemetry_dashboard_ops.go). Their CLI verbs are rows of
+	// selfApprovalVerbs (T18.3) and `config set telemetry.enabled` is a
+	// sensitive key, but the routes refused an agent only where the
+	// terminal host can name the caller (the card's person wrapper), so curl
+	// to a route was an easier way to change the person's telemetry choice.
+	// The link read (GET /api/telemetry/link) stays open: each write is its
+	// own row, never a prefix.
+	{path: "/api/telemetry/enable", desc: "the usage telemetry switch (turns the sending loop on)"},
+	{path: "/api/telemetry/disable", desc: "the usage telemetry switch (turns the sending loop off)"},
+	{path: "/api/telemetry/consent", desc: "the usage telemetry consent tier (the developer's consent)"},
+	{path: "/api/telemetry/register", desc: "the registration of this install with a self-hosted telemetry reporter"},
+	{path: "/api/telemetry/reset-id", desc: "the usage telemetry install id rotation"},
+	{path: "/api/telemetry/delete", desc: "the deletion of what the telemetry server holds for this machine"},
+	{path: "/api/telemetry/link/new", desc: "the link code that links this machine with the developer's other machines"},
+	{path: "/api/telemetry/link/join", desc: "joining this machine to the developer's linked machines"},
+	{path: "/api/telemetry/link/leave", desc: "unlinking this machine from the developer's linked machines"},
+	{path: "/api/telemetry/link/remove", desc: "removing a machine from the developer's linked machines"},
+	// The nudge scan is a read unless it applies, as its verb (--apply).
+	{path: "/api/telemetry/nudge-scan", body: func(cmd *Command) bool { return bodyMemberLowers(cmd, "apply", jsonTrueOrOdd) }, desc: "the prompt-pattern suggestions saved to this machine's local rules (apply)"},
 }
 
 // sectionMembersBody matches a section save whose body carries any of the
