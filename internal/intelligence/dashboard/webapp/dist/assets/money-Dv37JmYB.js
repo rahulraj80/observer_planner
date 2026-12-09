@@ -1,1 +1,0 @@
-import{j as e,i as r}from"./vendor-react-DcQPdiaM.js";import{jv as o}from"./index-KD91E8-b.js";const a={node:t=>e.jsx("span",{children:o(t.usd,t.tokens)}),text:t=>o(t.usd,t.tokens)},i=r.createContext(a);function u(){return r.useContext(i)}function d({usd:t,tokens:n}){const s=u();return e.jsx(e.Fragment,{children:s.node(n===void 0?{usd:t}:{usd:t,tokens:n})})}export{d as P,u};
