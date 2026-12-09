@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { cleanLinkCode, endpointHost, machineSystem, TELEMETRY_SWITCH_FIELDS } from "./telemetryApi.ts";
+import { cleanLinkCode, endpointHost, machineSystem, TELEMETRY_SWITCH_FIELDS, viewURLKeepsTokenInFragment } from "./telemetryApi.ts";
 
 test("endpointHost names the host a person recognizes", () => {
   assert.equal(endpointHost("https://cloud.superbased.app"), "cloud.superbased.app");
@@ -24,4 +24,11 @@ test("cleanLinkCode trims a pasted code and leaves the rest to the daemon", () =
 
 test("the card owns the raw switch fields, so AI Apps does not show them", () => {
   assert.deepEqual(TELEMETRY_SWITCH_FIELDS, ["Telemetry.Tier", "Telemetry.Enabled"]);
+});
+
+test("a view token travels in the fragment only, never the query string", () => {
+  const tok = "sbv-ABCDEFGHJKMNPQRSTVWXYZ0123456789ABCDEFGHJKMNPQRSTVWX";
+  assert.equal(viewURLKeepsTokenInFragment(`https://r.example:48189/me/telemetry/#token=${tok}`, tok), true);
+  assert.equal(viewURLKeepsTokenInFragment(`https://r.example:48189/me/telemetry/?token=${tok}`, tok), false);
+  assert.equal(viewURLKeepsTokenInFragment(`https://r.example:48189/me/telemetry/?token=${tok}#token=${tok}`, tok), false);
 });

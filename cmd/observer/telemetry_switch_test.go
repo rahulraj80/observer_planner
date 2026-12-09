@@ -191,7 +191,7 @@ func TestTelemetryDashboardRefusesAgents(t *testing.T) {
 		return dashapi.InitiatorAgent, "s1"
 	}
 	routes := telemetryDashboardRoutes(agent)
-	for _, p := range []string{"/api/telemetry/consent", "/api/telemetry/link/new", "/api/telemetry/link/join", "/api/telemetry/link/leave", "/api/telemetry/link/remove"} {
+	for _, p := range []string{"/api/telemetry/consent", "/api/telemetry/link/new", "/api/telemetry/link/join", "/api/telemetry/link/leave", "/api/telemetry/link/remove", "/api/telemetry/view-token/create", "/api/telemetry/view-token/revoke"} {
 		code, res := callTelemetryRoute(t, routes, "POST", p, "application/json", `{"tier":"off","code":"sbl-00000-11111-22222-33333"}`)
 		if code != http.StatusForbidden || res["code"] != "agent_initiated" {
 			t.Errorf("%s from an agent: %d %v", p, code, res)

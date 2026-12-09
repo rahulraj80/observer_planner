@@ -106,6 +106,8 @@ func telemetryDashboardRoutes(caller func(context.Context, netip.AddrPort, netip
 			return telemetryLinkRemove(ctx, cfg, strings.TrimSpace(body["install_id"]))
 		}))),
 	}
+	// View tokens: see your own telemetry in a browser (telemetry_view_dashboard.go).
+	routes = append(routes, telemetryViewRoutes(person, route)...)
 	// The other `observer telemetry` verbs (telemetry_dashboard_ops.go).
 	return append(routes, telemetryOpsRoutes(person, route)...)
 }

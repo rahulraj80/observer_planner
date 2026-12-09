@@ -94,6 +94,7 @@ func newTelemetryCmd() *cobra.Command {
 	cmd.AddCommand(newTelemetryDataCmd())
 	cmd.AddCommand(newTelemetryDeleteCmd())
 	cmd.AddCommand(newTelemetryLinkCmd())
+	cmd.AddCommand(newTelemetryViewTokenCmd())
 	cmd.AddCommand(newTelemetryNudgeScanCmd())
 	return cmd
 }

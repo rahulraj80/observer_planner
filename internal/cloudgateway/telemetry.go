@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/marmutapp/superbased-observer/internal/cloudclient"
 )
@@ -198,6 +199,48 @@ func (l *TelemetryLane) OwnLinkLeave(ctx context.Context) (cloudclient.Telemetry
 // OwnLinkRemove removes another machine from this install's group (ungated).
 func (l *TelemetryLane) OwnLinkRemove(ctx context.Context, installID string) (cloudclient.TelemetryLinkState, error) {
 	return l.client.LinkRemove(ctx, installID)
+}
+
+// View tokens (T27): a person's own read-only key to their usage telemetry
+// in a browser. Making, listing and revoking one are the user's own actions
+// on their own data (Own*), like OwnData: they pass without the consent
+// check, so a person who turned telemetry off can still look at, and end
+// access to, what was sent.
+
+// TelemetryViewMint, TelemetryViewToken and TelemetryViewTokens are the
+// server's answers on view tokens, re-exported for callers of this seam.
+type (
+	TelemetryViewMint   = cloudclient.TelemetryViewMint
+	TelemetryViewToken  = cloudclient.TelemetryViewToken
+	TelemetryViewTokens = cloudclient.TelemetryViewTokens
+)
+
+// OwnViewSupported reports whether the server serves view tokens (its
+// config lists "view"). It sends no install data.
+func (l *TelemetryLane) OwnViewSupported(ctx context.Context) (bool, error) {
+	cfg, err := l.OwnConfig(ctx)
+	if err != nil {
+		if status, _, ok := TelemetryErrorCode(err); ok && status == 404 {
+			return false, nil
+		}
+		return false, err
+	}
+	return cfg.Has(cloudclient.TelemetryViewFeature), nil
+}
+
+// OwnViewTokenCreate mints a view token for this install (ungated).
+func (l *TelemetryLane) OwnViewTokenCreate(ctx context.Context, scope string, ttl time.Duration) (cloudclient.TelemetryViewMint, error) {
+	return l.client.ViewTokenCreate(ctx, scope, ttl)
+}
+
+// OwnViewTokens lists this install's view tokens (ungated).
+func (l *TelemetryLane) OwnViewTokens(ctx context.Context) (cloudclient.TelemetryViewTokens, error) {
+	return l.client.ViewTokenList(ctx)
+}
+
+// OwnViewTokenRevoke revokes one view token, or all when id is "" (ungated).
+func (l *TelemetryLane) OwnViewTokenRevoke(ctx context.Context, id string) (int, error) {
+	return l.client.ViewTokenRevoke(ctx, id)
 }
 
 // OwnConfig reads the server's telemetry posture without the consent gate,

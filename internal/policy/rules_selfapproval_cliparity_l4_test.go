@@ -141,7 +141,8 @@ func TestSelfApprovalT18DaemonOnlyVerbs(t *testing.T) {
 		{"cloud-session remove", "cloud-session remove"},
 	} {
 		first, rest := v.verb[:strings.IndexByte(v.verb, ' ')], v.verb[strings.IndexByte(v.verb, ' ')+1:]
-		cases = append(cases,
+		cases = append(
+			cases,
 			sh(v.name+" plain", "observer "+v.verb, "R-165", DecisionDeny),
 			sh(v.name+" with flags", "observer "+v.verb+" --agent claude-code --repo .", "R-165", DecisionDeny),
 			sh(v.name+" flags first", "observer --config /tmp/c.toml "+v.verb, "R-165", DecisionDeny),
@@ -171,6 +172,9 @@ func TestSelfApprovalTelemetryRoutes(t *testing.T) {
 		sh("POST delete", post+`delete -d '{}'`, "R-165", DecisionDeny),
 		sh("POST link join", post+`link/join -d '{"code":"x"}'`, "R-165", DecisionDeny),
 		sh("POST link leave", post+`link/leave -d '{}'`, "R-165", DecisionDeny),
+		sh("POST view-token create", post+`view-token/create -d '{"scope":"group"}'`, "R-165", DecisionDeny),
+		sh("POST view-token revoke", post+`view-token/revoke -d '{"all":true}'`, "R-165", DecisionDeny),
+		sh("GET view-token is a read", `curl http://127.0.0.1:8821/api/telemetry/view-token`, "", 0),
 		sh("POST nudge-scan apply", post+`nudge-scan -d '{"apply":true}'`, "R-165", DecisionDeny),
 		sh("POST nudge-scan report is a read", post+`nudge-scan -d '{"days":7}'`, "", 0),
 		sh("GET settings is a read", `curl http://127.0.0.1:8821/api/telemetry/settings`, "", 0),

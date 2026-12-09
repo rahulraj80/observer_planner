@@ -530,6 +530,10 @@ var selfApprovalVerbs = []selfApprovalVerb{
 	{path: []string{"telemetry", "reset-id"}, grant: true, desc: "rotates the usage telemetry install id"},
 	{path: []string{"telemetry", "delete"}, grant: true, desc: "deletes what the telemetry server holds for this machine"},
 	{path: []string{"telemetry", "link"}, grant: true, desc: "links or unlinks this machine with the developer's other machines"},
+	// T27: a view token is a key to the developer's own usage telemetry in a
+	// browser; making one, or ending one, is the person's act (the list is
+	// the same verb, as for link).
+	{path: []string{"telemetry", "view-token"}, grant: true, desc: "makes or revokes a view token that opens the developer's own usage telemetry in a browser"},
 	{
 		path: []string{"telemetry", "nudge-scan"}, grant: true, desc: "saves prompt-pattern suggestions to this machine's local rules",
 		when: func(args, _ []string) bool { return hasFlag(args, "--apply") },
@@ -1211,6 +1215,10 @@ var guardGrantRoutes = []guardGrantRoute{
 	{path: "/api/telemetry/link/join", desc: "joining this machine to the developer's linked machines"},
 	{path: "/api/telemetry/link/leave", desc: "unlinking this machine from the developer's linked machines"},
 	{path: "/api/telemetry/link/remove", desc: "removing a machine from the developer's linked machines"},
+	// T27: the view token writes (the list, GET /api/telemetry/view-token,
+	// stays open like the link read).
+	{path: "/api/telemetry/view-token/create", desc: "a view token that opens the developer's own usage telemetry in a browser"},
+	{path: "/api/telemetry/view-token/revoke", desc: "revoking the developer's usage telemetry view tokens"},
 	// The nudge scan is a read unless it applies, as its verb (--apply).
 	{path: "/api/telemetry/nudge-scan", body: func(cmd *Command) bool { return bodyMemberLowers(cmd, "apply", jsonTrueOrOdd) }, desc: "the prompt-pattern suggestions saved to this machine's local rules (apply)"},
 }

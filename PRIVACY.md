@@ -48,7 +48,7 @@ never touches.
   sends a batch about every 15 minutes while it runs, to
   cloud.superbased.app (or to a telemetry server your organization runs,
   once you register with it), under an install id made on your machine,
-  with no account. Where the telemetry server offers it, you can see your machines' usage there: copy the link code from one machine (`observer telemetry link new`, or Settings, Account in the dashboard) and paste it on the others (`observer telemetry link join`) to see and compare them from any device. The code only shows these counts and lets machines join; it cannot change or delete anything. To turn it off, use the switch in Settings, Account, run `observer telemetry consent off`,
+  with no account. Where the telemetry server offers it, you can see your machines' usage there: copy the link code from one machine (`observer telemetry link new`, or Settings, Account in the dashboard) and paste it on the others (`observer telemetry link join`) to see and compare them from any device. The code only shows these counts and lets machines join; it cannot change or delete anything. You can also see everything this machine sent, and only that, on the server's own page: `observer telemetry view-token create` (or **Open my telemetry** in Settings, Account) makes a read-only view token that expires and can be revoked. To turn it off, use the switch in Settings, Account, run `observer telemetry consent off`,
   start Observer with `OBSERVER_TELEMETRY=off`, or set `enabled = false`
   under `[telemetry]` in `~/.observer/config.toml` and restart. An
   organization's policy cannot turn it on or change it.

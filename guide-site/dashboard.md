@@ -275,3 +275,14 @@ Why: You decide what leaves the machine.
 ```twin
 observer telemetry consent off
 ```
+
+### See your own telemetry
+Page: /settings → Account → Usage telemetry → See your own telemetry
+What: Choose **This machine** or **My linked machines**, then **Open my telemetry**. Observer asks the telemetry server for a one-day, read-only view token (only this machine can make one, with its device key) and opens the server's `/me/telemetry/` page in a new tab, already signed in: your machines, models and tools, errors, your raw events, and reports (compare two periods, per machine, CSV or JSON export). The token goes to the page after `#` in the address, which a browser never sends to a server, and the page removes it at once. The table lists this machine's view tokens with **Revoke**; **Revoke all** ends every one. A change made by an AI agent is refused.
+Why: Look at exactly what this machine sent, and only that, from any browser.
+![See your own telemetry: scope, Open my telemetry and this machine's view tokens; the red line is the agent block](dash-telemetry-view.webp "test data")
+```twin
+observer telemetry view-token create --open
+observer telemetry view-token ls
+observer telemetry view-token revoke --all
+```

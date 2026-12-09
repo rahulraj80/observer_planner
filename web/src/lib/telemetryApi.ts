@@ -101,3 +101,39 @@ export function machineSystem(m: Pick<TelemetryLinkMachine, "os" | "arch">): str
   const s = [m.os, m.arch].filter(Boolean).join("/");
   return s || "-";
 }
+
+// View tokens (T27): see your own usage telemetry in a browser. The daemon
+// routes are cmd/observer/telemetry_view_dashboard.go, twins of
+// `observer telemetry view-token ls | create | revoke`.
+export const TELEMETRY_VIEW_PATH = "/api/telemetry/view-token";
+
+export type TelemetryViewToken = {
+  id: string;
+  scope: "install" | "group";
+  status: "live" | "expired" | "revoked";
+  created_at: string;
+  expires_at: string;
+  last_used_at?: string;
+};
+
+export type TelemetryViewState = {
+  supported: boolean;
+  reason?: string;
+  tokens: TelemetryViewToken[];
+  web_url?: string;
+  endpoint?: string;
+};
+
+export type TelemetryViewMinted = TelemetryViewState & {
+  token: string;
+  /** The page with the token in the fragment only (never sent to a server). */
+  open_url: string;
+  info: TelemetryViewToken;
+};
+
+/** True when url carries the token only after "#", never in its query. */
+export function viewURLKeepsTokenInFragment(url: string, token: string): boolean {
+  const hash = url.indexOf("#");
+  if (hash < 0) return false;
+  return !url.slice(0, hash).includes(token) && url.slice(hash).includes(encodeURIComponent(token));
+}

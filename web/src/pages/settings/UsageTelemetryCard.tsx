@@ -23,6 +23,7 @@ import {
   type TelemetryTier,
 } from "@/lib/telemetryApi";
 import { TelemetryControls } from "./TelemetryControls";
+import { TelemetryViewTokens } from "./TelemetryViewTokens";
 
 type Line = { tone: "success" | "danger" | "warn"; text: string } | null;
 
@@ -146,6 +147,7 @@ export function UsageTelemetryCard({ readOnly = false }: { readOnly?: boolean })
           See what the server holds with observer telemetry data, and delete it with observer telemetry delete --yes.
         </p>
         <LinkedMachines on={on} readOnly={readOnly} />
+        <TelemetryViewTokens readOnly={readOnly} />
         <TelemetryControls settings={s} readOnly={readOnly} onChanged={st.reload} />
       </div>
     </Card>
