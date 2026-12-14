@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -532,7 +533,7 @@ func TestSandholdSilentRenewal(t *testing.T) {
 	if p := sandholdProbeFor(&plain, nil, false, time.Now()); p.Verdict != verdictSandholdKeyExpired {
 		t.Fatalf("probe of an expired browser key: %+v", p)
 	}
-	if _, err := sandholdRenewKey(context.Background(), t.TempDir(), f.srv.URL, ""); err != errSandholdNoDevice {
+	if _, err := sandholdRenewKey(context.Background(), t.TempDir(), f.srv.URL, ""); !errors.Is(err, errSandholdNoDevice) {
 		t.Fatalf("renewal with no device key: %v", err)
 	}
 }

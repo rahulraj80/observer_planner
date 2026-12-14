@@ -83,37 +83,13 @@ func runSandholdUse(cmd *cobra.Command, cfgPath string, deps sandholdDeps, undo,
 	}
 	register := acct.Needed && (sandholdAccountCanRegister(acct) || acct.Browser)
 	if len(changes) == 0 && !register {
-		switch {
-		case undo && len(v.Kept) > 0:
-			fmt.Fprintf(out, "Nothing to put back: you changed these again since Use SandHold, so they stay as they are: %v\n", v.Kept)
-		case undo:
-			fmt.Fprintln(out, "Nothing to put back: Use SandHold has not changed anything on this machine.")
-		default:
-			fmt.Fprintln(out, "This machine already uses SandHold for sandboxed terminals.")
-			for _, l := range acct.Lines {
-				fmt.Fprintln(out, l)
-			}
-			sandholdUseNext(out, observerDir)
-		}
+		sandholdUseNothing(out, observerDir, undo, v.Kept, acct)
 		return nil
 	}
 	if !undo && v.Refused != "" && len(changes) > 0 {
 		return errors.New("sandbox use: " + v.Refused)
 	}
-	if len(changes) > 0 {
-		fmt.Fprintf(out, "%s changes:\n", verb)
-		sandholdUsePrint(out, changes)
-	}
-	if acct.Needed {
-		if len(changes) > 0 {
-			fmt.Fprintln(out, "And it connects this machine to SandHold:")
-		} else {
-			fmt.Fprintln(out, "Use SandHold connects this machine to SandHold:")
-		}
-		for _, l := range acct.Lines {
-			fmt.Fprintf(out, "  %s\n", l)
-		}
-	}
+	sandholdUsePrintPlan(out, verb, changes, acct)
 	if undo && len(v.Kept) > 0 {
 		fmt.Fprintf(out, "Left as they are (you changed them again since): %v\n", v.Kept)
 	}
@@ -158,15 +134,7 @@ func runSandholdUse(cmd *cobra.Command, cfgPath string, deps sandholdDeps, undo,
 		}
 		return fmt.Errorf("sandbox use: %w", err)
 	}
-	for _, n := range res.Notes {
-		fmt.Fprintln(out, n)
-	}
-	if len(res.Changed) > 0 {
-		fmt.Fprintln(out, "Done: sandboxed terminals run on SandHold by default.")
-	}
-	if res.View.Note != "" {
-		fmt.Fprintln(out, res.View.Note)
-	}
+	sandholdUsePrintDone(out, res)
 	switch {
 	case res.Kept != nil:
 		fmt.Fprintln(out, sandholdConnectedLine(*res.Kept, res.Created))
@@ -178,6 +146,55 @@ func runSandholdUse(cmd *cobra.Command, cfgPath string, deps sandholdDeps, undo,
 		sandholdUseNext(out, observerDir)
 	}
 	return nil
+}
+
+// sandholdUseNothing says why Use SandHold (or its undo) has nothing to do.
+func sandholdUseNothing(out io.Writer, observerDir string, undo bool, kept []string, acct sandholdAccountView) {
+	switch {
+	case undo && len(kept) > 0:
+		fmt.Fprintf(out, "Nothing to put back: you changed these again since Use SandHold, so they stay as they are: %v\n", kept)
+	case undo:
+		fmt.Fprintln(out, "Nothing to put back: Use SandHold has not changed anything on this machine.")
+	default:
+		fmt.Fprintln(out, "This machine already uses SandHold for sandboxed terminals.")
+		for _, l := range acct.Lines {
+			fmt.Fprintln(out, l)
+		}
+		sandholdUseNext(out, observerDir)
+	}
+}
+
+// sandholdUsePrintPlan prints the settings a step changes and, when this
+// machine is not connected, the account it makes.
+func sandholdUsePrintPlan(out io.Writer, verb string, changes []sandholdUseChange, acct sandholdAccountView) {
+	if len(changes) > 0 {
+		fmt.Fprintf(out, "%s changes:\n", verb)
+		sandholdUsePrint(out, changes)
+	}
+	if !acct.Needed {
+		return
+	}
+	if len(changes) > 0 {
+		fmt.Fprintln(out, "And it connects this machine to SandHold:")
+	} else {
+		fmt.Fprintln(out, "Use SandHold connects this machine to SandHold:")
+	}
+	for _, l := range acct.Lines {
+		fmt.Fprintf(out, "  %s\n", l)
+	}
+}
+
+// sandholdUsePrintDone prints what a done Use SandHold changed.
+func sandholdUsePrintDone(out io.Writer, res sandholdUseResult) {
+	for _, n := range res.Notes {
+		fmt.Fprintln(out, n)
+	}
+	if len(res.Changed) > 0 {
+		fmt.Fprintln(out, "Done: sandboxed terminals run on SandHold by default.")
+	}
+	if res.View.Note != "" {
+		fmt.Fprintln(out, res.View.Note)
+	}
 }
 
 // sandholdUsePrint prints each change as "- label: from -> to (setting)".
