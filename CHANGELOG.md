@@ -4,13 +4,19 @@ All notable changes to SuperBased Observer are documented here.
 
 ## [Unreleased]
 
+- **SandHold's public node is `sandhold.superbased.app:48000`.** The default node moved from
+  `sandhold-sb.dynv6.net:48000`, which the node keeps as an alias: a machine connected under the old
+  name keeps its connection and device key, and still renews; Observer treats both names as one
+  node. SandHold now signs people up and in with an email, a password and a code from an
+  authenticator app (a passkey is optional), and Observer's copy says so; to keep an account Use
+  SandHold made, press Keep this account in Open in SandHold.
 - **Use SandHold in one click.** On a fresh install, Use SandHold (Terminals > Sandboxes, or
   `observer sandbox use sandhold`) now also creates a SandHold account for this machine on
   SandHold's default node, with no address, browser tab, passkey or command-line step. The list says
   so first, with the node's offer and links to the Terms and DPA the click accepts. The account comes
   from the node's one-step sign-up, signed with a per-node device key kept in the keychain; the kept
   key renews itself with that device key. `observer sandbox connect` with no node does the same
-  (`--browser` for the passkey sign-in). A node without the one-step sign-up uses its sign-in page, as
+  (`--browser` for the browser sign-in). A node without the one-step sign-up uses its sign-in page, as
   before.
 - **Every page says what the telemetry default is.** PRIVACY.md, the VS Code extension's README,
   walkthrough and guides no longer say that no usage data is sent: this build

@@ -141,7 +141,7 @@ observer scan     # backfill history from the session logs already on disk
 
 ## Try SandHold (this fork)
 
-This fork runs sandboxed terminals on a [SandHold](https://sandhold-sb.dynv6.net:48000) node: the
+This fork runs sandboxed terminals on a [SandHold](https://sandhold.superbased.app:48000) node: the
 agent works in a box on the node, not on your machine. The released packages above do not carry it
 yet, so build this fork from source (Go 1.21 or newer, which fetches the Go 1.27 toolchain the module asks
 for; the dashboard is prebuilt in the repository):
@@ -159,11 +159,13 @@ make build && ./bin/observer start
    launches, SandHold first in the backends, Run in sandbox checked by default) and the SandHold
    account it creates for this machine on SandHold's node, with the node's offer (start free with no
    card: $10 of credit for 14 days on Sealed sandboxes). Pressing it accepts SandHold's Terms and DPA
-   (linked in the list). One click does it all: no browser tab, no passkey, no restart. You can add a
-   passkey to the account later from **Open in SandHold**. **Stop using SandHold** puts the settings
-   back and keeps the connection. CLI: `observer sandbox use sandhold`.
-2. **Another node, or a passkey.** **Connect** > **Another node** (or `observer sandbox connect
-   <node> --browser`) uses the node's sign-in page instead.
+   (linked in the list). One click does it all: no browser tab, no password, no restart. To keep the
+   account, press **Keep this account** in **Open in SandHold** and set an email, a password and an
+   authenticator app (a passkey is optional). **Stop using SandHold** puts the settings back and keeps
+   the connection. CLI: `observer sandbox use sandhold`.
+2. **Another node, or your own sign-in.** **Connect** > **Another node** (or `observer sandbox connect
+   <node> --browser`) uses the node's sign-in page instead: an email, a password and a code from an
+   authenticator app.
 3. **Agree to what is sent.** The first time you start a SandHold run from a project, New Terminal
    shows what leaves this machine for the node (the project folder's files, the agent, the network it
    gets) and an **Agree** button. CLI: `observer sandbox hosted consent sandhold --workspace <folder>`.
