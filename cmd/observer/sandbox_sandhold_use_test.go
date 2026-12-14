@@ -303,9 +303,12 @@ func TestSandholdUseProbeFirst(t *testing.T) {
 }
 
 // TestSandboxUseCmd: the CLI prints the same list, makes nothing on a dry
-// run, and asks for --yes where it cannot ask.
+// run, and asks for --yes where it cannot ask. The default node is a fake
+// C1 node (SANDHOLD_DEFAULT_URL), so the test never reaches the real one.
 func TestSandboxUseCmd(t *testing.T) {
 	cfgPath, _, _ := sandholdUseEnv(t)
+	f := newSandholdC1Node(t)
+	t.Setenv(sandhold.EnvDefaultURL, f.srv.URL)
 	run := func(args ...string) (string, error) {
 		cmd := newSandboxUseCmd()
 		var out strings.Builder
@@ -317,14 +320,14 @@ func TestSandboxUseCmd(t *testing.T) {
 		return out.String(), err
 	}
 	out, err := run("sandhold", "--dry-run")
-	if err != nil || !strings.Contains(out, "Use SandHold changes:") || !strings.Contains(out, "[bwrap] -> [sandhold, bwrap]") || !strings.Contains(out, "Dry run: nothing was changed.") {
-		t.Fatalf("dry run: %v\n%s", err, out)
+	if err != nil || !strings.Contains(out, "Use SandHold changes:") || !strings.Contains(out, "[bwrap] -> [sandhold, bwrap]") || !strings.Contains(out, "Creates a SandHold account for this machine on "+f.srv.URL) || !strings.Contains(out, "Dry run: nothing was changed and nothing was sent.") || f.posts != 0 {
+		t.Fatalf("dry run: %v posts %d\n%s", err, f.posts, out)
 	}
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
 		t.Fatalf("a dry run wrote the config: %v", err)
 	}
-	if out, err := run("sandhold"); err == nil || !strings.Contains(err.Error(), "--yes") {
-		t.Fatalf("no terminal, no --yes: %v\n%s", err, out)
+	if out, err := run("sandhold"); err == nil || !strings.Contains(err.Error(), "--yes") || f.posts != 0 {
+		t.Fatalf("no terminal, no --yes: %v posts %d\n%s", err, f.posts, out)
 	}
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
 		t.Fatalf("an unanswered run wrote the config: %v", err)
