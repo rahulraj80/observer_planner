@@ -32,6 +32,6 @@
   "response": {
     "code": "packages_need_network",
     "error": "packages are downloaded from deb.debian.org, which this profile's network does not reach",
-    "fix": "add deb.debian.org to the network's allow list (your org's ceiling must include it)"
+    "fix": "add deb.debian.org to the network's allow list (your organisation's network ceiling must include it)"
   }
 }
