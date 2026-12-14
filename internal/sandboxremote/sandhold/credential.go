@@ -101,7 +101,16 @@ type Connection struct {
 	// Starter is the account's starter limits as the node said them at
 	// connect; Offers are already kept within them.
 	Starter *StarterLimits `json:"starter,omitempty"`
+	// DeviceKey is the public id (hex sha256) of the device key this
+	// machine registered with (register.go), when it connected by the
+	// one-step sign-up: a key that expires is then renewed without the
+	// person. Not a secret; the key itself is in the keystore.
+	DeviceKey string `json:"device_key,omitempty"`
 }
+
+// Renewable reports a connection whose key this machine renews by itself
+// (it holds a device key for the node).
+func (c *Connection) Renewable() bool { return c != nil && c.DeviceKey != "" && c.OrgToken == nil }
 
 // Who is who the key acts as, for people: the person and, when it is an
 // org's, "in" the org. A self-serve person is "Dana (dana@example.test),
@@ -154,9 +163,14 @@ func (c *Connection) Summary(now time.Time) string {
 		b.WriteString(" as a member of your Observer org (short-lived tokens from " + c.OrgToken.Issuer + ")")
 	}
 	if !c.ExpiresAt.IsZero() {
-		if now.After(c.ExpiresAt) {
+		switch {
+		case now.After(c.ExpiresAt) && c.Renewable():
+			b.WriteString("; the key expired on " + c.ExpiresAt.UTC().Format("2 Jan 2006") + ", Observer gets a new one at the next launch")
+		case c.Renewable():
+			b.WriteString("; key works until " + c.ExpiresAt.UTC().Format("2 Jan 2006") + " and renews itself")
+		case now.After(c.ExpiresAt):
 			b.WriteString("; the key expired on " + c.ExpiresAt.UTC().Format("2 Jan 2006") + ", connect again")
-		} else {
+		default:
 			b.WriteString("; key works until " + c.ExpiresAt.UTC().Format("2 Jan 2006"))
 		}
 	}

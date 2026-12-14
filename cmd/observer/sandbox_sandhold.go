@@ -67,9 +67,7 @@ func init() {
 	registerHostedVendor(hostedVendorReg{
 		vendor: sandboxremote.VendorSandHold, component: sandholdComponent,
 		newClient: func(cred sandboxremote.Credential, endpoint string) (sandboxremote.Client, error) {
-			// The key goes only to the node it is bound to (the core
-			// checked the binding before this).
-			return sandhold.NewBox(endpoint, cred.Get(sandhold.EnvKey))
+			return sandholdNewBox(cred, endpoint)
 		},
 		localProbe:       sandholdLocalProbe,
 		credential:       sandholdHostedCredential,
@@ -93,6 +91,27 @@ func init() {
 		},
 	})
 	sandboxSubcommands = append(sandboxSubcommands, newSandboxConnectCmd, newSandboxDisconnectCmd)
+}
+
+// sandholdNewBox is the row's wire client for a resolved credential. The key
+// goes only to the node it is bound to (the core checked the binding before
+// this).
+func sandholdNewBox(cred sandboxremote.Credential, endpoint string) (*sandhold.Box, error) {
+	key := cred.Get(sandhold.EnvKey)
+	if cred.Source == sandboxremote.SourceKeystore {
+		// A kept key this machine renews by itself (the one-step sign-up's
+		// device key): a 401 from the node gets a new key once and the
+		// call goes again (sandbox_sandhold_register.go).
+		dir := sandholdNodeDir()
+		if conn, err := sandholdLoadConnection(dir); err == nil && conn.Renewable() {
+			if u, uerr := sandhold.NodeURL(endpoint); uerr == nil && u == conn.URL && strings.TrimSpace(key) != "" {
+				return sandhold.NewBoxAuth(u, sandhold.NewRenewingKey(key, func(ctx context.Context, old string) (string, error) {
+					return sandholdRenewKey(ctx, dir, u, old)
+				}), nil)
+			}
+		}
+	}
+	return sandhold.NewBox(endpoint, key)
 }
 
 // sandholdLookupEnv reads SANDHOLD_URL and SANDHOLD_API_KEY (a variable for
@@ -173,6 +192,14 @@ func sandholdHostedCredentialSource(observerDir string) string {
 // list's confirm): sandhold.Resolve over the saved sign-in and the
 // environment, bound to the node it belongs to.
 func sandholdHostedCredential(observerDir string) (sandboxremote.Credential, error) {
+	if sandholdEnv(sandhold.EnvKey) == "" {
+		// The one seam a launch resolves its key at: a kept key that has
+		// expired, or expires within a day, is renewed here first when this
+		// machine can renew it (the one-step sign-up's device key).
+		if err := sandholdRenewIfDue(observerDir); err != nil {
+			return sandboxremote.Credential{}, fmt.Errorf("%w: %w", sandboxremote.ErrCredentialMissing, err)
+		}
+	}
 	saved, err := sandholdLoadCredential(observerDir)
 	if err != nil && sandholdEnv(sandhold.EnvKey) == "" {
 		return sandboxremote.Credential{}, fmt.Errorf("%w: %w", sandboxremote.ErrCredentialMissing, err)
@@ -247,6 +274,9 @@ func sandholdProbeFor(conn *sandhold.Connection, readErr error, envKey bool, now
 	case conn == nil:
 		p.Verdict, p.Reason = verdictSandholdNotConnected, sandhold.NotConnected
 		p.Hint = sandhold.NotConnected
+	case conn.Expired(now) && conn.Renewable():
+		// The one-step sign-up's key renews itself at the next launch.
+		p.Hint = conn.Summary(now)
 	case conn.Expired(now):
 		p.Verdict = verdictSandholdKeyExpired
 		p.Reason = "the key for " + conn.URL + " expired on " + conn.ExpiresAt.UTC().Format("2 Jan 2006") + "; connect again: observer sandbox connect " + conn.URL
@@ -342,6 +372,20 @@ func sandholdSaveCredential(observerDir string, c sandhold.Credential) (string, 
 // gone still removes the record, so the row never reads as connected with
 // nothing behind it.
 func sandholdForget(observerDir string) error {
+	// The device key of the one-step sign-up goes with the connection: a
+	// later connect from this machine registers a new one.
+	var nodes []string
+	if conn, err := sandholdLoadConnection(observerDir); err == nil && conn != nil {
+		nodes = append(nodes, conn.URL)
+	}
+	if c, err := sandholdLoadCredential(observerDir); err == nil && c != nil {
+		nodes = append(nodes, c.URL)
+	}
+	for _, n := range nodes {
+		if err := sandholdForgetDevice(observerDir, n); err != nil {
+			return err
+		}
+	}
 	if err := sandholdKeystoreOpen(observerDir).Delete(sandhold.KeystoreRecord); err != nil && !errors.Is(err, keystore.ErrNotFound) {
 		return fmt.Errorf("the SandHold key could not be removed from the keystore: %w", err)
 	}
@@ -364,6 +408,9 @@ type sandholdDeps struct {
 	now         func() time.Time
 	hostname    func() (string, error)
 	lookupEnv   func(string) (string, bool)
+	// random is the device key's and the nonces' source (nil:
+	// crypto/rand).
+	random io.Reader
 }
 
 func sandholdDefaultDeps(cfgPath string) (sandholdDeps, error) {
@@ -381,19 +428,24 @@ func newSandboxConnectCmd() *cobra.Command {
 	var (
 		cfgPath   string
 		noBrowser bool
+		browser   bool
+		yes       bool
 	)
 	cmd := &cobra.Command{
 		Use:   "connect [<node-url>]",
-		Short: "Connect this machine to a SandHold node: approve it in the node's portal, and Observer keeps the key",
+		Short: "Connect this machine to a SandHold node: in one step on the default node, or by the node's sign-in page for another (Observer keeps the key)",
 		Long: "Connect this machine to a SandHold node. The dashboard does the same from its Connect button (Terminals > Sandboxes).\n\n" +
 			"Observer asks the node for a sign-in code, shows you the node's approval page\n" +
 			"and the code (and opens the page when it is on the node you named), and waits while you approve this machine there.\n" +
 			"The key the node then gives is kept in this machine's keychain and sent only to that node. Observer prints who you\n" +
 			"are signed in as and which isolation the node offers. SANDHOLD_URL and SANDHOLD_API_KEY, when set, win over it (CI).\n\n" +
-			"With no node named (and none saved or in SANDHOLD_URL), it connects to SandHold's public node, " + sandhold.DefaultNode + "\n" +
-			"(SANDHOLD_DEFAULT_URL names another): it shows the node's free offer (Starter with no card, then a verified month after\n" +
-			"a card check), and on the page that opens a new person creates an account with a passkey and approves this machine in\n" +
-			"the same step. Observer then prints the account's plan (its credit and limits, and where to add a card).",
+			"With no node named and this machine not connected, it connects to SandHold's public node, " + sandhold.DefaultNode + "\n" +
+			"(SANDHOLD_DEFAULT_URL names another), in one step with no browser: it shows that it makes a SandHold account for this\n" +
+			"machine there (the node's Starter offer) and that connecting accepts SandHold's Terms and DPA (their addresses), asks\n" +
+			"(--yes accepts without asking), and keeps the key the node gives. The machine holds a device key for the node in its\n" +
+			"keychain, so an expired key is renewed without you. A node without the one-step sign-up, or --browser, uses the\n" +
+			"browser sign-in instead: a new person creates an account with a passkey on the page that opens. Observer then prints\n" +
+			"the account's plan (its credit and limits, and where to add a card).",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			deps, err := sandholdDefaultDeps(cfgPath)
@@ -404,11 +456,17 @@ func newSandboxConnectCmd() *cobra.Command {
 			if len(args) == 1 {
 				raw = args[0]
 			}
-			return runSandholdConnect(cmd.Context(), cmd.OutOrStdout(), deps, raw, noBrowser)
+			opts := sandholdConnectOpts{noBrowser: noBrowser, browser: browser, yes: yes}
+			if isInteractiveTerminal(cmd) {
+				opts.ask = func(prompt string) (bool, error) { return promptYesNo(cmd, prompt) }
+			}
+			return runSandholdConnectWith(cmd.Context(), cmd.OutOrStdout(), deps, raw, opts)
 		},
 	}
 	cmd.Flags().StringVar(&cfgPath, "config", "", "config file (default ~/.observer/config.toml)")
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "print the approval page's address without opening a browser")
+	cmd.Flags().BoolVar(&browser, "browser", false, "sign in on the node's page with a passkey, even where the one-step sign-up would do")
+	cmd.Flags().BoolVar(&yes, "yes", false, "with no node named: accept SandHold's Terms and DPA and connect without asking")
 	return cmd
 }
 

@@ -602,6 +602,7 @@ var dashboardWebParity = map[string]webParity{
 	"GET /api/terminal/sandbox/returns":                     {Verb: "sandbox returns list"},
 	"GET /api/terminal/sandbox/returns/diff":                {Verb: "sandbox returns diff"},
 	"GET /api/terminal/sandbox/sandhold":                    {Verb: "sandbox status"},
+	"GET /api/terminal/sandbox/sandhold/account":            {Verb: "sandbox use"},
 	"GET /api/terminal/sandbox/sandhold/advise":             {Verb: "sandbox sandhold advise questions"},
 	"GET /api/terminal/sandbox/sandhold/connect":            {Verb: "sandbox connect"},
 	"GET /api/terminal/sandbox/sandhold/plan":               {Verb: "sandbox sandhold plan"},

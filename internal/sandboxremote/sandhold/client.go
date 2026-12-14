@@ -175,6 +175,22 @@ type request struct {
 	// header is the caller's own request headers (set first, so the
 	// client's own always win).
 	header http.Header
+	// renewed: the call was already sent again after a renewal.
+	renewed bool
+}
+
+// rewind reports whether a body can be sent again, rewinding it to its
+// start: none, or one that seeks (a JSON body); a stream cannot.
+func rewind(body io.Reader) bool {
+	if body == nil {
+		return true
+	}
+	s, ok := body.(io.Seeker)
+	if !ok {
+		return false
+	}
+	_, err := s.Seek(0, io.SeekStart)
+	return err == nil
 }
 
 // ErrNotSent marks a call whose connection was never made (a dial
@@ -228,6 +244,19 @@ func (c *Client) send(ctx context.Context, rq request) (*http.Response, error) {
 		return nil, fmt.Errorf("%w: %s answered %d pointing to %s; not following it with your key (if that is the node's real address, connect to it instead)",
 			ErrRedirect, c.URL, res.StatusCode, Plain(res.Header.Get("Location")))
 	}
+	if res.StatusCode == http.StatusUnauthorized && !rq.renewed {
+		// A kept key that expired or was revoked: a credential that can
+		// renew itself (RenewingKey) gets a new key once and the call is
+		// sent again, when its body can be read again.
+		if rn, ok := c.Auth.(Renewer); ok && rewind(rq.body) {
+			_ = res.Body.Close()
+			if err := rn.Renew(ctx); err != nil {
+				return nil, fmt.Errorf("the node refused the key, and a new one could not be had: %w", err)
+			}
+			rq.renewed = true
+			return c.send(ctx, rq)
+		}
+	}
 	if res.StatusCode/100 != 2 {
 		defer func() { _ = res.Body.Close() }()
 		b, err := io.ReadAll(io.LimitReader(res.Body, maxReply))
@@ -251,9 +280,17 @@ func refusal(res *http.Response, b []byte) error {
 	ae := &APIError{Status: res.StatusCode, Msg: Plain(e.Error), Fix: Plain(e.Fix), Code: PlainLine(e.Code)}
 	if e.Desc != "" || isOAuthCode(e.Error) {
 		code := e.Error
-		ae.Msg, ae.Fix = Plain(e.Desc), ""
+		// The device register's refusals (register.go) carry a fix and,
+		// for signup_limit, a Retry-After; the device grant's carry
+		// neither, so both read the same way.
+		ae.Msg = Plain(e.Desc)
 		if ae.Msg == "" {
 			ae.Msg = Plain(code)
+		}
+		if ra := strings.TrimSpace(res.Header.Get("Retry-After")); ra != "" {
+			if n, err := strconv.Atoi(ra); err == nil && n > 0 {
+				ae.RetryAfter = time.Duration(n) * time.Second
+			}
 		}
 		return &OAuthError{Code: code, APIError: ae}
 	}

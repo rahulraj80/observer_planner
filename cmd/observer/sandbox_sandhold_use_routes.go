@@ -19,8 +19,11 @@ import (
 // GET /api/terminal/sandbox/sandhold (the place view's "use"); the card shows
 // that list before anything is changed, and the click sends its fingerprint:
 //
-//   - POST /api/terminal/sandbox/sandhold/use {"fingerprint"} makes the
-//     changes (sandbox_sandhold_use.go).
+//   - POST /api/terminal/sandbox/sandhold/use {"fingerprint", "account"?}
+//     makes the changes (sandbox_sandhold_use.go) and, when this machine is
+//     not connected and the card showed the account (GET .../account),
+//     registers it with the node first by the one-step sign-up
+//     (sandbox_sandhold_use_oneclick.go): one click, no browser.
 //   - POST /api/terminal/sandbox/sandhold/use/undo {"fingerprint"} puts back
 //     what Use SandHold changed.
 //
@@ -37,12 +40,16 @@ func sandholdUseRoutes(configPath string, caller sandholdCaller) []dashapi.Extra
 	return []dashapi.ExtraRoute{
 		{Pattern: "POST /api/terminal/sandbox/sandhold/use", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdUseHandler(configPath, caller, false)},
 		{Pattern: "POST /api/terminal/sandbox/sandhold/use/undo", Capability: dashapi.CapabilityLocal, Section: sec, Handler: sandholdUseHandler(configPath, nil, true)},
+		sandholdAccountRoute(configPath),
 	}
 }
 
 // sandholdUseBody is the body of both routes.
 type sandholdUseBody struct {
 	Fingerprint string `json:"fingerprint"`
+	// Account is the account the card showed (GET .../account): when this
+	// machine is not connected, the click registers it there first.
+	Account *sandholdUseAccountReq `json:"account,omitempty"`
 }
 
 // sandholdUseRouteIO is the writer the routes use (a variable so tests
@@ -76,24 +83,80 @@ func sandholdUseHandler(configPath string, caller sandholdCaller, undo bool) htt
 			sandholdDashJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()}, "")
 			return
 		}
-		run := sandholdUseApply
 		if undo {
-			run = sandholdUseUndo
+			v, changed, err := sandholdUseUndo(r.Context(), configPath, obs, b.Fingerprint, sandholdUseRouteIO(configPath))
+			sandholdUseAnswer(w, v, changed, err, true)
+			return
 		}
-		v, changed, err := run(r.Context(), configPath, obs, b.Fingerprint, sandholdUseRouteIO(configPath))
-		var se *sandboxSetupError
+		deps, err := sandholdDashDeps(configPath)
+		if err != nil {
+			sandholdDashJSON(w, http.StatusInternalServerError, map[string]string{"error": sandhold.PlainLine(err.Error())}, "")
+			return
+		}
+		if b.Account != nil && sandholdFlow.running() {
+			sandholdDashJSON(w, http.StatusConflict, map[string]any{"error": errSandholdFlowRunning.Error(), "fix": "finish it on the approval page, or stop it", "connect": sandholdFlow.current()}, "")
+			return
+		}
+		res, err := sandholdUseOneClick(r.Context(), configPath, obs, deps, b.Fingerprint, b.Account, sandholdUseRouteIO(configPath))
 		switch {
 		case err == nil:
-			sandholdDashJSON(w, http.StatusOK, map[string]any{"use": v, "changed": changed}, "")
-		case errors.Is(err, errSandholdUseNothing):
-			sandholdDashJSON(w, http.StatusConflict, map[string]any{"error": "There is nothing to change: " + sandholdUseNothingWhy(undo), "code": "nothing_to_change", "use": v}, "")
-		case errors.Is(err, errSandholdUseStale):
-			sandholdDashJSON(w, http.StatusConflict, map[string]string{"error": "The settings changed since the list was shown.", "fix": "Look at the list again and press the button once more.", "code": "stale"}, "")
-		case errors.As(err, &se):
-			sandholdDashJSON(w, se.status, map[string]string{"error": sandhold.PlainLine(se.msg), "code": se.code}, "")
+		case errors.Is(err, errSandholdUseNodeChanged):
+			sandholdDashJSON(w, http.StatusConflict, map[string]string{"error": "The SandHold node changed since the list was shown.", "fix": "Look at the list again and press the button once more.", "code": "stale"}, "")
+			return
+		case res.Kept == nil && sandholdIsRegisterErr(err):
+			// The sign-up was refused: nothing was changed.
+			msg, fix, code, status := sandholdRegisterRefusal(err)
+			body := map[string]any{"error": msg, "fix": fix, "code": code}
+			if code == sandhold.RegisterTermsChanged {
+				body["account"] = sandholdAccount(r.Context(), deps, true)
+			}
+			sandholdDashJSON(w, status, body, "")
+			return
 		default:
-			sandholdDashJSON(w, http.StatusInternalServerError, map[string]string{"error": sandhold.PlainLine(err.Error())}, "")
+			sandholdUseAnswer(w, res.View, res.Changed, err, false)
+			return
 		}
+		out := map[string]any{"use": res.View, "changed": res.Changed, "connected": res.Kept != nil}
+		if res.Kept != nil {
+			out["message"] = sandholdConnectedLine(*res.Kept, res.Created)
+		}
+		if len(res.Notes) > 0 {
+			out["notes"] = res.Notes
+		}
+		if res.Browser {
+			// The node has no one-step sign-up: its browser sign-in starts
+			// now, and the card shows its code and page (the connect view).
+			v, ferr := sandholdFlow.start(deps, res.Node, res.Defaulted, []string{"This node has no one-step sign-up yet, so its sign-in page is next: create your account there with a passkey, or sign in."})
+			if ferr == nil {
+				out["connect"] = v
+			}
+		}
+		sandholdDashJSON(w, http.StatusOK, out, "")
+	}
+}
+
+// sandholdIsRegisterErr reports a failure of the one-step sign-up (a
+// node's refusal, the terms changed, the node unreachable).
+func sandholdIsRegisterErr(err error) bool {
+	var re *sandhold.RegisterError
+	var tc *sandholdTermsChanged
+	return errors.As(err, &re) || errors.As(err, &tc) || errors.Is(err, sandhold.ErrUnreachable) || errors.Is(err, errSandholdNoDevice)
+}
+
+// sandholdUseAnswer writes an apply's or an undo's answer.
+func sandholdUseAnswer(w http.ResponseWriter, v sandholdUseView, changed []sandholdUseChange, err error, undo bool) {
+	var se *sandboxSetupError
+	switch {
+	case err == nil:
+		sandholdDashJSON(w, http.StatusOK, map[string]any{"use": v, "changed": changed}, "")
+	case errors.Is(err, errSandholdUseNothing):
+		sandholdDashJSON(w, http.StatusConflict, map[string]any{"error": "There is nothing to change: " + sandholdUseNothingWhy(undo), "code": "nothing_to_change", "use": v}, "")
+	case errors.Is(err, errSandholdUseStale):
+		sandholdDashJSON(w, http.StatusConflict, map[string]string{"error": "The settings changed since the list was shown.", "fix": "Look at the list again and press the button once more.", "code": "stale"}, "")
+	case errors.As(err, &se):
+		sandholdDashJSON(w, se.status, map[string]string{"error": sandhold.PlainLine(se.msg), "code": se.code}, "")
+	default:
+		sandholdDashJSON(w, http.StatusInternalServerError, map[string]string{"error": sandhold.PlainLine(err.Error())}, "")
 	}
 }
 

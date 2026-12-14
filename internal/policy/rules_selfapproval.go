@@ -628,6 +628,13 @@ var consentAskVerbs = []selfApprovalVerb{
 		path: []string{"cloud", "delete-account"}, desc: "clears this machine's Observer Cloud sign-in",
 		when: func(args, _ []string) bool { return boolFlagTrue(args, "--local-only") },
 	},
+	// The one-step SandHold connect (lane O1, 2026-12-14, SandHold contract
+	// C1): with no node named, `sandbox connect` creates a SandHold account
+	// for this machine on the default node and accepts SandHold's Terms and
+	// DPA, with no browser step a person would have to pass, so the guard
+	// asks (`--yes` skips the command's own prompt). `--browser` still needs
+	// the person on the node's page; asking there too costs nothing.
+	{path: []string{"sandbox", "connect"}, desc: "connects this machine to a SandHold account (with no node named, creates one on the default node and accepts SandHold's Terms and DPA)"},
 }
 
 // verbRowMatches reports whether a CLI invocation (args, and their

@@ -125,3 +125,36 @@ test("not connected, the card shows the offer and Connect", () => {
   assert.match(html, /Start free with no card/);
   assert.match(html, />Connect</);
 });
+
+test("not connected, the usual node takes the one-step sign-up: no page to open, the account and its Terms", () => {
+  const html = renderToStaticMarkup(
+    <SandholdConnect
+      place={none}
+      account={{
+        needed: true,
+        node: "https://sandhold-sb.dynv6.net:48000",
+        one_step: true,
+        open: true,
+        terms: { version: "t1", url: "https://sandhold-sb.dynv6.net:48000/legal/terms" },
+        dpa: { version: "d1", url: "https://sandhold-sb.dynv6.net:48000/legal/dpa" },
+        lines: ["Creates a SandHold account for this machine on https://sandhold-sb.dynv6.net:48000.", "Pressing it accepts SandHold's Terms (x) and DPA (y)."],
+      }}
+    />,
+  );
+  assert.match(html, />Connect</);
+  assert.match(html, /Creates a SandHold account for this machine/);
+  assert.match(html, /href="https:\/\/sandhold-sb\.dynv6\.net:48000\/legal\/terms"/);
+  assert.doesNotMatch(html, /create your account with a passkey/);
+  assert.doesNotMatch(html, /Pressing it accepts SandHold's Terms \(x\)/);
+});
+
+test("not connected, an older node: the sign-in page as before", () => {
+  const html = renderToStaticMarkup(
+    <SandholdConnect
+      place={none}
+      account={{ needed: true, node: "https://old.example", one_step: false, browser: true, open: false, terms: { version: "", url: "" }, dpa: { version: "", url: "" }, lines: ["This SandHold node (https://old.example) has no one-step sign-up yet."] }}
+    />,
+  );
+  assert.match(html, /create your account with a passkey/);
+  assert.doesNotMatch(html, /Creates a SandHold account/);
+});

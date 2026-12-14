@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -47,6 +48,63 @@ func (k APIKey) String() string { return "sandhold API key" }
 
 // Format prints String for every verb, so the key never reaches a log line.
 func (k APIKey) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(k.String())) }
+
+// Renewer is a credential that can be replaced when the node answers 401
+// (a kept key that expired or was revoked): the client calls Renew once and
+// sends the call again (client.go send).
+type Renewer interface {
+	Authorizer
+	Renew(ctx context.Context) error
+}
+
+// RenewingKey is an API key that renews itself: on a 401 the client asks
+// renew for a new key (the device register, register.go, from the cmd
+// layer, which keeps it) and uses it from then on. It never prints its key.
+type RenewingKey struct {
+	mu    sync.Mutex
+	key   string
+	renew func(ctx context.Context, old string) (string, error)
+}
+
+// NewRenewingKey is key, renewed by renew.
+func NewRenewingKey(key string, renew func(ctx context.Context, old string) (string, error)) *RenewingKey {
+	return &RenewingKey{key: key, renew: renew}
+}
+
+// Authorize sets X-API-Key to the current key.
+func (k *RenewingKey) Authorize(ctx context.Context, method, target string, h http.Header) error {
+	k.mu.Lock()
+	key := k.key
+	k.mu.Unlock()
+	return APIKey(key).Authorize(ctx, method, target, h)
+}
+
+// Renew replaces the key with a new one.
+func (k *RenewingKey) Renew(ctx context.Context) error {
+	if k.renew == nil {
+		return errors.New("sandhold: this key cannot be renewed")
+	}
+	k.mu.Lock()
+	old := k.key
+	k.mu.Unlock()
+	nk, err := k.renew(ctx, old)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(nk) == "" {
+		return errors.New("sandhold: the renewal gave no key")
+	}
+	k.mu.Lock()
+	k.key = nk
+	k.mu.Unlock()
+	return nil
+}
+
+// String names the credential without its value.
+func (k *RenewingKey) String() string { return "sandhold API key (renews itself)" }
+
+// Format prints String for every verb.
+func (k *RenewingKey) Format(f fmt.State, _ rune) { _, _ = f.Write([]byte(k.String())) }
 
 // DPoPSigner returns the access token and a fresh DPoP proof for one call
 // (htm, htu). The token is bound to the key the proof is signed with.

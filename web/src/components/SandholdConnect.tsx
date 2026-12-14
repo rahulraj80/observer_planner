@@ -17,6 +17,8 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/primitives";
 import { ApiError, fetchJSON } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
+import { SandholdAccountLines } from "@/components/SandholdUse";
+import { accountReq, canRegister, type SandholdAccount } from "@/lib/sandholdUse";
 import {
   connectBody,
   flowFromError,
@@ -36,12 +38,15 @@ export function SandholdConnect({
   place,
   onChanged,
   compact = false,
+  account,
 }: {
   place: SandholdConnectPlace | null;
   /** Called once the connection changed (connected, or disconnected). */
   onChanged?: () => void;
   /** A smaller form (the advisor panel, the New Terminal dialog). */
   compact?: boolean;
+  /** The account Connect makes (tests give it; else read while not connected). */
+  account?: SandholdAccount | null;
 }) {
   const [flow, setFlow] = useState<SandholdFlow | null>(place?.connect ?? null);
   const [busy, setBusy] = useState("");
@@ -60,6 +65,27 @@ export function SandholdConnect({
 
   const token = place?.confirm_token ?? "";
   const row = flowRow(flow?.state);
+  const [acct, setAcct] = useState<SandholdAccount | null>(account ?? null);
+  const notConnected = !!place && !place.connected;
+
+  // Not connected: read what Connect would do about an account (the
+  // one-step sign-up on the usual node: its offer and the Terms it
+  // accepts), unless a test gave it.
+  useEffect(() => {
+    if (account !== undefined || !notConnected || !token) return;
+    let stop = false;
+    fetchJSON<SandholdAccount>(`${BASE}/account`, undefined, { headers: { "X-Observer-Confirm": token } })
+      .then((a) => {
+        if (!stop) setAcct(a);
+      })
+      .catch(() => {
+        // Without it Connect uses the node's sign-in page.
+      });
+    return () => {
+      stop = true;
+    };
+  }, [account, notConnected, token]);
+  const oneStep = !other && canRegister(acct);
 
   // While the sign-in runs, ask where it stands.
   useEffect(() => {
@@ -113,6 +139,31 @@ export function SandholdConnect({
     setBusy("connect");
     setRefusal(null);
     setSaid([]);
+    if (oneStep) {
+      // The one-step sign-up: no page to open, the daemon answers once
+      // this machine is connected (or why not).
+      try {
+        const v = await post<SandholdFlow>(`${BASE}/connect`, JSON.stringify({ account: accountReq(acct) }));
+        setFlow(v);
+        if (v.state === "connected") {
+          setSaid([v.message ?? "Connected."]);
+          onChanged?.();
+        }
+      } catch (e) {
+        if (e instanceof ApiError) {
+          try {
+            const b = JSON.parse(e.body) as { account?: SandholdAccount };
+            if (b.account) setAcct(b.account);
+          } catch {
+            // Not JSON: the refusal's text is shown below.
+          }
+        }
+        refused(e);
+      } finally {
+        setBusy("");
+      }
+      return;
+    }
     // Opened now, inside the click, so the browser lets it open; it is sent
     // to the approval page once the node gave it, and closed otherwise.
     const tab = window.open("", "_blank");
@@ -288,7 +339,12 @@ export function SandholdConnect({
           {other ? "Use the usual node" : place.connected ? "Connect another node" : "Another node"}
         </button>
       </div>
-      {!place.connected && !compact && (
+      {!place.connected && !other && acct?.needed && (acct.one_step || acct.problem) && (
+        <div className={textSize}>
+          <SandholdAccountLines account={acct} heading={false} />
+        </div>
+      )}
+      {!place.connected && !compact && !oneStep && (
         <p className={`${textSize} text-fg-3`}>
           {place.org_connect
             ? `Through your org: no sign-in page and no key kept; each call carries a short-lived token from your org, to ${place.org_node || "your org's node"}. `

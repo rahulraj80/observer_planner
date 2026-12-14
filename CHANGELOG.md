@@ -4,6 +4,14 @@ All notable changes to SuperBased Observer are documented here.
 
 ## [Unreleased]
 
+- **Use SandHold in one click.** On a fresh install, Use SandHold (Terminals > Sandboxes, or
+  `observer sandbox use sandhold`) now also creates a SandHold account for this machine on
+  SandHold's default node, with no address, browser tab, passkey or command-line step. The list says
+  so first, with the node's offer and links to the Terms and DPA the click accepts. The account comes
+  from the node's one-step sign-up, signed with a per-node device key kept in the keychain; the kept
+  key renews itself with that device key. `observer sandbox connect` with no node does the same
+  (`--browser` for the passkey sign-in). A node without the one-step sign-up uses its sign-in page, as
+  before.
 - **Every page says what the telemetry default is.** PRIVACY.md, the VS Code extension's README,
   walkthrough and guides no longer say that no usage data is sent: this build
   sends the content-free `baseline` level of usage telemetry by default (four levels: `off`,

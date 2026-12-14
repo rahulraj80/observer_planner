@@ -155,17 +155,18 @@ make build && ./bin/observer start
 `~/.observer/config.toml` says otherwise); open it in your browser.
 
 1. **Use SandHold.** In the dashboard, open Terminals > Sandboxes. The SandHold node card's **Use
-   SandHold** lists the four settings it changes (the SandHold component, sandboxed launches,
-   SandHold first in the backends, Run in sandbox checked by default) and changes them when you
-   agree. No restart; **Stop using SandHold** puts them back. CLI: `observer sandbox use sandhold`.
-2. **Connect.** **Connect** on the same card opens SandHold in a new tab: create an account with a
-   passkey (or sign in) and this machine is connected. Start free with no card: $10 of credit for
-   14 days on Sealed sandboxes. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your
-   first 30 days, Vault included. CLI: `observer sandbox connect`.
-3. **Agree to what is sent.** Before the first run, agree once to what leaves this machine for the
-   node (the project folder's files, the agent, the network it gets). Today this step is on the command
-   line: `observer sandbox hosted consent sandhold --workspace <project folder>` shows it and asks.
-   Until then New Terminal lists "SandHold (your node)" as unavailable ("no recorded consent").
+   SandHold** lists what it does: the four settings it changes (the SandHold component, sandboxed
+   launches, SandHold first in the backends, Run in sandbox checked by default) and the SandHold
+   account it creates for this machine on SandHold's node, with the node's offer (start free with no
+   card: $10 of credit for 14 days on Sealed sandboxes). Pressing it accepts SandHold's Terms and DPA
+   (linked in the list). One click does it all: no browser tab, no passkey, no restart. You can add a
+   passkey to the account later from **Open in SandHold**. **Stop using SandHold** puts the settings
+   back and keeps the connection. CLI: `observer sandbox use sandhold`.
+2. **Another node, or a passkey.** **Connect** > **Another node** (or `observer sandbox connect
+   <node> --browser`) uses the node's sign-in page instead.
+3. **Agree to what is sent.** The first time you start a SandHold run from a project, New Terminal
+   shows what leaves this machine for the node (the project folder's files, the agent, the network it
+   gets) and an **Agree** button. CLI: `observer sandbox hosted consent sandhold --workspace <folder>`.
 4. **New Terminal.** Pick your agent and a project folder. The first time, the dialog asks to allow the
    agent and the folder, and the agent must also be installed on this machine (the dialog offers its
    installer), although the box installs its own copy. The dialog then starts on "SandHold (your

@@ -31,7 +31,7 @@ export type UseMode = "use" | "undo";
 export type UsePhase = "idle" | "review" | "working" | "done" | "refused";
 
 /** The card's state. */
-export type UseState = { phase: UsePhase; mode: UseMode; message?: string; fix?: string };
+export type UseState = { phase: UsePhase; mode: UseMode; message?: string; fix?: string; connected?: boolean };
 
 /** The list a mode shows, and the fingerprint the click sends. */
 export function useList(v: SandholdUseView, mode: UseMode): { changes: SandholdUseChange[]; fingerprint: string } {
@@ -40,9 +40,78 @@ export function useList(v: SandholdUseView, mode: UseMode): { changes: SandholdU
     : { changes: v.undo ?? [], fingerprint: v.undo_fingerprint ?? "" };
 }
 
-/** useBody is the body of both routes. */
-export function useBody(fingerprint: string): string {
-  return JSON.stringify({ fingerprint });
+/** One legal text the one-step sign-up accepts. */
+export type SandholdLegalDoc = { version: string; url: string };
+
+/**
+ * What Use SandHold (or Connect with no node named) does about an account
+ * (GET /api/terminal/sandbox/sandhold/account, the daemon's
+ * sandholdAccountView): nothing once connected, else the node it makes an
+ * account on and the Terms and DPA the click accepts.
+ */
+export type SandholdAccount = {
+  needed: boolean;
+  node?: string;
+  defaulted?: boolean;
+  one_step: boolean;
+  browser?: boolean;
+  known?: boolean;
+  open: boolean;
+  reason?: string;
+  terms: SandholdLegalDoc;
+  dpa: SandholdLegalDoc;
+  privacy?: SandholdLegalDoc;
+  offer?: string;
+  lines: string[];
+  problem?: string;
+};
+
+/** The account half of a click: the node and the versions shown. */
+export type AccountReq = { node: string; terms: string; dpa: string };
+
+/** canRegister reports an account the click can make in one step. */
+export function canRegister(a: SandholdAccount | null | undefined): boolean {
+  return !!a && a.needed && a.one_step && (a.open || !!a.known) && !!a.terms?.version && !!a.dpa?.version;
+}
+
+/**
+ * accountReq is what a click sends about the account: the one-step sign-up
+ * (the versions shown), the browser sign-in next (no versions), or nothing.
+ */
+export function accountReq(a: SandholdAccount | null | undefined): AccountReq | undefined {
+  if (!a || !a.needed || !a.node) return undefined;
+  if (canRegister(a)) return { node: a.node, terms: a.terms.version, dpa: a.dpa.version };
+  if (a.browser) return { node: a.node, terms: "", dpa: "" };
+  return undefined;
+}
+
+/**
+ * accountText is the account lines without the one that names the Terms and
+ * DPA, which the card shows with links (acceptsLegal).
+ */
+export function accountText(a: SandholdAccount): string[] {
+  return (a.lines ?? []).filter((l) => !l.startsWith("Pressing it accepts"));
+}
+
+/** acceptsLegal reports whether the click accepts the Terms and DPA. */
+export function acceptsLegal(a: SandholdAccount | null | undefined): boolean {
+  return canRegister(a);
+}
+
+/** useBody is the body of both routes (the account only for Use SandHold). */
+export function useBody(fingerprint: string, account?: AccountReq): string {
+  return JSON.stringify(account ? { fingerprint, account } : { fingerprint });
+}
+
+/**
+ * useFootnote is the line under Use SandHold's list: what it does not do,
+ * which says nothing leaves this machine only when nothing does.
+ */
+export function useFootnote(mode: UseMode, a: SandholdAccount | null | undefined): string {
+  if (mode === "use" && a?.needed && (canRegister(a) || a.browser)) {
+    return "Allowing an agent and a folder stays New Terminal's own step.";
+  }
+  return USE_FOOTNOTES[mode];
 }
 
 /**
@@ -75,6 +144,9 @@ export const USE_DONE: Record<UseMode, string> = {
   undo: "Sandboxed terminals no longer run on SandHold by default. The connection, if any, is kept.",
 };
 
+/** What the card says once Use SandHold also connected this machine. */
+export const USE_DONE_CONNECTED = "SandHold is in use and this machine is connected. Next: open New Terminal and pick a project.";
+
 /** The line under the list: what the change does not do. */
 export const USE_FOOTNOTES: Record<UseMode, string> = {
   use: "Nothing leaves this machine: connecting to a node is the next step. Allowing an agent and a folder stays New Terminal's own step.",
@@ -85,15 +157,17 @@ export const USE_FOOTNOTES: Record<UseMode, string> = {
  * useRefusal reads a refused call's body (the daemon's {error, fix, code})
  * into the card's words.
  */
-export function useRefusal(body: string): { message: string; fix?: string; code?: string } {
+export function useRefusal(body: string): { message: string; fix?: string; code?: string; account?: SandholdAccount } {
   try {
-    const b = JSON.parse(body) as { error?: unknown; fix?: unknown; code?: unknown };
+    const b = JSON.parse(body) as { error?: unknown; fix?: unknown; code?: unknown; account?: unknown };
     if (b && typeof b.error === "string" && b.error) {
-      return {
+      const out: { message: string; fix?: string; code?: string; account?: SandholdAccount } = {
         message: b.error,
         fix: typeof b.fix === "string" && b.fix ? b.fix : undefined,
         code: typeof b.code === "string" ? b.code : undefined,
       };
+      if (b.account && typeof b.account === "object") out.account = b.account as SandholdAccount;
+      return out;
     }
   } catch {
     // Not JSON: the text itself.

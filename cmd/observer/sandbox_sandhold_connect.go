@@ -59,7 +59,6 @@ func sandholdSignInKeep(ctx context.Context, deps sandholdDeps, node string, sho
 	if note == nil {
 		note = func(string) {}
 	}
-	saved, savedErr := sandholdLoadCredential(deps.observerDir)
 	si := &sandhold.SignIn{
 		Client:   sandhold.NewClient(node, ""),
 		ClientID: sandholdClientID(deps.hostname),
@@ -70,9 +69,25 @@ func sandholdSignInKeep(ctx context.Context, deps sandholdDeps, node string, sho
 	if err != nil {
 		return sandholdKept{}, err
 	}
+	return sandholdKeepGrant(ctx, deps, node, g, "", note)
+}
 
+// sandholdKeepGrant keeps what a node granted this machine, however the
+// grant was had (the browser sign-in above, or the one-step device
+// register, sandbox_sandhold_register.go): the key in the keystore, and
+// only then the connection record (deviceKey names the device key the
+// grant came by, "" for the browser sign-in); a key this machine cannot
+// keep is revoked at once, and the key it replaces is revoked at its node.
+func sandholdKeepGrant(ctx context.Context, deps sandholdDeps, node string, g sandhold.Grant, deviceKey string, note func(string)) (sandholdKept, error) {
+	if deps.now == nil {
+		deps.now = time.Now
+	}
+	if note == nil {
+		note = func(string) {}
+	}
+	saved, savedErr := sandholdLoadCredential(deps.observerDir)
 	c := sandhold.NewClient(node, g.Key)
-	conn := sandhold.Connection{URL: node, KeyID: g.KeyID, Org: g.Org, User: g.User, ExpiresAt: g.ExpiresAt, ConnectedAt: deps.now().UTC()}
+	conn := sandhold.Connection{URL: node, KeyID: g.KeyID, Org: g.Org, User: g.User, ExpiresAt: g.ExpiresAt, ConnectedAt: deps.now().UTC(), DeviceKey: deviceKey}
 	where, err := sandholdSaveCredential(deps.observerDir, sandhold.Credential{URL: node, Key: g.Key, KeyID: g.KeyID})
 	if err != nil {
 		// Never leave a key working that this machine cannot keep.
@@ -118,9 +133,39 @@ func sandholdSignInKeep(ctx context.Context, deps sandholdDeps, node string, sho
 	return k, nil
 }
 
-// runSandholdConnect is `observer sandbox connect`.
+// sandholdConnectOpts are `observer sandbox connect`'s choices beyond the
+// node.
+type sandholdConnectOpts struct {
+	// noBrowser: print the approval page, never open it.
+	noBrowser bool
+	// browser: use the node's browser sign-in even where the one-step
+	// sign-up would do.
+	browser bool
+	// yes accepts SandHold's Terms and DPA without asking; ask asks (nil
+	// where no person can answer).
+	yes bool
+	ask func(prompt string) (bool, error)
+}
+
+// runSandholdConnect is `observer sandbox connect` with the browser options
+// only (no --yes, nobody to ask).
 func runSandholdConnect(ctx context.Context, w io.Writer, deps sandholdDeps, raw string, noBrowser bool) error {
+	return runSandholdConnectWith(ctx, w, deps, raw, sandholdConnectOpts{noBrowser: noBrowser})
+}
+
+// runSandholdConnectWith is `observer sandbox connect`. With no node named
+// and this machine not connected, it uses the node's one-step sign-up (no
+// browser), after showing what that makes and accepts; --browser, a node
+// named, or a node without the one-step sign-up take the browser sign-in.
+func runSandholdConnectWith(ctx context.Context, w io.Writer, deps sandholdDeps, raw string, opts sandholdConnectOpts) error {
 	out := sandhold.PlainWriter(w)
+	if strings.TrimSpace(raw) == "" && !opts.browser {
+		done, err := sandholdConnectOneStep(ctx, out, deps, opts)
+		if done || err != nil {
+			return err
+		}
+	}
+	noBrowser := opts.noBrowser
 	node, defaulted, err := sandholdConnectNode(deps, raw)
 	if err != nil {
 		return fmt.Errorf("sandbox connect: %w", err)
@@ -246,7 +291,7 @@ func sandholdPrintConnected(out io.Writer, node, where string, conn sandhold.Con
 		}
 	}
 	fmt.Fprintln(out, "\nThe node appears in Observer's sandbox backends as \"sandhold\" (observer sandbox status --backend sandhold).")
-	fmt.Fprintln(out, "Next: Use SandHold on Terminals > Sandboxes (or `observer sandbox use sandhold`) makes New Terminal start on it. Before its first run, agree to what is sent to the node: `observer sandbox hosted consent sandhold --workspace <project folder>`.")
+	fmt.Fprintln(out, "Next: Use SandHold on Terminals > Sandboxes (or `observer sandbox use sandhold`) makes New Terminal start on it. Before its first run from a project, New Terminal shows what a run sends to the node and asks you to agree (`observer sandbox hosted consent sandhold --workspace <project folder>` does the same here).")
 }
 
 // sandholdNodeOffer is the node's free offer, in its words, as the
@@ -275,4 +320,46 @@ func sandholdNodeOffer(ctx context.Context, node string) []string {
 		lines = append(lines, "On the page that opens, create your account with a passkey (or sign in) and this machine is connected in the same step.")
 	}
 	return lines
+}
+
+// sandholdConnectOneStep is connect's one-step sign-up: done is false when
+// it does not apply here (this machine is connected, or the node predates
+// it, said so), and the browser sign-in follows.
+func sandholdConnectOneStep(ctx context.Context, out io.Writer, deps sandholdDeps, opts sandholdConnectOpts) (bool, error) {
+	acct := sandholdAccount(ctx, deps, true)
+	switch {
+	case !acct.Needed:
+		return false, nil
+	case acct.Browser:
+		fmt.Fprintf(out, "%s has no one-step sign-up yet: using its browser sign-in.\n", acct.Node)
+		return false, nil
+	case !sandholdAccountCanRegister(acct):
+		return true, fmt.Errorf("sandbox connect: %s", strings.Join(acct.Lines, " "))
+	}
+	if acct.Defaulted {
+		fmt.Fprintf(out, "No node given: connecting to SandHold at %s (another node: observer sandbox connect <node-url>).\n", acct.Node)
+	}
+	for _, l := range acct.Lines {
+		fmt.Fprintln(out, l)
+	}
+	if !opts.yes {
+		if opts.ask == nil {
+			return true, errors.New("sandbox connect: run it again with --yes to accept SandHold's Terms and DPA and connect (or answer in a terminal; --browser signs in on the node's page instead)")
+		}
+		ok, err := opts.ask("Accept and connect? [y/N] ")
+		if err != nil || !ok {
+			fmt.Fprintln(out, "Not connected: nothing was sent.")
+			return true, err
+		}
+	}
+	k, reg, err := sandholdRegisterKeep(ctx, deps, acct.Node, &sandhold.Accept{Terms: acct.Terms.Version, DPA: acct.DPA.Version}, func(n string) { fmt.Fprintln(out, n) })
+	if err != nil {
+		msg, fix, _, _ := sandholdRegisterRefusal(err)
+		return true, fmt.Errorf("sandbox connect: not connected: %s; to fix: %s", strings.TrimSuffix(msg, "."), fix)
+	}
+	if reg.Created {
+		fmt.Fprintln(out, "A new SandHold account was made for this machine; add a passkey to it later from Open in SandHold (observer sandbox open).")
+	}
+	sandholdPrintConnected(out, acct.Node, k.where, k.conn, k.expires, k.whoErr, k.targetsFailed)
+	return true, nil
 }

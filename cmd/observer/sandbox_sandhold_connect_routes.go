@@ -320,6 +320,9 @@ func sandholdAgentRefused(w http.ResponseWriter, r *http.Request, caller sandhol
 // sign-in would pick (SANDHOLD_URL, the saved node, SandHold's public node).
 type sandholdConnectBody struct {
 	Node string `json:"node"`
+	// Account is the account the card showed (GET .../account): with no
+	// node named, the connect is the one-step sign-up there (no browser).
+	Account *sandholdUseAccountReq `json:"account,omitempty"`
 }
 
 // sandholdReadConnectBody reads the body ({} or {"node": ...}).
@@ -362,7 +365,21 @@ func sandholdConnectStartHandler(configPath string, caller sandholdCaller) http.
 			sandholdDashJSON(w, http.StatusBadRequest, map[string]string{"error": sandhold.PlainLine(err.Error())}, "")
 			return
 		}
+		var oneStepNote string
+		if body.Node == "" && body.Account != nil && body.Account.Terms != "" && !sandholdConnected(deps) {
+			if body.Account.Node != node {
+				sandholdDashJSON(w, http.StatusConflict, map[string]string{"error": "The SandHold node changed since the card was shown.", "fix": "Look at the card again and press Connect once more.", "code": "stale"}, "")
+				return
+			}
+			if sandholdConnectOneStepRoute(w, r, deps, node, defaulted, body.Account) {
+				return
+			}
+			oneStepNote = "This node has no one-step sign-up yet, so its sign-in page is next: create your account there with a passkey, or sign in."
+		}
 		var offer []string
+		if oneStepNote != "" {
+			offer = append(offer, oneStepNote)
+		}
 		for _, l := range sandholdNodeOffer(r.Context(), node) {
 			offer = append(offer, sandhold.PlainLine(l))
 		}
@@ -456,4 +473,26 @@ func sandholdLines(s string) []string {
 		}
 	}
 	return out
+}
+
+// sandholdConnectOneStepRoute is the card's Connect by the one-step sign-up
+// (sandbox_sandhold_register.go): it answers and reports true, or reports
+// false when the node has no one-step sign-up (the browser sign-in follows).
+func sandholdConnectOneStepRoute(w http.ResponseWriter, r *http.Request, deps sandholdDeps, node string, defaulted bool, acct *sandholdUseAccountReq) bool {
+	var notes []string
+	k, reg, err := sandholdRegisterKeep(r.Context(), deps, node, &sandhold.Accept{Terms: acct.Terms, DPA: acct.DPA}, func(n string) { notes = append(notes, sandhold.PlainLine(n)) })
+	if errors.Is(err, sandhold.ErrNoDeviceRegister) {
+		return false
+	}
+	if err != nil {
+		msg, fix, code, status := sandholdRegisterRefusal(err)
+		body := map[string]any{"error": msg, "fix": fix, "code": code}
+		if code == sandhold.RegisterTermsChanged {
+			body["account"] = sandholdAccount(r.Context(), deps, true)
+		}
+		sandholdDashJSON(w, status, body, "")
+		return true
+	}
+	sandholdDashJSON(w, http.StatusOK, sandholdFlowView{State: sandholdFlowConnected, Node: node, Defaulted: defaulted, Message: sandholdConnectedLine(k, reg.Created), Notes: notes}, "")
+	return true
 }

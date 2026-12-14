@@ -1,6 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { changeLine, offerUndo, offerUse, useBody, useList, useRefusal, type SandholdUseView } from "./sandholdUse.ts";
+import {
+  accountReq,
+  accountText,
+  canRegister,
+  changeLine,
+  offerUndo,
+  offerUse,
+  useBody,
+  useFootnote,
+  useList,
+  useRefusal,
+  type SandholdAccount,
+  type SandholdUseView,
+} from "./sandholdUse.ts";
 
 const fresh: SandholdUseView = {
   in_use: false,
@@ -43,4 +56,50 @@ test("a refusal reads the daemon's error and fix", () => {
   });
   assert.deepEqual(useRefusal("forbidden: missing token\n"), { message: "forbidden: missing token" });
   assert.deepEqual(useRefusal(""), { message: "The change could not be made." });
+});
+
+const oneStep: SandholdAccount = {
+  needed: true,
+  node: "https://sandhold-sb.dynv6.net:48000",
+  defaulted: true,
+  one_step: true,
+  open: true,
+  terms: { version: "t1", url: "https://sandhold-sb.dynv6.net:48000/legal/terms" },
+  dpa: { version: "d1", url: "https://sandhold-sb.dynv6.net:48000/legal/dpa" },
+  lines: [
+    "Creates a SandHold account for this machine on https://sandhold-sb.dynv6.net:48000.",
+    "Start free with no card.",
+    "Pressing it accepts SandHold's Terms (https://sandhold-sb.dynv6.net:48000/legal/terms) and DPA (https://sandhold-sb.dynv6.net:48000/legal/dpa).",
+  ],
+};
+
+test("the one-step sign-up: what the click sends about the account", () => {
+  assert.equal(canRegister(oneStep), true);
+  assert.deepEqual(accountReq(oneStep), { node: oneStep.node, terms: "t1", dpa: "d1" });
+  assert.equal(useBody("fp", accountReq(oneStep)), JSON.stringify({ fingerprint: "fp", account: { node: oneStep.node, terms: "t1", dpa: "d1" } }));
+  assert.equal(useBody("fp"), JSON.stringify({ fingerprint: "fp" }));
+  // The Terms line is shown with links, not as text.
+  assert.deepEqual(accountText(oneStep), oneStep.lines.slice(0, 2));
+  // An older node: the browser sign-in next, no versions sent.
+  const older = { ...oneStep, one_step: false, browser: true, terms: { version: "", url: "" }, dpa: { version: "", url: "" } };
+  assert.equal(canRegister(older), false);
+  assert.deepEqual(accountReq(older), { node: oneStep.node, terms: "", dpa: "" });
+  // Closed to new accounts, connected, or unreachable: nothing sent.
+  assert.equal(accountReq({ ...oneStep, open: false }), undefined);
+  assert.equal(accountReq({ ...oneStep, needed: false }), undefined);
+  assert.equal(accountReq({ ...oneStep, one_step: false, problem: "timeout" }), undefined);
+  // A machine the node knows connects again even while sign-up is closed.
+  assert.equal(canRegister({ ...oneStep, open: false, known: true }), true);
+});
+
+test("the footnote says nothing leaves the machine only when nothing does", () => {
+  assert.match(useFootnote("use", null), /Nothing leaves this machine/);
+  assert.doesNotMatch(useFootnote("use", oneStep), /Nothing leaves this machine/);
+  assert.match(useFootnote("undo", oneStep), /changed again since/);
+});
+
+test("a terms_changed refusal carries the new account view", () => {
+  const r = useRefusal(JSON.stringify({ error: "SandHold's Terms or DPA changed since they were shown.", fix: "Look again.", code: "terms_changed", account: { ...oneStep, terms: { version: "t2", url: "x" } } }));
+  assert.equal(r.code, "terms_changed");
+  assert.equal(r.account?.terms.version, "t2");
 });
