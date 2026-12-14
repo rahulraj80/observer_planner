@@ -26,6 +26,13 @@ func TestContractSignupOffer(t *testing.T) {
 	if got := info.Offer.Line(); got != want {
 		t.Errorf("line %q, want %q", got, want)
 	}
+	// C2: email, password and an authenticator code; a passkey optional.
+	if si := info.Signin; si == nil || !si.Password || !si.Passkey || si.PasswordMin != 10 || si.PasswordMax != 128 {
+		t.Errorf("signin %+v", info.Signin)
+	}
+	if got := info.CreateAccountWords(); got != "with an email, a password and a code from an authenticator app" {
+		t.Errorf("create account words %q", got)
+	}
 	o := info.Offer
 	if o.BillingOff || o.TopUpUSD != 20 || o.TopUpBelowUSD != 5 || o.FreeLimits == nil || o.FreeLimits.MaxRunMinutes != 30 || o.FreeLimits.AtOnce != 2 || o.FreeLimits.PerDay != 20 ||
 		o.Starter == nil || o.Verified == nil || o.CardSkips != 0 ||

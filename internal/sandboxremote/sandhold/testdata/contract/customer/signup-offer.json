@@ -1,6 +1,6 @@
 {
   "name": "signup-offer",
-  "about": "Before an account exists: whether the node takes sign-ups (closed in test mode unless with an invite), the starter limits and the free offer: grant (starter), the starter and verified grants (credit, days, tiers, network, limits, the Starter's CPU throttle), the refundable card check, auto top-up and expect. freeDays and allowanceUsd are the verified month's; cardSkips is always 0.",
+  "about": "Before an account exists: whether the node takes sign-ups (closed in test mode unless with an invite), how people sign up and in (signin: email, password and an authenticator code by default, the password's length bounds; a passkey only as an optional extra), the starter limits and the free offer: grant (starter), the starter and verified grants (credit, days, tiers, network, limits, the Starter's CPU throttle), the refundable card check, auto top-up and expect. freeDays and allowanceUsd are the verified month's; cardSkips is always 0.",
   "method": "GET",
   "path": "/app/api/signup",
   "status": 200,
@@ -90,6 +90,12 @@
       }
     },
     "selfServe": true,
+    "signin": {
+      "passkey": true,
+      "password": true,
+      "passwordMax": 128,
+      "passwordMin": 10
+    },
     "signupClosed": true,
     "starter": {
       "allow": [

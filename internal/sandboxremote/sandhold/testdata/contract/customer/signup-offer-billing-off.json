@@ -90,6 +90,12 @@
       }
     },
     "selfServe": true,
+    "signin": {
+      "passkey": true,
+      "password": true,
+      "passwordMax": 128,
+      "passwordMin": 10
+    },
     "signupClosed": true,
     "starter": {
       "allow": [

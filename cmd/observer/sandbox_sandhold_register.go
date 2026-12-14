@@ -55,23 +55,30 @@ const sandholdRegisterTimeout = 30 * time.Second
 // ---- device key custody -----------------------------------------------------
 
 // sandholdLoadDevice reads the device key for node: nil and no error when
-// this machine holds none.
+// this machine holds none. The default node's key is looked for under each
+// of its names (sandhold.NodeNames), so a key made when the node was called
+// by its old name keeps the same account; the record is not rewritten (its
+// URL stays the name it was made under, and it is saved back there).
 func sandholdLoadDevice(observerDir, node string) (*sandhold.DeviceRecord, error) {
-	raw, err := sandholdKeystoreOpen(observerDir).Get(sandhold.DeviceRecordName(node))
-	if errors.Is(err, keystore.ErrNotFound) {
-		return nil, nil
+	ks := sandholdKeystoreOpen(observerDir)
+	for _, name := range sandhold.NodeNames(node) {
+		raw, err := ks.Get(sandhold.DeviceRecordName(name))
+		if errors.Is(err, keystore.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the SandHold device key could not be read from the keystore: %w", err)
+		}
+		r, err := sandhold.DecodeDevice([]byte(raw))
+		if err != nil {
+			return nil, err
+		}
+		if !sandhold.SameNodeURL(r.URL, node) {
+			return nil, errors.New("the saved SandHold device key is for another node")
+		}
+		return &r, nil
 	}
-	if err != nil {
-		return nil, fmt.Errorf("the SandHold device key could not be read from the keystore: %w", err)
-	}
-	r, err := sandhold.DecodeDevice([]byte(raw))
-	if err != nil {
-		return nil, err
-	}
-	if r.URL != node {
-		return nil, errors.New("the saved SandHold device key is for another node")
-	}
-	return &r, nil
+	return nil, nil
 }
 
 // sandholdSaveDevice keeps a device key.
@@ -86,13 +93,23 @@ func sandholdSaveDevice(observerDir string, r sandhold.DeviceRecord) error {
 	return nil
 }
 
-// sandholdForgetDevice removes the device key for node (none is not an
-// error).
+// sandholdForgetDevice removes the device key for node under each of its
+// names (none is not an error).
 func sandholdForgetDevice(observerDir, node string) error {
 	if node == "" {
 		return nil
 	}
-	if err := sandholdKeystoreOpen(observerDir).Delete(sandhold.DeviceRecordName(node)); err != nil && !errors.Is(err, keystore.ErrNotFound) {
+	for _, name := range sandhold.NodeNames(node) {
+		if err := sandholdForgetDeviceRecord(observerDir, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sandholdForgetDeviceRecord removes the one device record kept under name.
+func sandholdForgetDeviceRecord(observerDir, name string) error {
+	if err := sandholdKeystoreOpen(observerDir).Delete(sandhold.DeviceRecordName(name)); err != nil && !errors.Is(err, keystore.ErrNotFound) {
 		return fmt.Errorf("the SandHold device key could not be removed from the keystore: %w", err)
 	}
 	return nil
@@ -165,8 +182,9 @@ func sandholdRegisterKeep(ctx context.Context, deps sandholdDeps, node string, a
 	}
 	if err != nil {
 		if made {
-			// Nothing was made at the node with it: do not keep it.
-			_ = sandholdForgetDevice(deps.observerDir, node)
+			// Nothing was made at the node with it: do not keep it (only
+			// the record just made; a key under another name stays).
+			_ = sandholdForgetDeviceRecord(deps.observerDir, dev.URL)
 		}
 		return sandholdKept{}, sandhold.Registration{}, err
 	}
@@ -200,7 +218,7 @@ var sandholdRenewDeps = func(observerDir string) sandholdDeps {
 func sandholdRenewKey(ctx context.Context, observerDir, node, old string) (string, error) {
 	sandholdRenewMu.Lock()
 	defer sandholdRenewMu.Unlock()
-	if saved, err := sandholdLoadCredential(observerDir); err == nil && saved != nil && saved.URL == node && old != "" && saved.Key != old {
+	if saved, err := sandholdLoadCredential(observerDir); err == nil && saved != nil && sandhold.SameNodeURL(saved.URL, node) && old != "" && saved.Key != old {
 		return saved.Key, nil
 	}
 	_, reg, err := sandholdRegisterKeep(ctx, sandholdRenewDeps(observerDir), node, nil, nil)
@@ -254,7 +272,7 @@ func sandholdRenewIfDue(observerDir string) error {
 		return nil
 	}
 	if envURL := sandholdEnv(sandhold.EnvURL); envURL != "" {
-		if u, uerr := sandhold.NodeURL(envURL); uerr != nil || u != conn.URL {
+		if u, uerr := sandhold.NodeURL(envURL); uerr != nil || !sandhold.SameNodeURL(u, conn.URL) {
 			return nil
 		}
 	}
@@ -410,7 +428,7 @@ func sandholdAccountLines(v sandholdAccountView) []string {
 	case v.Problem != "" && !v.Browser:
 		return []string{"SandHold at " + v.Node + " could not be reached (" + v.Problem + "), so this machine cannot be connected now. Try again in a moment."}
 	case v.Browser:
-		return []string{"This SandHold node (" + v.Node + ") has no one-step sign-up yet: after this, its sign-in page opens, where you create an account with a passkey or sign in."}
+		return []string{"This SandHold node (" + v.Node + ") has no one-step sign-up yet: after this, its sign-in page opens, where you create an account or sign in."}
 	case v.Known:
 		out = append(out, "Connects this machine again to its SandHold account on "+v.Node+".")
 	case !v.Open:

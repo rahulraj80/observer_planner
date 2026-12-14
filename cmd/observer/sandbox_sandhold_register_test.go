@@ -578,7 +578,7 @@ func TestSandholdAccountLines(t *testing.T) {
 		{"new", sandholdAccountView{Needed: true, Node: "https://n", OneStep: true, Open: true, Offer: "Start free."}, []string{"Creates a SandHold account for this machine on https://n.", "Start free.", "Pressing it accepts SandHold's Terms (https://n/legal/terms) and DPA (https://n/legal/dpa)."}, true},
 		{"known", sandholdAccountView{Needed: true, Node: "https://n", OneStep: true, Known: true}, []string{"Connects this machine again to its SandHold account on https://n.", "Pressing it accepts SandHold's Terms (https://n/legal/terms) and DPA (https://n/legal/dpa)."}, true},
 		{"closed", sandholdAccountView{Needed: true, Node: "https://n", OneStep: true, Reason: "paused"}, []string{"SandHold at https://n cannot make an account for this machine: paused"}, false},
-		{"older node", sandholdAccountView{Needed: true, Node: "https://n", Browser: true}, []string{"This SandHold node (https://n) has no one-step sign-up yet: after this, its sign-in page opens, where you create an account with a passkey or sign in."}, false},
+		{"older node", sandholdAccountView{Needed: true, Node: "https://n", Browser: true}, []string{"This SandHold node (https://n) has no one-step sign-up yet: after this, its sign-in page opens, where you create an account or sign in."}, false},
 		{"unreachable", sandholdAccountView{Needed: true, Node: "https://n", Problem: "timeout"}, []string{"SandHold at https://n could not be reached (timeout), so this machine cannot be connected now. Try again in a moment."}, false},
 	}
 	for _, tc := range cases {

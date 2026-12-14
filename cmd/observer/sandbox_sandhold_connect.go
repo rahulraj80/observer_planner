@@ -224,10 +224,13 @@ func sandholdConnectTarget(deps sandholdDeps, raw string, saved *sandhold.Creden
 	if raw == "" && deps.lookupEnv != nil {
 		raw, _ = deps.lookupEnv(sandhold.EnvURL)
 	}
+	fromSaved := false
 	if raw == "" && saved != nil {
-		raw = saved.URL
+		raw, fromSaved = saved.URL, true
 	}
-	defaulted := false
+	// A saved connection to SandHold's public node, under its address or
+	// an old name, is the default node too (its own address is kept).
+	defaulted := fromSaved && sandhold.IsDefaultNode(raw)
 	if strings.TrimSpace(raw) == "" {
 		// No node named: SandHold's public node (or the one
 		// SANDHOLD_DEFAULT_URL names), where a person signs up in the
@@ -317,7 +320,7 @@ func sandholdNodeOffer(ctx context.Context, node string) []string {
 	case info.SignupClosed:
 		lines = append(lines, "This node is not taking new accounts right now; with an account, just sign in.")
 	default:
-		lines = append(lines, "On the page that opens, create your account with a passkey (or sign in) and this machine is connected in the same step.")
+		lines = append(lines, "On the page that opens, create your account "+info.CreateAccountWords()+" (or sign in) and this machine is connected in the same step.")
 	}
 	return lines
 }
@@ -358,7 +361,7 @@ func sandholdConnectOneStep(ctx context.Context, out io.Writer, deps sandholdDep
 		return true, fmt.Errorf("sandbox connect: not connected: %s; to fix: %s", strings.TrimSuffix(msg, "."), fix)
 	}
 	if reg.Created {
-		fmt.Fprintln(out, "A new SandHold account was made for this machine; add a passkey to it later from Open in SandHold (observer sandbox open).")
+		fmt.Fprintln(out, "A new SandHold account was made for this machine; to keep it, press Keep this account in Open in SandHold (observer sandbox open) and set an email, a password and an authenticator app.")
 	}
 	sandholdPrintConnected(out, acct.Node, k.where, k.conn, k.expires, k.whoErr, k.targetsFailed)
 	return true, nil

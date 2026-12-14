@@ -261,7 +261,8 @@ export function SandholdConnect({
               </p>
             )}
             <p className={`${textSize} text-fg-3`}>
-              New to SandHold? Create your account there with a passkey; this machine is connected in the same step.
+              New to SandHold? Create your account there with an email, a password and a code from an authenticator app;
+              this machine is connected in the same step.
               {mins > 0 && ` The code works for ${mins} more ${mins === 1 ? "minute" : "minutes"}.`}
             </p>
           </>
@@ -350,7 +351,8 @@ export function SandholdConnect({
             ? `Through your org: no sign-in page and no key kept; each call carries a short-lived token from your org, to ${place.org_node || "your org's node"}. `
             : ""}
           Connect opens SandHold{place.default_node && !other ? ` (${place.default_node})` : ""} in a new tab: create your
-          account with a passkey, or sign in, and this machine is connected in the same step. Observer keeps the key the node
+          account with an email, a password and a code from an authenticator app, or sign in, and this machine is connected
+          in the same step. Observer keeps the key the node
           gives and sends it only to that node.
         </p>
       )}

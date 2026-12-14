@@ -119,7 +119,7 @@ func sandholdConnectedLine(k sandholdKept, created bool) string {
 	}
 	msg += "."
 	if created {
-		msg += " A new SandHold account was made for this machine; you can add a passkey to it later from Open in SandHold."
+		msg += " A new SandHold account was made for this machine; to keep it, press Keep this account in Open in SandHold (an email, a password and an authenticator app)."
 	}
 	return msg
 }

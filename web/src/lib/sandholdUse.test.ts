@@ -60,16 +60,16 @@ test("a refusal reads the daemon's error and fix", () => {
 
 const oneStep: SandholdAccount = {
   needed: true,
-  node: "https://sandhold-sb.dynv6.net:48000",
+  node: "https://sandhold.superbased.app:48000",
   defaulted: true,
   one_step: true,
   open: true,
-  terms: { version: "t1", url: "https://sandhold-sb.dynv6.net:48000/legal/terms" },
-  dpa: { version: "d1", url: "https://sandhold-sb.dynv6.net:48000/legal/dpa" },
+  terms: { version: "t1", url: "https://sandhold.superbased.app:48000/legal/terms" },
+  dpa: { version: "d1", url: "https://sandhold.superbased.app:48000/legal/dpa" },
   lines: [
-    "Creates a SandHold account for this machine on https://sandhold-sb.dynv6.net:48000.",
+    "Creates a SandHold account for this machine on https://sandhold.superbased.app:48000.",
     "Start free with no card.",
-    "Pressing it accepts SandHold's Terms (https://sandhold-sb.dynv6.net:48000/legal/terms) and DPA (https://sandhold-sb.dynv6.net:48000/legal/dpa).",
+    "Pressing it accepts SandHold's Terms (https://sandhold.superbased.app:48000/legal/terms) and DPA (https://sandhold.superbased.app:48000/legal/dpa).",
   ],
 };
 

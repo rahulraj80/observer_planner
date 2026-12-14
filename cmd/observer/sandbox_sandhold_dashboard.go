@@ -342,7 +342,7 @@ func sandholdPlanHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// Kept for the panel and status, only for the node the record names.
 	if obs, err := hostedObserverDir(); err == nil {
-		if conn, err := sandholdLoadConnection(obs); err == nil && conn != nil && conn.URL == c.URL {
+		if conn, err := sandholdLoadConnection(obs); err == nil && conn != nil && sandhold.SameNodeURL(conn.URL, c.URL) {
 			conn.Plan = p
 			_ = sandholdSaveConnection(obs, *conn)
 		}

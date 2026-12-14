@@ -11,7 +11,7 @@
   "response": {
     "expiresAt": "<time>",
     "expiresIn": 60,
-    "note": "a key opens the portal as a member; for the admin pages, sign in to the portal with your passkey, or run sandhold login --admin and open the portal again",
+    "note": "a key opens the portal as a member; for the admin pages, sign in to the portal yourself (email, password and authenticator code), or run sandhold login --admin and open the portal again",
     "role": "member",
     "url": "https://node.example:48000/app/#/handoff?code=<handoff-code>"
   }

@@ -175,9 +175,16 @@ func requestCode(ctx context.Context, c *Client, clientID string) (Start, string
 }
 
 // SameNode reports whether page is under node (the address the person
-// named), so a browser may be opened on it without asking.
+// named, or another name of the same node: the default node's links use its
+// new name when a machine calls it under an alias), so a browser may be
+// opened on it without asking.
 func SameNode(node, page string) bool {
-	return strings.HasPrefix(page, node+"/")
+	for _, n := range NodeNames(node) {
+		if strings.HasPrefix(page, n+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {

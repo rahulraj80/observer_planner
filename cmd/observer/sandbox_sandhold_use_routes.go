@@ -126,7 +126,7 @@ func sandholdUseHandler(configPath string, caller sandholdCaller, undo bool) htt
 		if res.Browser {
 			// The node has no one-step sign-up: its browser sign-in starts
 			// now, and the card shows its code and page (the connect view).
-			v, ferr := sandholdFlow.start(deps, res.Node, res.Defaulted, []string{"This node has no one-step sign-up yet, so its sign-in page is next: create your account there with a passkey, or sign in."})
+			v, ferr := sandholdFlow.start(deps, res.Node, res.Defaulted, []string{"This node has no one-step sign-up yet, so its sign-in page is next: create your account there, or sign in."})
 			if ferr == nil {
 				out["connect"] = v
 			}

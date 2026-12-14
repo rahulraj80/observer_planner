@@ -220,7 +220,7 @@ func Resolve(saved *Credential, lookup func(string) (string, bool)) (Settings, e
 		if err != nil {
 			return Settings{}, fmt.Errorf("%s: %w", EnvURL, err)
 		}
-		if saved == nil || u != saved.URL {
+		if saved == nil || !SameNodeURL(u, saved.URL) {
 			s.Key = "" // the saved key belongs to the saved node only
 		}
 		s.URL = u

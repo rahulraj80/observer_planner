@@ -106,7 +106,7 @@ const node: SandholdPlace = {
   component_active: false,
   connect_command: "observer sandbox connect",
   confirm_token: "t",
-  default_node: "https://sandhold-sb.dynv6.net:48000",
+  default_node: "https://sandhold.superbased.app:48000",
 };
 
 test("the card: Use SandHold above Connect on a fresh install, the old warning gone once connected", () => {
@@ -144,27 +144,27 @@ test("New Terminal: the SandHold row while it is off gets the Use SandHold line"
 
 const account: SandholdAccount = {
   needed: true,
-  node: "https://sandhold-sb.dynv6.net:48000",
+  node: "https://sandhold.superbased.app:48000",
   defaulted: true,
   one_step: true,
   open: true,
-  terms: { version: "t1", url: "https://sandhold-sb.dynv6.net:48000/legal/terms" },
-  dpa: { version: "d1", url: "https://sandhold-sb.dynv6.net:48000/legal/dpa" },
+  terms: { version: "t1", url: "https://sandhold.superbased.app:48000/legal/terms" },
+  dpa: { version: "d1", url: "https://sandhold.superbased.app:48000/legal/dpa" },
   offer: "Start free with no card: $10 of credit for 14 days on Sealed sandboxes.",
   lines: [
-    "Creates a SandHold account for this machine on https://sandhold-sb.dynv6.net:48000.",
+    "Creates a SandHold account for this machine on https://sandhold.superbased.app:48000.",
     "Start free with no card: $10 of credit for 14 days on Sealed sandboxes.",
-    "Pressing it accepts SandHold's Terms (https://sandhold-sb.dynv6.net:48000/legal/terms) and DPA (https://sandhold-sb.dynv6.net:48000/legal/dpa).",
+    "Pressing it accepts SandHold's Terms (https://sandhold.superbased.app:48000/legal/terms) and DPA (https://sandhold.superbased.app:48000/legal/dpa).",
   ],
 };
 
 test("review, not connected: the account it makes and the Terms and DPA it accepts, as links", () => {
   const html = renderToStaticMarkup(<SandholdUse place={place(fresh)} account={account} initial={{ phase: "review", mode: "use" }} />);
   assert.match(html, /And it connects this machine to SandHold:/);
-  assert.match(html, /Creates a SandHold account for this machine on https:\/\/sandhold-sb\.dynv6\.net:48000\./);
+  assert.match(html, /Creates a SandHold account for this machine on https:\/\/sandhold\.superbased\.app:48000\./);
   assert.match(html, /Start free with no card/);
-  assert.match(html, /href="https:\/\/sandhold-sb\.dynv6\.net:48000\/legal\/terms"[^>]*>Terms</);
-  assert.match(html, /href="https:\/\/sandhold-sb\.dynv6\.net:48000\/legal\/dpa"[^>]*>DPA</);
+  assert.match(html, /href="https:\/\/sandhold\.superbased\.app:48000\/legal\/terms"[^>]*>Terms</);
+  assert.match(html, /href="https:\/\/sandhold\.superbased\.app:48000\/legal\/dpa"[^>]*>DPA</);
   assert.match(html, />Make these changes and connect</);
   assert.doesNotMatch(html, /Nothing leaves this machine/);
 });
@@ -173,11 +173,11 @@ test("done in one click: connected, so New Terminal is next and no Connect follo
   const html = renderToStaticMarkup(
     <SandholdUse
       place={place({ ...inUse, can_undo: true })}
-      initial={{ phase: "done", mode: "use", connected: true, message: "Connected to https://sandhold-sb.dynv6.net:48000." }}
+      initial={{ phase: "done", mode: "use", connected: true, message: "Connected to https://sandhold.superbased.app:48000." }}
       next={<span>NEXT-CONNECT</span>}
     />,
   );
   assert.match(html, /SandHold is in use and this machine is connected\. Next: open New Terminal/);
-  assert.match(html, /Connected to https:\/\/sandhold-sb\.dynv6\.net:48000\./);
+  assert.match(html, /Connected to https:\/\/sandhold\.superbased\.app:48000\./);
   assert.doesNotMatch(html, /NEXT-CONNECT/);
 });

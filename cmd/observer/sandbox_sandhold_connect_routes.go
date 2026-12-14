@@ -374,7 +374,7 @@ func sandholdConnectStartHandler(configPath string, caller sandholdCaller) http.
 			if sandholdConnectOneStepRoute(w, r, deps, node, defaulted, body.Account) {
 				return
 			}
-			oneStepNote = "This node has no one-step sign-up yet, so its sign-in page is next: create your account there with a passkey, or sign in."
+			oneStepNote = "This node has no one-step sign-up yet, so its sign-in page is next: create your account there, or sign in."
 		}
 		var offer []string
 		if oneStepNote != "" {

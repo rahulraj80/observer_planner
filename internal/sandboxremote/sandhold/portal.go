@@ -75,11 +75,18 @@ func (c *Client) PortalHandoff(ctx context.Context, page, client string) (Portal
 		}
 		return PortalLink{}, err
 	}
-	// The browser opens only a link to this node's own portal page with a
-	// code of the right shape: a node cannot send it anywhere else.
-	prefix := strings.TrimRight(c.URL, "/") + "/app/#/handoff?code="
-	code, ok := strings.CutPrefix(out.URL, prefix)
-	if !ok || !portalCode.MatchString(code) {
+	// The browser opens only a link to this node's own portal page (under
+	// any of its names: the default node links under its new name when it
+	// is called under an alias) with a code of the right shape: a node
+	// cannot send it anywhere else.
+	ok := false
+	for _, n := range NodeNames(c.URL) {
+		if code, found := strings.CutPrefix(out.URL, n+"/app/#/handoff?code="); found && portalCode.MatchString(code) {
+			ok = true
+			break
+		}
+	}
+	if !ok {
 		return PortalLink{}, fmt.Errorf("%s answered with a sign-in link that is not its own portal's; not opening it", c.URL)
 	}
 	return PortalLink{URL: out.URL, ExpiresAt: out.ExpiresAt}, nil

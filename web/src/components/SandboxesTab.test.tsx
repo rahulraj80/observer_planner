@@ -95,7 +95,7 @@ const connected: SandholdPlace = {
   component_active: true,
   connect_command: "observer sandbox connect",
   confirm_token: "t",
-  default_node: "https://sandhold-sb.dynv6.net:48000",
+  default_node: "https://sandhold.superbased.app:48000",
 };
 
 test("places: this machine's rows in SandHold's words, the node, and how to connect another", () => {
@@ -135,8 +135,8 @@ test("places: the free offer before connecting, and the account's plan after", (
     />,
   );
   assert.match(none, /Start free with no card: \$10 of credit for 14 days/);
-  assert.match(none, /create your account with a passkey/);
-  assert.match(none, /sandhold-sb\.dynv6\.net:48000/);
+  assert.match(none, /create your account with an email, a password and a code from an authenticator app/);
+  assert.match(none, /sandhold\.superbased\.app:48000/);
   const plan = {
     summary: "Starter: $7.50 of credit left, 12 days left (until 9 Dec 2026).",
     grant: "starter",

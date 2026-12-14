@@ -181,7 +181,7 @@ func sandholdHostedCredentialSource(observerDir string) string {
 		return ""
 	}
 	if envURL != "" {
-		if u, err := sandhold.NodeURL(envURL); err != nil || u != conn.URL {
+		if u, err := sandhold.NodeURL(envURL); err != nil || !sandhold.SameNodeURL(u, conn.URL) {
 			return "" // the saved key belongs to the saved node only
 		}
 	}
@@ -444,8 +444,8 @@ func newSandboxConnectCmd() *cobra.Command {
 			"machine there (the node's Starter offer) and that connecting accepts SandHold's Terms and DPA (their addresses), asks\n" +
 			"(--yes accepts without asking), and keeps the key the node gives. The machine holds a device key for the node in its\n" +
 			"keychain, so an expired key is renewed without you. A node without the one-step sign-up, or --browser, uses the\n" +
-			"browser sign-in instead: a new person creates an account with a passkey on the page that opens. Observer then prints\n" +
-			"the account's plan (its credit and limits, and where to add a card).",
+			"browser sign-in instead: a new person creates an account on the page that opens (an email, a password and a code\n" +
+			"from an authenticator app). Observer then prints the account's plan (its credit and limits, and where to add a card).",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			deps, err := sandholdDefaultDeps(cfgPath)
@@ -465,7 +465,7 @@ func newSandboxConnectCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&cfgPath, "config", "", "config file (default ~/.observer/config.toml)")
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "print the approval page's address without opening a browser")
-	cmd.Flags().BoolVar(&browser, "browser", false, "sign in on the node's page with a passkey, even where the one-step sign-up would do")
+	cmd.Flags().BoolVar(&browser, "browser", false, "sign in on the node's page (email, password and an authenticator code), even where the one-step sign-up would do")
 	cmd.Flags().BoolVar(&yes, "yes", false, "with no node named: accept SandHold's Terms and DPA and connect without asking")
 	return cmd
 }

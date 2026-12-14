@@ -21,8 +21,9 @@ import (
 // neither and is described from its older fields.
 
 // DefaultNode is the public SandHold node `observer sandbox connect` uses
-// when no node is named. EnvDefaultURL overrides it.
-const DefaultNode = "https://sandhold-sb.dynv6.net:48000"
+// when no node is named. EnvDefaultURL overrides it. Its older addresses are
+// DefaultNodeAliases (nodenames.go).
+const DefaultNode = "https://sandhold.superbased.app:48000"
 
 // EnvDefaultURL names another default node (a node of your own, a test
 // node).
@@ -381,6 +382,29 @@ type SignupInfo struct {
 	InviteAccepted bool         `json:"inviteAccepted"`
 	ClosedReason   string       `json:"closedReason"`
 	Offer          *PublicOffer `json:"offer"`
+	// Signin is how people sign up and in on the node (SandHold C2); nil
+	// from an older node, where a passkey is the only way.
+	Signin *SigninMethods `json:"signin,omitempty"`
+}
+
+// SigninMethods are the node's ways to sign up and in (SandHold C2): email,
+// password and a code from an authenticator app by default, a passkey only
+// as an optional extra.
+type SigninMethods struct {
+	Password    bool `json:"password"`
+	Passkey     bool `json:"passkey"`
+	PasswordMin int  `json:"passwordMin,omitempty"`
+	PasswordMax int  `json:"passwordMax,omitempty"`
+}
+
+// CreateAccountWords says how the node's page makes an account: with an
+// email, a password and an authenticator code, or (an older node, or one
+// with passkeys only) with a passkey.
+func (i *SignupInfo) CreateAccountWords() string {
+	if i != nil && (i.Signin == nil || !i.Signin.Password && i.Signin.Passkey) {
+		return "with a passkey"
+	}
+	return "with an email, a password and a code from an authenticator app"
 }
 
 // Signup reads the node's sign-up page facts (no key). A node without
