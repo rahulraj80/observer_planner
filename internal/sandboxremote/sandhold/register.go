@@ -243,14 +243,20 @@ func SignRegister(node string, key DeviceKey, clientID string, accept Accept, no
 	if _, err := io.ReadFull(r, nb); err != nil {
 		return registerBody{}, fmt.Errorf("sandhold: a nonce: %w", err)
 	}
+	return signRegisterWith(node, key, clientID, accept, now, base64.RawURLEncoding.EncodeToString(nb)), nil
+}
+
+// signRegisterWith is SignRegister with the nonce given (the contract's
+// fixed-time signing case checks it).
+func signRegisterWith(node string, key DeviceKey, clientID string, accept Accept, now time.Time, nonce string) registerBody {
 	b := registerBody{
 		ClientID: clientID, PublicKey: key.PublicKey(),
-		Timestamp: now.UTC().Format(time.RFC3339), Nonce: base64.RawURLEncoding.EncodeToString(nb),
+		Timestamp: now.UTC().Format(time.RFC3339), Nonce: nonce,
 		Accept: accept,
 	}
 	sig := ed25519.Sign(key.priv, RegisterMessage(node, b.Timestamp, b.Nonce, b.PublicKey, accept))
 	b.Signature = base64.RawURLEncoding.EncodeToString(sig)
-	return b, nil
+	return b
 }
 
 // Registration is what a register gave: the key (as a Grant, like the
@@ -300,11 +306,15 @@ func (c *Client) Register(ctx context.Context, key DeviceKey, clientID string, a
 }
 
 // RegisterError is a node's refusal of a register: its code, the sentence
-// for the person, what fixes it, and how long to wait (signup_limit).
+// for the person, what fixes it, how long to wait (signup_limit,
+// slow_down), and the node's own words (Detail), which C1 addresses to the
+// tool rather than the person, so a known code shows Observer's sentence
+// and fix and keeps the node's words beside them.
 type RegisterError struct {
 	Code       string
 	Msg        string
 	Fix        string
+	Detail     string
 	RetryAfter time.Duration
 }
 
@@ -328,8 +338,8 @@ const (
 	RegisterSlowDown         = "slow_down"
 )
 
-// registerRefusal is one row: the code, Observer's sentence when the node
-// gives none, and the fix when the node gives none.
+// registerRefusal is one row: the code, Observer's sentence and its fix
+// (a Retry-After the node sends replaces the fix with the wait).
 type registerRefusal struct {
 	code, msg, fix string
 }
@@ -376,20 +386,18 @@ func registerError(err error) error {
 		return ErrNoDeviceRegister
 	}
 	re := &RegisterError{Code: PlainLine(code), Msg: PlainLine(ae.Msg), Fix: PlainLine(ae.Fix), RetryAfter: ae.RetryAfter}
-	if re.Fix == "" && re.RetryAfter > 0 {
-		re.Fix = fmt.Sprintf("Try again in %d minutes.", max(1, int((re.RetryAfter+time.Minute-1)/time.Minute)))
-	}
 	for _, row := range registerRefusals {
 		if row.code != code {
 			continue
 		}
-		if re.Msg == "" || re.Msg == code {
-			re.Msg = row.msg
+		if re.Msg != code {
+			re.Detail = re.Msg
 		}
-		if re.Fix == "" {
-			re.Fix = row.fix
-		}
+		re.Msg, re.Fix = row.msg, row.fix
 		break
+	}
+	if re.RetryAfter > 0 {
+		re.Fix = fmt.Sprintf("Try again in %d minutes.", max(1, int((re.RetryAfter+time.Minute-1)/time.Minute)))
 	}
 	if re.Msg == "" {
 		re.Msg = "the node answered " + http.StatusText(ae.Status)

@@ -468,7 +468,13 @@ func sandholdRegisterRefusal(err error) (msg, fix, code string, status int) {
 		if re.Code == sandhold.RegisterSignupLimit || re.Code == sandhold.RegisterSlowDown {
 			status = http.StatusTooManyRequests
 		}
-		return re.Msg, re.Fix, re.Code, status
+		msg = re.Msg
+		// The node's own words, which say why (how many accounts, which
+		// clock), follow Observer's sentence.
+		if d := strings.TrimRight(re.Detail, "."); d != "" {
+			msg += " The node says: " + d + "."
+		}
+		return msg, re.Fix, re.Code, status
 	case errors.Is(err, sandhold.ErrUnreachable):
 		return "SandHold could not be reached: " + sandhold.PlainLine(err.Error()), "Check this machine's network, then try again.", "unreachable", http.StatusBadGateway
 	default:

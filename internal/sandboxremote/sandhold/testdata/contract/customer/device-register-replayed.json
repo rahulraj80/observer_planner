@@ -1,0 +1,23 @@
+{
+  "name": "device-register-replayed",
+  "about": "A request works once: the same nonce from the same key within ten minutes is refused, replayed.",
+  "method": "POST",
+  "path": "/v1/device/register",
+  "request": {
+    "accept": {
+      "dpa": "<day>-draft",
+      "terms": "<day>-draft"
+    },
+    "client_id": "Observer on laptop",
+    "nonce": "Y29udHJhY3Qtbm9uY2UtMDEtMDAwMA",
+    "public_key": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+    "signature": "<signature>",
+    "timestamp": "<time>"
+  },
+  "status": 400,
+  "response": {
+    "error": "replayed",
+    "error_description": "this request was sent already",
+    "fix": "sign a new request with a fresh nonce"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "name": "device-register-terms-changed",
+  "about": "A new key that accepted other versions of the terms or the DPA: terms_changed, with the versions in force now; show them to the person and sign again.",
+  "method": "POST",
+  "path": "/v1/device/register",
+  "request": {
+    "accept": {
+      "dpa": "<day>-draft",
+      "terms": "<day>"
+    },
+    "client_id": "Observer on laptop",
+    "nonce": "Y29udHJhY3Qtbm9uY2UtMDUtMDAwMA",
+    "public_key": "5_FioQvsVZr-oZXk3OhLaVaNXSywlj60RsBoXisX8vA",
+    "signature": "<signature>",
+    "timestamp": "<time>"
+  },
+  "status": 400,
+  "response": {
+    "dpa": {
+      "url": "https://node.example:48000/legal/dpa",
+      "version": "<day>-draft"
+    },
+    "error": "terms_changed",
+    "error_description": "a new account accepts the terms of service and the data processing agreement in force now",
+    "fix": "show the person https://node.example:48000/legal/terms and https://node.example:48000/legal/dpa, and send \"accept\": {\"terms\": \"<day>-draft\", \"dpa\": \"<day>-draft\"}",
+    "terms": {
+      "url": "https://node.example:48000/legal/terms",
+      "version": "<day>-draft"
+    }
+  }
+}
