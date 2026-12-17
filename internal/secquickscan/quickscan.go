@@ -66,6 +66,15 @@ type Form struct {
 	// Pathspecs are the paths `git commit <paths>` records from the
 	// working tree.
 	Pathspecs []string
+	// RebaseContinue is a pure `git rebase --continue`: verified against
+	// REBASE_HEAD and scanned over the staged index.
+	RebaseContinue bool
+	// Untracked asks the scan to also inspect untracked non-ignored files
+	// that a preceding `git add` on the same shell line will stage.
+	Untracked bool
+	// AddPaths are explicit paths staged by a preceding `git add` on the
+	// same shell line before `git commit`.
+	AddPaths []string
 	// From and To scan landed commits instead (the commit scan, S-723):
 	// every commit in From..To, one by one (never the net tree, so a
 	// secret added and removed between two scans is still found), or the
@@ -270,7 +279,7 @@ func (e *Engine) Scan(ctx context.Context, req Request) Result {
 	res := e.scan(ctx, req, deadline, now)
 	res.Elapsed, res.Budget = now().Sub(start), budget
 	res.GitRoute = note.get()
-	if res.Verdict == VerdictClean {
+	if res.Verdict == VerdictClean && !req.Form.RebaseContinue {
 		res.CoveredDirty = req.DirtySeen
 	}
 	return res
@@ -340,7 +349,7 @@ func (e *Engine) scanBytes(ctx context.Context, req Request, diff []byte, deadli
 	sum := sha256.Sum256(append([]byte(e.Version+"\x00"), diff...))
 	hash := hex.EncodeToString(sum[:])
 	files := parseDiffLines(diff, req.Form.To != "")
-	if e.cachedClean(hash) && !touchesWorkflow(files) && req.Form.To == "" {
+	if !req.Form.Untracked && e.cachedClean(hash) && !touchesWorkflow(files) && req.Form.To == "" {
 		return Result{Verdict: VerdictClean, DiffHash: hash, Files: len(files), Cached: true}
 	}
 	parsed := secdiffobs.ParseUnifiedDiff(diff)
@@ -379,6 +388,23 @@ func (e *Engine) scanBytes(ctx context.Context, req Request, diff []byte, deadli
 			}
 		}
 	}
+	var untrackedReason UnknownReason
+	if req.Form.Untracked {
+		uFindings, uFiles, uBlocking, uReason := e.scanUntracked(ctx, req, deadline, now)
+		res.Files += uFiles
+		for _, f := range uFindings {
+			if len(res.Findings) >= MaxFindings {
+				break
+			}
+			res.Findings = append(res.Findings, f)
+		}
+		if uBlocking {
+			blocking = true
+		}
+		if uReason != ReasonNone {
+			untrackedReason = uReason
+		}
+	}
 	if req.Form.To != "" {
 		res.Removed = e.removedSecrets(files, res.Findings, deadline, now)
 		res.Deleted = e.deletedFiles(ctx, req, deadline.Sub(now()))
@@ -386,11 +412,15 @@ func (e *Engine) scanBytes(ctx context.Context, req Request, diff []byte, deadli
 	switch {
 	case blocking:
 		res.Verdict = VerdictBlocking
+	case untrackedReason != ReasonNone:
+		res.Verdict, res.Reason = VerdictUnknown, untrackedReason
 	case incomplete:
 		res.Verdict, res.Reason = VerdictUnknown, ReasonIncomplete
 	default:
 		res.Verdict = VerdictClean
-		e.rememberClean(hash, now())
+		if !req.Form.Untracked {
+			e.rememberClean(hash, now())
+		}
 	}
 	return res
 }
@@ -499,6 +529,65 @@ var diffFlags = []string{"--no-color", "--no-ext-diff", "--no-textconv", "--no-r
 
 // readDiff reads the diff the commit (or push) would record.
 func (e *Engine) readDiff(ctx context.Context, req Request, timeout time.Duration) ([]byte, error) {
+	maxDiff := req.MaxDiffBytes
+	if maxDiff <= 0 {
+		maxDiff = MaxDiffBytes
+	}
+	if req.Form.RebaseContinue {
+		if _, _, err := e.Git(ctx, req.Root, 4096, timeout, "rev-parse", "--verify", "--quiet", "REBASE_HEAD"); err != nil {
+			if ctx.Err() != nil {
+				return nil, err
+			}
+			return nil, errUnmodelled
+		}
+		out, over, err := e.Git(ctx, req.Root, maxDiff, timeout, append([]string{"diff", "--cached"}, diffFlags...)...)
+		if err != nil {
+			return nil, err
+		}
+		if over {
+			return nil, errDiffOverCap
+		}
+		return out, nil
+	}
+	if !req.Form.Push && !req.Form.All && len(req.Form.Pathspecs) == 0 && len(req.Form.AddPaths) > 0 {
+		cachedOut, over1, err := e.Git(ctx, req.Root, maxDiff, timeout, append([]string{"diff", "--cached"}, diffFlags...)...)
+		if err != nil {
+			return nil, err
+		}
+		if over1 {
+			return nil, errDiffOverCap
+		}
+		addArgs := append(append([]string{"diff"}, diffFlags...), "HEAD", "--")
+		addArgs = append(addArgs, req.Form.AddPaths...)
+		addOut, over2, err2 := e.Git(ctx, req.Root, maxDiff, timeout, addArgs...)
+		if err2 != nil {
+			if ctx.Err() != nil {
+				return nil, err2
+			}
+			// An unborn HEAD has no tracked baseline to diff against; the
+			// index and untracked scan cover the commit.
+			if _, _, headErr := e.Git(ctx, req.Root, 4096, timeout, "rev-parse", "--verify", "--quiet", "HEAD"); headErr != nil {
+				addOut, over2, err2 = nil, false, nil
+			}
+		}
+		if err2 != nil {
+			return nil, err2
+		}
+		if over2 || len(cachedOut)+1+len(addOut) > maxDiff {
+			return nil, errDiffOverCap
+		}
+		if len(cachedOut) == 0 {
+			return addOut, nil
+		}
+		if len(addOut) == 0 {
+			return cachedOut, nil
+		}
+		out := make([]byte, 0, len(cachedOut)+1+len(addOut))
+		out = append(out, cachedOut...)
+		out = append(out, '\n')
+		out = append(out, addOut...)
+		return out, nil
+	}
 	args := DiffArgs(req.Form)
 	if req.Form.Push {
 		pa, err := pushLogArgs(req.Form)
@@ -515,10 +604,6 @@ func (e *Engine) readDiff(ctx context.Context, req Request, timeout time.Duratio
 			}
 		}
 	}
-	maxDiff := req.MaxDiffBytes
-	if maxDiff <= 0 {
-		maxDiff = MaxDiffBytes
-	}
 	out, over, err := e.Git(ctx, req.Root, maxDiff, timeout, args...)
 	if err != nil && !req.Form.Push && (req.Form.All || len(req.Form.Pathspecs) > 0) && ctx.Err() == nil {
 		// An unborn HEAD (the first commit) has nothing to diff against:
@@ -532,6 +617,97 @@ func (e *Engine) readDiff(ctx context.Context, req Request, timeout time.Duratio
 		return nil, errDiffOverCap
 	}
 	return out, nil
+}
+
+// maxUntrackedFiles caps the number of untracked files a same-line `git add`
+// quick scan reads before failing closed to ReasonDiffOverCap.
+const maxUntrackedFiles = 512
+
+// scanUntracked scans untracked non-ignored files that a same-line `git add`
+// would stage before the shell line runs. Any unreadable file, missing reader,
+// cap overflow or deadline expiry fails closed to a non-empty UnknownReason.
+func (e *Engine) scanUntracked(ctx context.Context, req Request, deadline time.Time, now func() time.Time) (findings []Finding, files int, blocking bool, reason UnknownReason) {
+	remaining := deadline.Sub(now())
+	if remaining <= 0 {
+		return nil, 0, false, ReasonBudget
+	}
+	lsArgs := []string{"ls-files", "--others", "--exclude-standard", "-z"}
+	if !req.Form.All && len(req.Form.AddPaths) > 0 {
+		lsArgs = append(lsArgs, "--")
+		lsArgs = append(lsArgs, req.Form.AddPaths...)
+	}
+	out, over, err := e.Git(ctx, req.Root, maxDeletedListBytes, remaining, lsArgs...)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, 0, false, ReasonBudget
+		}
+		return nil, 0, false, ReasonGit
+	}
+	if over {
+		return nil, 0, false, ReasonDiffOverCap
+	}
+	var paths []string
+	seen := map[string]bool{}
+	for _, p := range strings.Split(string(out), "\x00") {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		paths = append(paths, p)
+		if len(paths) > maxUntrackedFiles {
+			return nil, 0, false, ReasonDiffOverCap
+		}
+	}
+	if len(paths) == 0 {
+		return nil, 0, false, ReasonNone
+	}
+	if e.ReadFile == nil {
+		return nil, 0, false, ReasonUnmodelled
+	}
+	maxDiff := req.MaxDiffBytes
+	if maxDiff <= 0 {
+		maxDiff = MaxDiffBytes
+	}
+	totalBytes := 0
+	for _, rel := range paths {
+		remaining = deadline.Sub(now())
+		if remaining <= 0 {
+			return findings, files, blocking, ReasonBudget
+		}
+		capBytes := maxDiff - totalBytes
+		if capBytes <= 0 {
+			return findings, files, blocking, ReasonDiffOverCap
+		}
+		b, fileOver, rerr := e.ReadFile(req.Root, rel, capBytes)
+		if rerr != nil {
+			return findings, files, blocking, ReasonIncomplete
+		}
+		if fileOver {
+			return findings, files, blocking, ReasonDiffOverCap
+		}
+		totalBytes += len(b)
+		files++
+		lim := secdetect.PostWriteLimits(0)
+		lim.Deadline = remaining
+		r := e.Scanner.Scan(string(b), rel, lim)
+		if r.Status == secdetect.StatusIncomplete {
+			reason = ReasonIncomplete
+		}
+		for _, h := range r.Hits {
+			if !h.Blocking() || len(findings) >= MaxFindings {
+				continue
+			}
+			findings = append(findings, Finding{
+				Path: rel, Line: h.Line, Type: h.Type,
+				Confidence: h.Confidence, Fixture: h.Fixture, Identity: h.Identity,
+			})
+			if !h.Fixture {
+				blocking = true
+			}
+		}
+	}
+	return findings, files, blocking, reason
 }
 
 // errUnmodelled marks a form the scan cannot read.

@@ -39,7 +39,10 @@ export const SECRETS_PATH = "/api/terminal/sandbox/sandhold/secrets";
 export type SecretsReply = { node?: string; secrets: Secret[] };
 
 export const PLAIN_SECRET_WARNING =
-  "A sandbox started with a plain secret sees its real value: any code in it can read, print or send it. Bind it to the hosts it is for (in the SandHold portal's Secrets page, or observer sandbox secrets set NAME --host ...) and the sandbox sees only a placeholder.";
+  "A sandbox started with a plain secret sees its real value: any code in it can read, print or send it. Bind it to the hosts it is for (in Secrets below, the SandHold portal's Secrets page, or observer sandbox secrets set NAME --host ...) and the sandbox sees only a placeholder.";
+
+/** SANDHOLD_BACKEND is the SandHold node row's backend id (sandboxbackend.BackendSandHold). */
+export const SANDHOLD_BACKEND = "sandhold";
 
 export type Profile = {
   name: string;
@@ -291,4 +294,46 @@ export function toggleSecret(list: string, name: string, on: boolean): string {
   const cur = words(list).filter((n) => n !== name);
   if (on) cur.push(name);
   return cur.join(" ");
+}
+
+/** A secret's name, as the node allows it (sandhold.ValidSecretName). */
+export const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+
+/** SECRET_VALUE_MAX is the longest value the daemon takes (secretValueMax). */
+export const SECRET_VALUE_MAX = 1 << 20;
+
+/**
+ * SECRET_VALUE_MIN is the shortest value the daemon takes, in bytes
+ * (secretValueMin): a shorter one could not be kept out of the node's answers.
+ */
+export const SECRET_VALUE_MIN = 4;
+
+/**
+ * The Secrets editor: a name, the value (write-only: typed here, sent once,
+ * never read back, cleared after the save), and the hosts it is for or plain.
+ */
+export type SecretForm = { name: string; value: string; hosts: string; plain: boolean };
+
+/** secretFormOf starts the editor: empty, or on a secret to set again (its hosts, never a value). */
+export function secretFormOf(x: Secret | null): SecretForm {
+  if (!x) return { name: "", value: "", hosts: "", plain: false };
+  const plain = !x.bound && !(x.hosts?.length ?? 0);
+  return { name: x.name, value: "", hosts: (x.hosts ?? []).join(" "), plain };
+}
+
+/**
+ * secretSaveOf checks the editor as the daemon would and gives the PUT body,
+ * or the problem. The value goes in the body and nowhere else.
+ */
+export function secretSaveOf(f: SecretForm): { body?: string; problem?: string } {
+  const name = f.name.trim();
+  if (!SECRET_NAME.test(name)) return { problem: "A secret's name is letters, digits and _, not starting with a digit, at most 64 characters." };
+  if (f.value === "") return { problem: "Type the value: it is sent to the node once and never shown again." };
+  if (f.value.length > SECRET_VALUE_MAX) return { problem: "The value is too long." };
+  if (new TextEncoder().encode(f.value).length < SECRET_VALUE_MIN) {
+    return { problem: "The value is under 4 bytes: one that short could not be kept out of what the node answers, so it is not sent." };
+  }
+  const hosts = f.plain ? [] : words(f.hosts).map((h) => h.toLowerCase());
+  if (!f.plain && hosts.length === 0) return { problem: `Say which hosts ${name} is for, or choose plain (only if code in the sandbox must read the real value).` };
+  return { body: JSON.stringify({ value: f.value, hosts, plain: f.plain }) };
 }

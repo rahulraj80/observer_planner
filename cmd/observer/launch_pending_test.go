@@ -87,7 +87,7 @@ func TestAgentLaunchIsHeldUntilAHumanConfirms(t *testing.T) {
 		t.Fatalf("an agent's launch exit %d, want %d (stdout %q, stderr %q)", code, launchExitPending, out, errb)
 	}
 	var held attachsock.RunInfo
-	if err := json.Unmarshal([]byte(out), &held); err != nil || held.State != attachsock.StatePending || !strings.HasPrefix(held.PendingID, "pend-") || held.Initiator != "agent" {
+	if err := json.Unmarshal([]byte(out), &held); err != nil || held.State != attachsock.StatePending || !strings.HasPrefix(held.PendingID, "h-") || held.Initiator != "agent" {
 		t.Fatalf("held run = %+v (%v)", held, err)
 	}
 	if len(f.specs) != 0 {
@@ -95,7 +95,7 @@ func TestAgentLaunchIsHeldUntilAHumanConfirms(t *testing.T) {
 	}
 	// Without --json the human line names the confirm command.
 	_, errb, code = runVerb(t, "launch", "claude", "--project", "/home/dev/repo")
-	if code != launchExitPending || !strings.Contains(errb, "observer terminals confirm pend-") {
+	if code != launchExitPending || !strings.Contains(errb, "observer terminals confirm h-") {
 		t.Fatalf("text pending output: exit %d, stderr %q", code, errb)
 	}
 	// `terminals ls` shows the holds first.
@@ -190,7 +190,7 @@ func TestAgentAttachLaunchIsHeld(t *testing.T) {
 	})
 	_, err := host.LaunchAttachable(context.Background(), attachsock.SpawnRequest{Tool: "claude-code", Subcommand: "claude", Dir: "/w"})
 	var ce *attachsock.ControlError
-	if !errors.As(err, &ce) || ce.Code != agentlaunch.CodeConfirmRequired || !strings.Contains(ce.Message, "observer terminals confirm pend-") {
+	if !errors.As(err, &ce) || ce.Code != agentlaunch.CodeConfirmRequired || !strings.Contains(ce.Message, "observer terminals confirm h-") {
 		t.Fatalf("an agent's attach launch = %v, want confirm_required", err)
 	}
 	if launcher.launchCalls != 0 {

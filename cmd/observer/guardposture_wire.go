@@ -128,6 +128,12 @@ func (w *guardPostureWriter) publish(configPath string, p guardposture.Posture) 
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	// The whole directory is unusable: nothing below can be read, compared
+	// or repaired, so this is reported as what it is and no tamper is
+	// queued (stateDirBlocked).
+	if err := stateDirBlocked(postPath); err != nil {
+		return false, fmt.Errorf("guardPostureWriter.publish: %w", err)
+	}
 	if w.key == nil {
 		// The org lock as this daemon found it, read BEFORE the first
 		// posture write (which sets the posture's org_lock anchor): a lock
@@ -486,6 +492,16 @@ func guardPostureLoop(ctx context.Context, configPath string) {
 	spool := guardposture.SpoolPath(resolved)
 	cfgWatch := &postureConfigWatch{path: resolved, configPath: configPath, guard: cfg.Guard, mod: fileModTime(resolved)}
 	tick := func() {
+		// Parked while the store is unavailable (storehealth_wire.go). The
+		// posture is then not re-signed, so it ages out and hooks follow
+		// the files on disk, exactly as for a stopped daemon; nothing here
+		// can be read, compared or recorded without the store, and the
+		// fault was logged once where it was found (GUARD-STATEDIR-1).
+		// Safe mode (footprint_wire.go) does not park this tick: the store
+		// is there, and a posture that ages out would change what hooks do.
+		if !daemonStoreHealth.Available() {
+			return
+		}
 		gd := acquireProcessGuard(ctx, cfg, st, logger)
 		switch cfgWatch.check(logger) {
 		case postureConfigCurrent:

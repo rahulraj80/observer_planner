@@ -24,9 +24,15 @@ type Reading struct {
 // is read by the caller because the hook already holds that read. Load
 // never writes; Accept raises the seen mark after a state was used.
 func Load(l Layout, projectRoot string, module ModuleSignal, now time.Time, want Versions) Reading {
+	return LoadHash(l, ProjectRootHash(projectRoot), module, now, want)
+}
+
+// LoadHash is Load for a project already identified by its 64-hex root hash
+// (for example, a posture file signed via DirtySince whose root path is not
+// in the sessions table).
+func LoadHash(l Layout, hash string, module ModuleSignal, now time.Time, want Versions) Reading {
 	in := Input{Module: module, Now: now, Want: want, SeenOK: true, DirtyOK: true}
-	hash := ProjectRootHash(projectRoot)
-	if module != ModuleActive || l.Dir == "" || hash == "" {
+	if module != ModuleActive || l.Dir == "" || !validHash(hash) {
 		if module == ModuleActive {
 			// Active, but the hook cannot name the project or the
 			// directory: honestly unknown.

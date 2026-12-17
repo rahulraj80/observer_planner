@@ -34,19 +34,18 @@ type noBareUSDEntry struct {
 }
 
 var noBareUSDAllow = map[string]noBareUSDEntry{
-	"internal/briefing/compose.go": {reason: "observer_planner fork: KNOWN GAP, not yet masked under the developer token display. " +
-		"Follow-up: route Briefing/LLM/benefit prose through costtext (docs/plans/CONTINUATION.md)."},
-	"internal/briefing/justify.go": {reason: "observer_planner fork: KNOWN GAP, not yet masked under the developer token display. " +
-		"Follow-up: route Briefing/LLM/benefit prose through costtext (docs/plans/CONTINUATION.md)."},
-	"internal/llmrun/prompts.go": {reason: "observer_planner fork: KNOWN GAP, not yet masked under the developer token display. " +
-		"Follow-up: route Briefing/LLM/benefit prose through costtext (docs/plans/CONTINUATION.md)."},
-	"internal/routing/benefit.go": {reason: "observer_planner fork: KNOWN GAP, not yet masked under the developer token display. " +
-		"Follow-up: route Briefing/LLM/benefit prose through costtext (docs/plans/CONTINUATION.md)."},
+	"internal/briefing/compose.go": {reason: "fork delta, KNOWN GAP: the Daily Briefing composes its story and opportunity " +
+		"prose in dollars, and the Briefing page shows it as served, so a node an organization set to token usage still " +
+		"sees these dollar figures there. Masking needs the display mode through the composer or the page's formatter seam."},
+	"internal/briefing/justify.go": {reason: "fork delta, KNOWN GAP: the Briefing's justification line for an opportunity " +
+		"names its saving in dollars; the same unmasked Briefing prose as compose.go."},
+	"internal/llmrun/prompts.go": {reason: "fork delta: the evidence block sent to the person's own LLM analysis connection " +
+		"(Settings, LLM analysis) so the model can reason over the day's spend; it is a prompt, never rendered to a person."},
+	"internal/routing/benefit.go": {cliRow: "routing"},
 	"internal/detectors/meter.go": {reason: "the external detector usage meter (lane W2-EXTDET) prices an organization's " +
 		"detector calls for the AI gateway's admin detectors page (GET /api/org/ai-gateway/detectors/usage, " +
 		"admin:aigateway): an admin surface, where admins always see dollars; no developer surface renders it."},
 	"cmd/observer/advise.go":          {cliRow: "advise"},
-	"cmd/observer/aggregate.go":       {cliRow: "aggregate"},
 	"cmd/observer/backfill.go":        {cliRow: "backfill"},
 	"cmd/observer/backfill_codex.go":  {cliRow: "backfill"},
 	"cmd/observer/chart.go":           {cliRow: "chart"},
@@ -74,8 +73,6 @@ var noBareUSDAllow = map[string]noBareUSDEntry{
 		"dollar figure only when the caller passes usd, which the dashboard takes from the developer cost display " +
 		"(statuslineCostDisplay: tokens unless the display is established as dollars) at the plan, the held card, the run's row " +
 		"and, persisted on the run's record at launch (BoxDoc.ShowUSD), the report; under token usage they say paid or free and the tokens."},
-	"internal/sandboxremote/sandhold/offer.go": {reason: "SandHold's own plan terms (the Starter credit, the verified month's " +
-		"allowance, a refundable card check), the node's price list, not a developer's coding spend."},
 	"cmd/observer/admission.go": {reason: "Plane A admission caps (observer obs admission): an admin-hosted app's " +
 		"authored dollar caps, not a developer's coding spend."},
 	"cmd/observer/obs_traces.go": {reason: "Plane A app traces (observer obs traces): the recorded model spend of " +
@@ -116,6 +113,8 @@ var noBareUSDAllow = map[string]noBareUSDEntry{
 		"dollars; no developer surface renders it."},
 	"internal/policy/budget_display.go": {reason: "the ONE owner of the dollar budget and session-spend templates; " +
 		"BudgetReasonWithoutDollars / CostConditionReasonWithoutDollars render the token view."},
+	"internal/policy/rules_selfapproval.go": {reason: "not money: the guard reads a PowerShell splat (@rest) as the " +
+		"variable it names ($rest)."},
 	"internal/remoteauth/argon2.go": {reason: "not money: the PHC string format ($argon2id$...)."},
 	"internal/sandboxremote/vendors.go": {reason: "a remote sandbox vendor's compute list price for box-minutes, " +
 		"labelled an estimate; it is not model spend, so the token display has nothing to re-denominate it into."},

@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -128,6 +127,9 @@ func newCloudCmd() *cobra.Command {
 		newCloudUsageCmd(),
 		newCloudOrgsCmd(),
 	)
+	// The console's account pages (devices, org, billing, account, exports,
+	// machines) as verbs: cloud_account_verbs.go.
+	installCloudAccountVerbs(cmd)
 	return cmd
 }
 
@@ -170,11 +172,9 @@ func cloudBaseURLFlagUsage(what string) string {
 	return what + " (else $" + cloudBaseURLEnv + ", else [cloud].base_url)"
 }
 
-// cloudCredDir resolves the credential-store fallback directory (~/.observer),
-// derived from the configured DB path so it tracks a custom --config.
-func cloudCredDir(cfg config.Config) string {
-	return filepath.Dir(cfg.Observer.DBPath)
-}
+// cloudCredDir moved to telemetry_cloudlane.go (fork delta, 2026-12-14
+// ruling): the usage telemetry lane, built in every edition, opens the same
+// credential store.
 
 // openCloudGateway builds the consent-gated egress seam. grants is the consent
 // source: pass the store for anything that may touch the FEATURE lane, or nil

@@ -84,7 +84,7 @@ and helps you control them.**
 | Provider-reported (not estimated) tokens | ✓ via local proxy | Partial (from logs) | Partial (from logs) | ✓ (SDK) | ✓ (proxy) | ✓ (proxy) |
 | Cache 5-min vs 1-hour write split | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | Reasoning + long-context surcharge accounting | ✓ | Partial | Partial | Partial | Partial | Partial |
-| Runs locally, no cloud required | ✓ | ✓ | ✓ (opt-in team-sync preview) | Self-host a stack | Self-host or SaaS | Self-host |
+| Runs on your machine, no cloud required | ✓ | ✓ | ✓ (opt-in team-sync preview) | Self-host a stack | Self-host or SaaS | Self-host |
 | Agent-queryable memory over your history (MCP) | ✓ | ✓ (usage MCP) | ✓ | ✓ (trace MCP) | ✗ | ✗ |
 | Cross-tool session handoff | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ |
 | License | Apache-2.0 | MIT | MIT | MIT (core) | Apache-2.0 | MIT |
@@ -181,8 +181,32 @@ relays, so without a Zen key Observer passes them through unopened and records e
 Zen at zero cost; it cannot check prompts on that route. With a Zen key, Zen requests go through
 Observer's proxy like any paid model.
 
-SandHold support is beta: `observer sandbox status` and the SandHold row's note on Terminals >
-Sandboxes say what it offers and what it does not yet.
+SandHold support is beta: details and limits in
+[docs/sandboxed-terminals.md](docs/sandboxed-terminals.md#use-sandhold-from-a-fresh-install-clicks-only).
+
+## Daily Briefing and analysis (this fork)
+
+This fork also carries the individual build's Daily Briefing and its analysis tools
+(see [ADDING_BRIEFING_PLANNER.md](ADDING_BRIEFING_PLANNER.md)):
+
+- **Daily Briefing** (`/briefing`). One screen telling the story of the most recent completed day:
+  KPIs, per-tool activity, top sessions, a narrative, and expandable opportunity cards
+  (routing-shadow savings, trivial-model overprovisioning, low cache hit-rate, long-context surcharge,
+  recurring failures, realized-vs-estimated, virtuous-cycle). Each card shows its query, its math and
+  its confidence, served from a per-day snapshot. The composer (`internal/briefing/`) is pure and
+  deterministic: no network, no prompt text, no file paths. The same page ships as a daily email
+  (`observer digest --kind briefing`).
+- **One-click actions on opportunity cards.** Apply, Pause, Snooze, Resume and Revert, backed by an
+  append-only ledger (`~/.observer/briefing-cta-ledger.jsonl`). Applying a routing lever edits
+  `config.toml` through one writer with an atomic `.bak` backup. Everything is per machine and opt-in.
+- **LLM analysis connections** (opt-in). `observer llm` manages keychain-backed connections
+  (Anthropic, OpenAI-compatible, local models) that improve the Briefing's narrative and
+  ask-your-past retrieval. With no connection configured, the Briefing uses its deterministic template.
+- **Turn kinds, license usage and reports.** `observer kinds` classifies turns (chat, agentic and so
+  on), `observer license usage` shows seat use, and `observer report latency|errors|cache` reads
+  response times, error rates and cache savings per model.
+- **`observer demoseed [-d days] [-u users]`** seeds deterministic multi-user history for
+  demos (default 5 past days and 20 future-dated days x 30 users; re-running purges only its own rows).
 
 ## What you get
 
@@ -230,55 +254,24 @@ Click any session to open its detail view. Four of its tabs:
   </tr>
 </table>
 
-## This fork (`observer_planner`)
-
-`observer_planner` is a feature fork of
-[`superbasedapp/observer`](https://github.com/superbasedapp/observer), maintained by
-`rahulraj80`. Upstream is merged in periodically (last: v1.43.1, released 2026-11-24);
-everything else on this page describes the upstream product. The fork adds:
-
-- **Daily Briefing** (`/briefing` in the node and org dashboards). One screen telling the story of
-  the most recent completed day: KPIs, per-tool activity, top sessions, a narrative, and expandable
-  opportunity cards (routing-shadow savings, trivial-model overprovisioning, low cache hit-rate,
-  long-context surcharge, recurring failures, realized-vs-estimated, virtuous-cycle). Each card shows
-  its query, its math and its confidence, served from a per-day snapshot. The composer
-  (`internal/briefing/`) is pure and deterministic: no network, no prompt text, no file paths. The same
-  page ships as a daily email (`observer digest --kind briefing`).
-- **One-click actions on opportunity cards.** Apply, Pause, Snooze, Resume and Revert, backed by an
-  append-only ledger (`~/.observer/briefing-cta-ledger.jsonl`). Applying a routing lever edits
-  `config.toml` through one writer with an atomic `.bak` backup. Everything is per node and opt-in.
-- **LLM analysis connections** (opt-in). `observer llm` manages keychain-backed connections
-  (Anthropic, OpenAI-compatible, local models) that improve the Briefing's narrative and
-  ask-your-past retrieval. With no connection configured, the Briefing uses its deterministic template.
-- **Org manager Briefing.** The org dashboard composes the org's day from every enrolled node into
-  the same document, shipped hash-only under `[org_client.share] briefing_aggregates = true`, plus an
-  `observer-org digest --kind briefing` email.
-- **`observer demoseed [-d days] [-u users]`** seeds deterministic multi-user history for
-  demos (default 5 past days and 20 future-dated days x 30 users; re-running purges only its own rows).
-- **Telemetry contract mirror** (`internal/telemetry/contract/`, `make verify-telemetry-contract`),
-  kept identical to the reporter server's contract.
-
 ## Privacy
 
-SuperBased needs no account, sends no crash reports, and never uploads your session
-content without your explicit consent. It stores paths, commands and short excerpts, scrubs secrets
-before anything is written, and binds the proxy and dashboard to `127.0.0.1` by default. The proxy
-forwards your own requests, unchanged, to the provider you already use. By default it also makes a
-few small requests of its own that carry none of your data, such as a daily download of the public
-model price table from superbased.app (turn it off with `[pricing.feed] enabled = false`). Remove
-everything with `observer uninstall --all --purge`.
-
-**Usage telemetry is on by default.** Observer sends content-free usage counts: event names,
-counts, sizes and timings, such as sessions and how long they ran, tool-use counts, token totals by
-model, error classes, and the app version and OS. At this default level it never sends prompt or output text, code, file
-contents, file paths, project names or commands. It sends a batch about every 15 minutes while it
-runs, to cloud.superbased.app (or to a telemetry server your organization runs, once you register
-with it), under an install id made on your machine, with no account. Leaving it on helps us improve Observer; we never sell these counts or use them for advertising. Where the telemetry server offers it, you can also see your machines' usage there and link your other machines to compare them (`observer telemetry link`). To turn it off, use the switch in Settings, Account, run
-`observer telemetry consent off`, start Observer with `OBSERVER_TELEMETRY=off`, or set
-`enabled = false` under `[telemetry]` in `~/.observer/config.toml` and restart. An organization's
-policy cannot turn it on or change it. `observer telemetry data` shows what the server holds, and
-`observer telemetry delete --yes` deletes it.
-
+SuperBased needs no account. Usage telemetry is on by default, in every edition and whether or not
+you are signed in to SuperBased Cloud: it sends content-free counts, sizes and timings (never prompt
+or output text, code, file paths, project names or commands) to cloud.superbased.app about every 15
+minutes, so you can see and compare your linked machines there (copy the link code from one machine
+with `observer telemetry link new`, or Settings, Account in the dashboard, and paste it on the others
+with `observer telemetry link join`). A one-time notice says so. The tiers are off, baseline (the
+default), enrichment and deep; enrichment and deep send only after you consent. The install id comes
+from a key this machine makes only for usage telemetry, so it shares no identifier with a SuperBased
+Cloud sign-in on the same machine. Turn it off with the switch in Settings, Account,
+`observer telemetry consent off`, or `OBSERVER_TELEMETRY=off`. It sends
+no crash reports, and it never uploads your session content without your explicit consent. It stores
+paths, commands and short excerpts, scrubs secrets before anything is written, and binds the proxy
+and dashboard to `127.0.0.1` by default. The proxy forwards your own requests, unchanged, to the
+provider you already use. By default it also makes a few small requests of its own that carry none
+of your data, such as a daily download of the public model price table from superbased.app (turn it
+off with `[pricing.feed] enabled = false`). Remove everything with `observer uninstall --all --purge`.
 Details: [PRIVACY.md](PRIVACY.md).
 
 ## Documentation

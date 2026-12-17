@@ -1,4 +1,4 @@
-// cliTwinsEvalobs.ts - web twins of the report verbs
+// cliTwinsEvalobs.ts - web twins of the eval, admission and report verbs
 // (T18.3, Rahul 2026-12-07: "anything that we do on console, we should also
 // be able to do via the web UI"). Each route runs the same function its verb
 // runs (cmd/observer cliparity_routes_evalobs*.go). All are owner-local; a
@@ -7,6 +7,16 @@
 
 // ---- routes (spelled out: the parity test scans for these literals) ----
 
+/** POST {dataset, scorers, name, judge_*}: `observer eval run`. */
+export const EVAL_RUN_PATH = "/api/obs/eval/run";
+/** POST {name, description, limit}: `observer eval dataset create-from-traces`. */
+export const EVAL_FROM_TRACES_PATH = "/api/obs/eval/datasets/from-traces";
+/** GET: `observer obs admission lint`. */
+export const ADMISSION_LINT_PATH = "/api/obs/admission/lint";
+/** POST {limit}: `observer obs admission simulate` (records nothing). */
+export const ADMISSION_SIMULATE_PATH = "/api/obs/admission/simulate";
+/** POST {}: `observer obs admission verify` (records nothing). */
+export const ADMISSION_VERIFY_PATH = "/api/obs/admission/verify";
 /** GET ?period=week|month: `observer report share`. */
 export const REPORT_SHARE_PATH = "/api/report/share";
 /** GET ?days&project&min_sample: `observer model-value --json`. */
@@ -25,6 +35,32 @@ export const CONTRACT_PATH = "/api/contract";
 export const DIGEST_SEND_PATH = "/api/digest/send";
 
 // ---- shapes ----
+
+export type EvalRunReply = {
+  run_id: number;
+  dataset: string;
+  total: number;
+  passed: number;
+  pass_rate: number;
+  mean_score: number;
+};
+export type EvalFromTracesReply = { id: number; name: string; added: number };
+
+export type AdmissionLintReply = { issues: string[]; fatal: boolean; fatal_count: number };
+export type AdmissionSimulateReply = {
+  disabled: boolean;
+  replayed: number;
+  policy_hash: string;
+  judge_calls: number;
+  would_block: number;
+  decisions: Record<string, number>;
+  per_criterion: Record<string, number>;
+};
+export type AdmissionVerifyReply = {
+  checks: { check: string; status: "PASS" | "FAIL" | "WARN" | "SKIP"; detail: string }[];
+  fatal_lint: string[];
+  overall: "PASS" | "FAIL";
+};
 
 export type ReportShareReply = {
   period: string;

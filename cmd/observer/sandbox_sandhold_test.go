@@ -40,12 +40,11 @@ type sandholdFakeNode struct {
 	tokens  []string // OAuth codes to answer before the grant ("" grants)
 	keyID   string
 	revoked []string // "<key>|<id>" per DELETE /v1/keys/{id}
-	// signup and plan, when set, are GET /app/api/signup and GET
-	// /v1/offer (404 otherwise, as on a node without the offer).
-	signup, plan any
 	// who and starter, when set, are GET /v1/whoami's answer and GET
 	// /v1/targets' starter limits (a self-serve starter account).
 	who, starter any
+	// offer, when set, is GET /v1/offer's answer (else 404: no plan).
+	offer any
 }
 
 func newSandholdFakeNode(t *testing.T, keyID string, tokens ...string) *sandholdFakeNode {
@@ -98,19 +97,12 @@ func newSandholdFakeNode(t *testing.T, keyID string, tokens ...string) *sandhold
 		}
 		sandholdWriteJSON(w, 200, body)
 	})
-	mux.HandleFunc("GET /app/api/signup", func(w http.ResponseWriter, _ *http.Request) {
-		if f.signup == nil {
-			sandholdWriteJSON(w, 404, map[string]string{"error": "not found"})
-			return
-		}
-		sandholdWriteJSON(w, 200, f.signup)
-	})
 	mux.HandleFunc("GET /v1/offer", func(w http.ResponseWriter, _ *http.Request) {
-		if f.plan == nil {
-			sandholdWriteJSON(w, 404, map[string]string{"error": "no first-month offer", "code": "no_offer"})
+		if f.offer == nil {
+			sandholdWriteJSON(w, 404, map[string]string{"error": "no offer", "code": "no_offer"})
 			return
 		}
-		sandholdWriteJSON(w, 200, f.plan)
+		sandholdWriteJSON(w, 200, f.offer)
 	})
 	mux.HandleFunc("DELETE /v1/keys/{id}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -218,101 +210,6 @@ func TestSandholdConnect(t *testing.T) {
 	}
 }
 
-// sandholdTestStarter and sandholdTestVerified are a node's free grants
-// at SandHold's defaults (2026-12-06).
-var (
-	sandholdTestStarter = map[string]any{
-		"kind": "starter", "creditUsd": 10, "days": 14, "tiers": []string{"sealed"}, "network": "allowlist",
-		"maxRunMinutes": 30, "cpu": "1", "memory": "2Gi", "disk": "10Gi", "atOnce": 2, "perDay": 20,
-		"cpuThrottle": map[string]any{"abovePercent": 80, "afterMinutes": 10, "toPercent": 25},
-	}
-	sandholdTestVerified = map[string]any{
-		"kind": "verified", "creditUsd": 80, "days": 30, "tiers": []string{"shared", "shielded", "sealed", "vault"}, "network": "per_domain",
-		"maxRunMinutes": 120, "cpu": "2", "memory": "4Gi", "disk": "20Gi", "atOnce": 4,
-	}
-)
-
-// TestSandholdConnectDefaultNodeAndOffer: with no node named, connect goes
-// to the default node (SANDHOLD_DEFAULT_URL here), shows its free offer
-// (Starter, then a verified month) before the browser step, and keeps and
-// prints the account's plan.
-func TestSandholdConnectDefaultNodeAndOffer(t *testing.T) {
-	deps, opened := sandholdTestDeps(t)
-	f := newSandholdFakeNode(t, "key_1", "")
-	f.signup = map[string]any{
-		"selfServe": true, "signupClosed": true, "inviteAccepted": true,
-		"offer": map[string]any{
-			"freeDays": 30, "allowanceUsd": 80, "cardSkips": 0, "cardCheckUsd": 1,
-			"starter": sandholdTestStarter, "verified": sandholdTestVerified,
-			"expect": "The $1.00 card check is refunded at once. Nothing is charged on Starter or in your verified month.",
-		},
-	}
-	f.plan = map[string]any{
-		"freeDays": 30, "inFreeMonth": true, "daysLeft": 30, "allowanceUsd": 80, "cardGate": true, "cardSkips": 0,
-		"sandboxesCreated": 0, "skipsLeft": 0, "card": "none", "cardCheckUsd": 1, "addCardUrl": f.srv.URL + "/app/#/billing",
-		"grant": "starter", "grantUntil": "2026-12-20T00:00:00Z", "starter": sandholdTestStarter, "verified": sandholdTestVerified,
-		"expect":  "The $1.00 card check is refunded at once. After that, your card is charged $20 each time your balance falls below $5.",
-		"summary": "Starter: $10.00 of credit left, until 20 Dec 2026.",
-	}
-	deps.lookupEnv = func(k string) (string, bool) {
-		if k == sandhold.EnvDefaultURL {
-			return f.srv.URL, true
-		}
-		return "", false
-	}
-	var out bytes.Buffer
-	if err := runSandholdConnect(context.Background(), &out, deps, "", false); err != nil {
-		t.Fatalf("connect: %v\n%s", err, out.String())
-	}
-	for _, want := range []string{
-		"No node given: connecting to SandHold at " + f.srv.URL,
-		"New to SandHold? Start free with no card: $10 of credit for 14 days on Sealed sandboxes. Pass a $1 card check (refunded at once) for a verified month: up to $80 of use in your first 30 days, Vault included.",
-		"by invitation for now",
-		"Plan: Starter: $10.00 of credit left, until 20 Dec 2026.",
-		"Add a card for a verified month (checked with a $1 charge, refunded at once): up to $80 of use in your first 30 days, Vault included, at " + f.srv.URL + "/app/#/billing.",
-		"Starter: $10 of credit until 20 Dec 2026; Sealed, 2 at a time, up to 1 vCPU and 2 GiB each, 30 minutes per sandbox, 20 a day, allow-list network.",
-		"What to expect: The $1.00 card check is refunded at once. Nothing is charged on Starter or in your verified month.",
-		"  What to expect: The $1.00 card check is refunded at once. After that, your card is charged $20 each time your balance falls below $5.",
-	} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("output lacks %q:\n%s", want, out.String())
-		}
-	}
-	for _, banned := range []string{"sandboxes left", "First month free", "free month", "5 sandboxes"} {
-		if strings.Contains(out.String(), banned) {
-			t.Errorf("output says %q:\n%s", banned, out.String())
-		}
-	}
-	if strings.Index(out.String(), "Start free with no card") > strings.Index(out.String(), "approve this machine") {
-		t.Errorf("the offer came after the browser step:\n%s", out.String())
-	}
-	if len(*opened) != 1 {
-		t.Errorf("browser opened %v", *opened)
-	}
-	conn, err := sandholdLoadConnection(deps.observerDir)
-	if err != nil || conn == nil || conn.Plan == nil || conn.Plan.Grant != sandhold.GrantStarter || conn.Plan.Starter == nil || conn.Plan.CheckedAt.IsZero() {
-		t.Fatalf("connection %+v %v", conn, err)
-	}
-
-	// A node without the offer: nothing about it is printed or kept, and
-	// the public node is the default when nothing names another.
-	deps2, _ := sandholdTestDeps(t)
-	g := newSandholdFakeNode(t, "key_2", "")
-	out.Reset()
-	if err := runSandholdConnect(context.Background(), &out, deps2, g.srv.URL, true); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out.String(), "First month") || strings.Contains(out.String(), "Plan:") {
-		t.Errorf("offer shown for a node without one:\n%s", out.String())
-	}
-	if conn, _ := sandholdLoadConnection(deps2.observerDir); conn == nil || conn.Plan != nil {
-		t.Errorf("plan kept: %+v", conn)
-	}
-	if u, err := sandhold.NodeURL(sandhold.DefaultNode); err != nil || u != sandhold.DefaultNode {
-		t.Errorf("default node %q %v", u, err)
-	}
-}
-
 // TestSandholdConnectRefusesPlainHTTP: a node address on plain http that is
 // not this machine is refused before anything is sent.
 func TestSandholdConnectRefusesPlainHTTP(t *testing.T) {
@@ -412,9 +309,13 @@ func TestSandholdDisconnect(t *testing.T) {
 	if err := runSandholdConnect(context.Background(), &bytes.Buffer{}, deps, f.srv.URL, true); err != nil {
 		t.Fatal(err)
 	}
+	sandholdRecordOrgCheck(deps.observerDir, sandholdOrgNodeUnreachable, time.Now())
 	out.Reset()
 	if err := runSandholdDisconnect(context.Background(), &out, deps); err != nil {
 		t.Fatal(err)
+	}
+	if c := sandholdLoadOrgCheck(deps.observerDir); c != nil {
+		t.Errorf("disconnect kept the last org check %+v", c)
 	}
 	if len(f.revoked) != 1 || f.revoked[0] != sandholdTestKey+"|key_1" {
 		t.Errorf("revocations %v", f.revoked)
@@ -451,7 +352,7 @@ func TestSandholdProbeStates(t *testing.T) {
 		wantReason  string
 		wantHint    string
 	}{
-		{name: "not_connected", wantVerdict: verdictSandholdNotConnected, wantReason: "or `observer sandbox connect <node-url>`", wantHint: "not connected"},
+		{name: "not_connected", wantVerdict: verdictSandholdNotConnected, wantReason: "run `observer sandbox connect <node-url>`", wantHint: "not connected"},
 		{name: "connected", conn: conn, wantHint: "connected to https://node.example.com as alice in acme; key works until 12 Nov 2026; offers Shared = process, Vault = hw_vm"},
 		{name: "expired", conn: &expired, wantVerdict: verdictSandholdKeyExpired, wantReason: "observer sandbox connect https://node.example.com", wantHint: "expired"},
 		{name: "unreadable", err: errors.New("mode 0644"), wantVerdict: verdictSandholdNotConnected, wantReason: "could not be read (mode 0644)", wantHint: "connect again"},
@@ -476,7 +377,13 @@ func sandholdTestRow(t *testing.T, env map[string]string) (*hostedDriver, *sandb
 	deps, _ := sandholdTestDeps(t)
 	savedEnv := sandholdLookupEnv
 	sandholdLookupEnv = func(k string) (string, bool) { v, ok := env[k]; return v, ok }
-	t.Cleanup(func() { sandholdLookupEnv = savedEnv; sandholdSetNodeDir(""); hostedListed.Store(false) })
+	t.Cleanup(func() {
+		sandholdLookupEnv = savedEnv
+		sandholdDirMu.Lock()
+		sandholdDirSet, sandholdCfgSet = "", nil
+		sandholdDirMu.Unlock()
+		hostedListed.Store(false)
+	})
 	r := &sandboxRuntime{observerDir: deps.observerDir, observerBin: "/usr/local/bin/observer"}
 	full := config.Default()
 	r.cfg = full.Terminal.Sandbox
@@ -708,8 +615,7 @@ func TestSandholdFloor(t *testing.T) {
 
 // TestSandholdConnectStarterInWords: a self-serve starter account is named
 // as the person ("your own account", no ids), and offered only what it may
-// use: no host-kernel tier and no open network, at connect and in the
-// Sandboxes panel.
+// use: no host-kernel tier and no open network.
 func TestSandholdConnectStarterInWords(t *testing.T) {
 	deps, _ := sandholdTestDeps(t)
 	f := newSandholdFakeNode(t, "key_1", "")
@@ -726,11 +632,139 @@ func TestSandholdConnectStarterInWords(t *testing.T) {
 	if strings.Contains(o, "Shared (") || !strings.Contains(o, "Sealed (its own user-space kernel)") || strings.Contains(o, "network none, limited, open") || !strings.Contains(o, "Starter limits: Sealed or stronger") {
 		t.Errorf("connect offered beyond the starter limits:\n%s", o)
 	}
-	v := sandholdPlace(deps.observerDir, time.Now())
-	if v.User != "Dana Example (dana@example.test), your own account" || v.Org != "" {
-		t.Errorf("panel: signed in as %q in %q", v.User, v.Org)
+}
+
+// TestSandholdWhoamiAndTargets: whoami says who the node sees, from which
+// key, and never prints the key; targets lists the node's targets and the
+// offers, and refreshes the saved offers for the saved sign-in only.
+func TestSandholdWhoamiAndTargets(t *testing.T) {
+	deps, _ := sandholdTestDeps(t)
+	f := newSandholdFakeNode(t, "key_1", "")
+	if err := runSandholdConnect(context.Background(), &bytes.Buffer{}, deps, f.srv.URL, true); err != nil {
+		t.Fatal(err)
 	}
-	if len(v.Offers) != 1 || v.Offers[0].Tier != "sealed" || slices.Contains(v.Offers[0].Networks, sandhold.NetworkOpen) {
-		t.Errorf("panel offers: %+v", v.Offers)
+	// The saved offers go stale; targets brings them back.
+	conn, _ := sandholdLoadConnection(deps.observerDir)
+	conn.Offers = nil
+	if err := sandholdSaveConnection(deps.observerDir, *conn); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := runSandholdWhoami(context.Background(), &out, deps); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Node:    " + f.srv.URL, "User:    alice", "Org:     acme", "keychain"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("whoami lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), sandholdTestKey) {
+		t.Fatal("whoami printed the key")
+	}
+	out.Reset()
+	if err := runSandholdTargets(context.Background(), &out, deps, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"jail (default)", "Sealed", "user-kernel", "Offered to this machine:", "The saved offers are updated"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("targets lacks %q:\n%s", want, out.String())
+		}
+	}
+	if conn, _ := sandholdLoadConnection(deps.observerDir); conn == nil || len(conn.Offers) != 2 {
+		t.Errorf("the saved offers were not refreshed: %+v", conn)
+	}
+	// A CI key wins and is never written back.
+	saved := sandholdLookupEnv
+	sandholdLookupEnv = func(k string) (string, bool) {
+		switch k {
+		case sandhold.EnvKey:
+			return sandholdTestKey, true
+		case sandhold.EnvURL:
+			return f.srv.URL, true
+		}
+		return "", false
+	}
+	t.Cleanup(func() { sandholdLookupEnv = saved })
+	out.Reset()
+	if err := runSandholdTargets(context.Background(), &out, deps, true); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "saved offers") || !strings.Contains(out.String(), `"offers"`) {
+		t.Errorf("targets --json with a CI key:\n%s", out.String())
+	}
+	out.Reset()
+	if err := runSandholdWhoami(context.Background(), &out, deps); err != nil || !strings.Contains(out.String(), sandhold.EnvKey) {
+		t.Errorf("whoami with a CI key: %v\n%s", err, out.String())
+	}
+}
+
+// TestSandholdWhoamiNotConnected refuses by name before anything is sent.
+func TestSandholdWhoamiNotConnected(t *testing.T) {
+	deps, _ := sandholdTestDeps(t)
+	saved := sandholdLookupEnv
+	sandholdLookupEnv = func(string) (string, bool) { return "", false }
+	t.Cleanup(func() { sandholdLookupEnv = saved })
+	if err := runSandholdWhoami(context.Background(), &bytes.Buffer{}, deps); err == nil || !strings.Contains(err.Error(), "observer sandbox connect") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// TestSandholdSetupVerdictStrings pins the cmd-only verdict strings the
+// setup checklist's sandhold row maps (internal/sandboxsetup verdicts.go,
+// cmdOnlyVerdicts), which a test there cannot import.
+func TestSandholdSetupVerdictStrings(t *testing.T) {
+	for got, want := range map[string]string{
+		verdictSandholdNotConnected:               "credential_missing",
+		verdictSandholdKeyExpired:                 "credential_expired",
+		verdictHostedRegionUnknown:                "region_unknown",
+		sandboxselect.VerdictCustodyUnsatisfiable: "custody_unsatisfiable",
+	} {
+		if got != want {
+			t.Errorf("verdict %q, want %q", got, want)
+		}
+	}
+}
+
+// TestSandholdLaunchTakesTheLocalHostList (SH3 review S3): on the real
+// SandHold row, a launch on the internet tier with
+// [terminal.sandbox].egress_allow_hosts set passes the hosted floor (the
+// older "cannot honour a host list" refusal does not fire first), and the
+// row's box policy carries the list to the plan; an org pin that left no
+// host in common still refuses the launch.
+func TestSandholdLaunchTakesTheLocalHostList(t *testing.T) {
+	d, r := sandholdTestRow(t, nil)
+	if err := sandholdSaveConnection(r.observerDir, sandhold.Connection{
+		URL: "https://node.example.com", User: "alice",
+		Offers: []sandhold.Offer{{Tier: "shielded", Class: vocab.ClassContainer}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default().Terminal.Sandbox
+	cfg.Enabled, cfg.Backends = true, []string{sandboxbackend.BackendSandHold}
+	cfg.EgressAllowHosts = []string{"pypi.org"}
+	recordHostedListed(cfg)
+	err := d.floor(cfg, vocab.TierInternet, vocab.CustodyInBoxAPIKey, sandboxremote.RegionSandHoldNode)
+	if err != nil && strings.Contains(err.Error(), "cannot honour a host list") {
+		t.Fatalf("the SandHold row was refused for the local host list: %v", err)
+	}
+	r.cfg = cfg
+	pol, err := sandholdBoxPolicy(r, vocab.TierInternet)
+	if err != nil || !pol.AllowHostsSet || !slices.Equal(pol.AllowHosts, []string{"pypi.org"}) {
+		t.Fatalf("the box policy does not carry the local list: %+v %v", pol, err)
+	}
+	// An organization-pinned list keeps the refusal (re-review M2): the
+	// box's list can grow after create, so only the machine's own list is
+	// taken.
+	orgList := cfg
+	orgList.PinnedEgressHosts = true
+	err = d.floor(orgList, vocab.TierInternet, vocab.CustodyInBoxAPIKey, sandboxremote.RegionSandHoldNode)
+	if err == nil || !strings.Contains(err.Error(), "your organization's pin of terminal.sandbox.egress_allow_hosts") {
+		t.Errorf("an org-pinned list was not refused: %v", err)
+	}
+	pinned := cfg
+	pinned.EgressAllowHosts, pinned.PinnedNoEgressHost = nil, "terminal.sandbox.egress_allow_hosts"
+	err = d.floor(pinned, vocab.TierInternet, vocab.CustodyInBoxAPIKey, sandboxremote.RegionSandHoldNode)
+	if err == nil || !strings.Contains(err.Error(), "cannot honour a host list") {
+		t.Errorf("an org pin with nothing in common was not refused: %v", err)
 	}
 }

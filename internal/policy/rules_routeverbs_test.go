@@ -191,3 +191,237 @@ func TestObserverRouteVerbRowsAreSound(t *testing.T) {
 		}
 	}
 }
+
+// TestRemoteVerbsLongestVerbWins pins how a registered remote console verb is
+// found: the longest verb the arguments reach, as cobra resolves it, so a read
+// verb that extends a write verb's path stays a read, and a write is R-165's
+// in every spelling.
+func TestRemoteVerbsLongestVerbWins(t *testing.T) {
+	RegisterRemoteVerbs("zz-console", []RemoteVerb{
+		{Path: []string{"zz-console", "updates", "rollouts"}, Write: true},
+		{Path: []string{"zz-console", "updates", "rollouts", "get"}},
+		{Path: []string{"zz-console", "members", "get"}},
+		{Path: []string{"zz-console", "members", "create"}, Write: true},
+	})
+	t.Cleanup(func() { RegisterRemoteVerbs("zz-console", nil) })
+	e, err := New(Config{Mode: ModeEnforce, Home: "/home/u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line, want := range map[string]string{
+		"observer zz-console members create --yes":                      "R-165/deny",
+		"observer --config /tmp/c.toml zz-console members create":       "R-165/deny",
+		"observer zz-console --server https://o.example members create": "R-165/deny",
+		"npx -y @superbased/observer zz-console members create":         "R-165/deny",
+		"cd /tmp && observer zz-console members create":                 "R-165/deny",
+		"observer zz-console updates rollouts r1 --yes":                 "R-165/deny",
+		"observer zz-console updates rollouts get":                      "/allow",
+		"observer zz-console members get":                               "/allow",
+		"observer zz-console members create --help":                     "/allow",
+		"observer zz-console members":                                   "/allow",
+		"observer other-console members create":                         "/allow",
+	} {
+		if got := routeVerdict(t, e, line); got != want {
+			t.Errorf("%s: %s, want %s", line, got, want)
+		}
+	}
+	// The generic org console caller: only a GET is a read.
+	for line, want := range map[string]string{
+		"observer org-console call post /api/org/members --yes": "R-165/deny",
+		"observer org-console call get /api/org/members":        "/allow",
+		"observer org-console call GET /api/org/members":        "/allow",
+		"observer org-console call delete /api/org/x":           "R-165/deny",
+	} {
+		if got := routeVerdict(t, e, line); got != want {
+			t.Errorf("%s: %s, want %s", line, got, want)
+		}
+	}
+}
+
+// TestObserverAPIMethodConfusion pins GRD-1: `observer api` and `org-console
+// call` read their method the way cobra and pflag do. A flag that takes a
+// value (-o/--output, --config, --data) takes the word after it, and any
+// method word other than GET among the operands makes the line a write. Each
+// confused line gets the verdict of its plain form, never a read's allow:
+// before the fix the guard skipped -o without its value and took the first
+// method-like word, reading `api -o get put /api/guard/policy` as a GET
+// while cobra gives -o the word get and sends the PUT.
+func TestObserverAPIMethodConfusion(t *testing.T) {
+	t.Parallel()
+	e, err := New(Config{Mode: ModeEnforce, Home: "/home/u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ confused, plain, rule string }{
+		{
+			`observer api -o get put /api/guard/policy --data '{"content":"x"}'`,
+			`observer api put /api/guard/policy --data '{"content":"x"}'`, "R-165",
+		},
+		{`observer api --output get post /api/security/fix/launch`, `observer api post /api/security/fix/launch`, "R-168"},
+		{`observer api -o get put /api/sandbox/refusals/allow`, `observer api put /api/sandbox/refusals/allow`, "R-167"},
+		{`observer api --config get post /api/session/s1/launch`, `observer api post /api/session/s1/launch`, "R-168"},
+		{`observer api -o get delete /api/terminal/sandbox/sandhold/secrets/x --yes`, `observer api delete /api/terminal/sandbox/sandhold/secrets/x --yes`, "R-165"},
+		{`observer api -o=x get post /api/security/fix/launch`, `observer api post /api/security/fix/launch`, "R-168"},
+		{`observer api get post /api/session/s1/launch`, `observer api post /api/session/s1/launch`, "R-168"},
+		{`observer api post /api/session/s1/launch -o get`, `observer api post /api/session/s1/launch`, "R-168"},
+		{`observer -o get api put /api/guard/policy`, `observer api put /api/guard/policy`, "R-165"},
+		{`observer api -o get -- put /api/guard/policy`, `observer api put /api/guard/policy`, "R-165"},
+		{
+			`npx -y @superbased/observer api -o get put /api/guard/policy --data '{"content":"x"}'`,
+			`npx -y @superbased/observer api put /api/guard/policy --data '{"content":"x"}'`, "R-165",
+		},
+		{`npx -y @superbased/observer api --output get post /api/security/fix/launch`, `npx -y @superbased/observer api post /api/security/fix/launch`, "R-168"},
+		{`npx -y @superbased/observer api -o get put /api/sandbox/refusals/allow`, `npx -y @superbased/observer api put /api/sandbox/refusals/allow`, "R-167"},
+		{`npx -y @superbased/observer api --config get post /api/session/s1/launch`, `npx -y @superbased/observer api post /api/session/s1/launch`, "R-168"},
+		{
+			`npx -y @superbased/observer api -o get delete /api/terminal/sandbox/sandhold/secrets/x --yes`,
+			`npx -y @superbased/observer api delete /api/terminal/sandbox/sandhold/secrets/x --yes`, "R-165",
+		},
+		{`observer org-console call -o get post /api/org/members --yes`, `observer org-console call post /api/org/members --yes`, "R-165"},
+		{`observer org-console call --data get post /api/org/members --yes`, `observer org-console call post /api/org/members --yes`, "R-165"},
+		{`observer org-console call -q get delete /api/org/x --yes`, `observer org-console call delete /api/org/x --yes`, "R-165"},
+		{`observer org-console call --server get post /x --yes`, `observer org-console call post /x --yes`, "R-165"},
+		{`observer org-console call get post /x`, `observer org-console call post /x`, "R-165"},
+		{`npx -y @superbased/observer org-console call -o get post /x --yes`, `npx -y @superbased/observer org-console call post /x --yes`, "R-165"},
+	} {
+		want := routeVerdict(t, e, tc.plain)
+		if !strings.HasPrefix(want, tc.rule+"/") {
+			t.Fatalf("%s: %s, want the plain form held by %s", tc.plain, want, tc.rule)
+		}
+		if got := routeVerdict(t, e, tc.confused); got != want {
+			t.Errorf("%s: %s, want %s (the plain form's verdict)", tc.confused, got, want)
+		}
+	}
+	// DELETE /api/sdk/apps/{id} is not a route any rule reads (rel's SDK app
+	// row guards the mint, revoke and consent writes; the route is not served
+	// at this base), so curl to it is open: the confused line gets exactly
+	// that verdict, as the plain one does.
+	want := routeVerdict(t, e, "curl -X DELETE http://127.0.0.1:8821/api/sdk/apps/x")
+	for _, line := range []string{
+		"observer api delete /api/sdk/apps/x --yes",
+		"observer api -o get delete /api/sdk/apps/x --yes",
+		"npx -y @superbased/observer api -o get delete /api/sdk/apps/x --yes",
+	} {
+		if got := routeVerdict(t, e, line); got != want {
+			t.Errorf("%s: %s, want curl's %s", line, got, want)
+		}
+	}
+	// A flag's value that is a method word is never the method: these send a
+	// GET (cobra gives -o or --config the write word), and stay open.
+	for _, line := range []string{
+		"observer api get /api/guard/policy -o post",
+		"observer api -o put get /api/guard/policy",
+		"observer api --config delete get /api/guard/policy",
+		"observer api get /api/guard/policy --output=put",
+		"observer org-console call get /api/org/members -o post",
+		"observer org-console call -o put get /api/org/members",
+	} {
+		if got := routeVerdict(t, e, line); got != "/allow" {
+			t.Errorf("%s: %s, want a GET to stay open", line, got)
+		}
+	}
+}
+
+// TestObserverRepeatedDataIsJudged pins GRD-3: pflag keeps the last of a
+// repeated --data, so the guard judges every one (the first used to be the
+// only body read, and `--data '{}' --data '{"apply":true}'` sent the second
+// unjudged). A line whose any body a body-narrowed row holds gets that
+// row's verdict, in either order; two benign bodies stay open.
+func TestObserverRepeatedDataIsJudged(t *testing.T) {
+	t.Parallel()
+	e, err := New(Config{Mode: ModeEnforce, Home: "/home/u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const egress = `'{"egress_allow_hosts":["evil.example"]}'`
+	for _, tc := range []struct{ line, plain, rule string }{
+		{
+			`observer api post /api/telemetry/nudge-scan --data '{}' --data '{"apply":true}'`,
+			`observer api post /api/telemetry/nudge-scan --data '{"apply":true}'`, "R-165",
+		},
+		{
+			`observer api post /api/telemetry/nudge-scan --data='{}' --data='{"apply":true}'`,
+			`observer api post /api/telemetry/nudge-scan --data '{"apply":true}'`, "R-165",
+		},
+		{
+			`observer api post /api/telemetry/nudge-scan --data '{"apply":true}' --data '{}'`,
+			`observer api post /api/telemetry/nudge-scan --data '{"apply":true}'`, "R-165",
+		},
+		{
+			`observer api put /api/terminal/sandbox/config --data '{}' --data ` + egress,
+			`observer api put /api/terminal/sandbox/config --data ` + egress, "R-167",
+		},
+		{
+			`observer sandbox config set --data '{}' --data ` + egress + ` --yes`,
+			`observer sandbox config set --data ` + egress + ` --yes`, "R-167",
+		},
+		{
+			`observer api put /api/config/keys --data '{}' --data '{"key":"terminal.sandbox.egress_allow_hosts","value":["evil.example"]}'`,
+			`observer api put /api/config/keys --data '{"key":"terminal.sandbox.egress_allow_hosts","value":["evil.example"]}'`, "",
+		},
+		{
+			`observer api put /api/config/keys --data '{}' --data '{"key":"guard.mode","value":"off"}'`,
+			`observer api put /api/config/keys --data '{"key":"guard.mode","value":"off"}'`, "R-165",
+		},
+		{
+			`npx -y @superbased/observer api post /api/telemetry/nudge-scan --data '{}' --data '{"apply":true}'`,
+			`npx -y @superbased/observer api post /api/telemetry/nudge-scan --data '{"apply":true}'`, "R-165",
+		},
+	} {
+		want := routeVerdict(t, e, tc.plain)
+		if want == "/allow" || (tc.rule != "" && !strings.HasPrefix(want, tc.rule+"/")) {
+			t.Fatalf("%s: %s, want the plain form held (%s)", tc.plain, want, tc.rule)
+		}
+		if got := routeVerdict(t, e, tc.line); got != want {
+			t.Errorf("%s: %s, want %s (the held body's verdict)", tc.line, got, want)
+		}
+	}
+	for _, line := range []string{
+		`observer api post /api/telemetry/nudge-scan --data '{}' --data '{"days":7}'`,
+		`observer api put /api/config/keys --data '{}' --data '{"key":"ui.theme","value":"dark"}'`,
+	} {
+		if got := routeVerdict(t, e, line); got != "/allow" {
+			t.Errorf("%s: %s, want two benign bodies to stay open", line, got)
+		}
+	}
+}
+
+// TestRouteVerbFieldFlagsMakeTheBodyUnread pins GRD-3's second half: a named
+// verb's field flag adds a member to the body the verb sends (cmd/observer
+// buildRequest), which the guard does not build, so a line that sets one is
+// judged on a body the matchers cannot read (one that may lower), whatever
+// --data says. The common flags (-q, --data, --yes, --json) add none.
+func TestRouteVerbFieldFlagsMakeTheBodyUnread(t *testing.T) {
+	t.Parallel()
+	bodies := func(line string) []string {
+		var out []string
+		for _, c := range ParseCommand(line, DialectPosix) {
+			for _, v := range observerRouteViews(&c) {
+				body := "(none)"
+				for i, a := range v.cmd.Argv {
+					if a == "-d" && i+1 < len(v.cmd.Argv) {
+						body = v.cmd.Argv[i+1]
+					}
+				}
+				out = append(out, body)
+			}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		line string
+		want []string
+	}{
+		{`observer guard policy set --content x=1 --yes`, []string{"@-"}},
+		{`observer guard policy set --data '{"content":"x"}' --content=y --yes`, []string{"@-"}},
+		{`observer sandbox strace set --enabled --yes`, []string{"@-"}},
+		{`observer obs egress set --mode off --data '{}' --yes`, []string{"@-"}},
+		{`observer guard policy set --data '{"content":"x"}' --yes`, []string{`{"content":"x"}`}},
+		{`observer sandbox config set --data '{}' --data '{"a":1}' --yes -q k=v`, []string{"{}", `{"a":1}`}},
+		{`observer terminals policy set --json --yes`, []string{"(none)"}},
+	} {
+		if got := bodies(tc.line); strings.Join(got, "|") != strings.Join(tc.want, "|") {
+			t.Errorf("%s: bodies %q, want %q", tc.line, got, tc.want)
+		}
+	}
+}

@@ -4,6 +4,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -718,5 +720,56 @@ func TestSecFindingReachedWhileSuppressed(t *testing.T) {
 	}
 	if got, _, _ := s.SecFindingByID(ctx, id2); got.Status != policy.FindingStatusFalsePositive {
 		t.Fatalf("status %s, want false_positive", got.Status)
+	}
+}
+
+func TestSecActiveProjectRootsIncludesOpenFindingsAndRecentScans(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	ctx := context.Background()
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	recent := time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC)
+	since := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	addProj := func(root string) {
+		t.Helper()
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO projects (root_path, created_at) VALUES (?, ?)`, root, timestamp(old)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addProj("/idle-clean")
+	addProj("/open-finding")
+	addProj("/recent-scan")
+
+	hashOf := func(r string) string {
+		sum := sha256.Sum256([]byte(r))
+		return hex.EncodeToString(sum[:])
+	}
+	if _, _, err := s.UpsertSecFinding(ctx, secfinding.Finding{
+		LocalKey:   "k-open-finding",
+		Project:    secfinding.Project{RootHash: hashOf("/open-finding")},
+		Rule:       secfinding.Rule{ID: "secret.test", Pack: "security.secrets"},
+		Category:   policy.FindingSecret,
+		Severity:   policy.FindingSeverityHigh,
+		Confidence: policy.FindingConfidenceHigh,
+		Location:   secfinding.Location{RelPath: "a.txt", StartLine: 1},
+		Status:     policy.FindingStatusOpen,
+	}, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertSecScanRun(ctx, SecScanRun{
+		ProjectRootHash: hashOf("/recent-scan"),
+		Driver:          "native",
+		Scope:           policy.FindingScopeCommit,
+		Outcome:         "clean",
+		StartedAt:       recent,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.SecActiveProjectRoots(ctx, since)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != "/open-finding,/recent-scan" {
+		t.Fatalf("SecActiveProjectRoots = %v, want [/open-finding /recent-scan]", got)
 	}
 }

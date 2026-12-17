@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
-	"path/filepath"
 
 	"github.com/marmutapp/superbased-observer/internal/cloudagentssvc"
 	"github.com/marmutapp/superbased-observer/internal/config"
@@ -114,7 +113,7 @@ func nodeDashboardOptions(d nodeDashboardDeps) dashapi.Options {
 		PackageChecks: packageChecksDash(d.ResolvedConfigPath, database),
 		// Scanners card (security_scan_dash.go): the OSV database download's
 		// one-time accept (PT-19).
-		ScannerDB: scannerDBDash(d.ResolvedConfigPath, database),
+		ScannerDB: scannerDBDash(d.Ctx, d.ResolvedConfigPath, database),
 		// SARIF upload (security_sarifimport.go): one file the developer
 		// picked, through the CLI's own import (lane SEC-P4).
 		SARIFImport: sarifImportDash(database),
@@ -214,7 +213,9 @@ func nodeDashboardOptions(d nodeDashboardDeps) dashapi.Options {
 		// Embedded web-terminal launcher (docs/session-handoff.md launch
 		// section). Nil when [handoff].allow_dashboard_launch is false →
 		// endpoints 503, button hidden.
-		LaunchManager:  surfaces.launchMgr,
+		LaunchManager: surfaces.launchMgr,
+		// Why the launcher is missing, when it is (v1.49.2 S2).
+		LaunchOff:      surfaces.launchOff,
 		TerminalStatus: surfaces.launchStatus,
 		// Node-intervention policy-stop explanation (policystop.go). Nil
 		// unless the launch manager is also wired: a policy stop only ever
@@ -228,6 +229,8 @@ func nodeDashboardOptions(d nodeDashboardDeps) dashapi.Options {
 		LoopbackCallerGate: surfaces.loopbackCallerGate,
 		LaunchCaller:       surfaces.launchCaller,
 		PendingLaunches:    surfaces.pendingLaunches,
+		// The Approvals page's "Open in my browser" (approvals plan 3.4).
+		OpenBrowser: openBrowser,
 		// Sandbox setup (sandbox installation lifecycle plan, P-249): nil in
 		// a build without the sandbox module, so the setup routes answer 501.
 		SandboxSetup: newSandboxSetup(sandboxSetupOptions{ConfigPath: d.ResolvedConfigPath, Surface: "dashboard", Ledger: surfaces.toolInstalls, Logger: logger, Spawn: func(_ context.Context, argv []string, label string) (string, int, error) {
@@ -286,8 +289,9 @@ func nodeDashboardOptions(d nodeDashboardDeps) dashapi.Options {
 		// the one egress function, under the daemon's lifetime context. It names
 		// the proxy port this process binds (d.ProxyPort), through this one seam.
 		LLMRT: dashboardLLMRT(d.Ctx, cfg, d.ResolvedConfigPath, d.ProxyPort),
-		// The box assessment (security_assess_box_wire.go): the machine's facts for a
-		// plan and the one function that runs an assessment in SandHold boxes.
+		// The agent-run box assessment (security_assess_box_wire.go): the sandbox rows
+		// that can run it, the plan's facts and the one run function. Nil without the
+		// security module or the hosted sandboxes.
 		Box: dashboardBox(d.Ctx, cfg, d.ResolvedConfigPath, database),
 		// Remote-access substrate (plan §4). Nil unless [remote] is enabled
 		// AND a pairing secret is provisioned, so a non-loopback dashboard
@@ -305,9 +309,6 @@ func nodeDashboardOptions(d nodeDashboardDeps) dashapi.Options {
 		// Settings > Cloud Intelligence (org plane): the same functions
 		// `observer intel` runs.
 		OrgIntel: newOrgIntelDashboard(d.ResolvedConfigPath, d.OrgIntelChanged),
-		// observer_planner fork: what a node said it made for a run's box (a
-		// SandHold node's isolation and network), for the Sandboxes tab.
-		SandboxBoxWords: sandboxBoxWordsSeam(filepath.Dir(cfg.Observer.DBPath)),
 		// observer_planner fork: OPTIONAL LLM analysis connections (daily-
 		// briefing narrative + Q&A); nil runner / empty conns when
 		// unconfigured, so the briefing surfaces match Phase A exactly.

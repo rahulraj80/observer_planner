@@ -43,7 +43,7 @@ func newOpenInterpreterCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:     "open-interpreter [-- interpreter-args...]",
-		Aliases: []string{"interpreter"},
+		Aliases: launcherAliases("open-interpreter"),
 		Short:   "Launch Open Interpreter; with --continue-from, seed a handover as its positional prompt",
 		Long: "Wraps Open Interpreter (binary `interpreter`), a rebadged OpenAI\n" +
 			"Codex CLI build under ~/.openinterpreter. This launcher is\n" +

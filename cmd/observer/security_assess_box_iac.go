@@ -1,4 +1,4 @@
-//go:build !sbo_omit_security && !sbo_omit_security_scan_trivy && !sbo_omit_terminals_sandbox_sandhold && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
+//go:build !sbo_omit_security && !sbo_omit_security_scan_trivy && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
 
 package main
 
@@ -58,7 +58,7 @@ func (s *boxSession) prepareIaC(ctx context.Context, in boxIaCIn) error {
 	if in.Installed == "" {
 		return errBoxNotInstalled
 	}
-	sum, err := fileSHA256(in.Installed)
+	sum, err := fileSHA256Of(in.Installed)
 	if err != nil || !strings.EqualFold(sum, in.Digest) {
 		return errBoxEngineUnpinned
 	}
@@ -123,8 +123,8 @@ func init() {
 
 // iacIn gathers what one infrastructure step needs from this machine. A refusal is the
 // closed code the step reports.
-func (w *boxWire) iacIn() (boxIaCIn, string, string) {
-	if !iacSelected(componentSnapshotForConfig(w.cfg), seciac.Trivy) {
+func (w *boxWire) iacIn(cfg config.Config) (boxIaCIn, string, string) {
+	if !iacSelected(componentSnapshotForConfig(cfg), seciac.Trivy) {
 		return boxIaCIn{}, "not_installed", "Trivy's component is not selected on this machine (observer components status): add security.scan.trivy and security.code under [components]."
 	}
 	resolved, err := config.ResolveGlobalPath(w.configPath)
@@ -146,7 +146,7 @@ func (w *boxWire) iacIn() (boxIaCIn, string, string) {
 	if bin == "" {
 		return boxIaCIn{}, "not_installed", "Trivy is not installed on this machine (observer security iac install --engine trivy)."
 	}
-	sum, err := iacProbeHashes.hash(fileSHA256, os.Stat)(bin)
+	sum, err := iacProbeHashes.hash(fileSHA256Of, os.Stat)(bin)
 	if err != nil {
 		return boxIaCIn{}, "not_installed", "Trivy on this machine could not be read."
 	}
@@ -162,12 +162,21 @@ func (w *boxWire) iacIn() (boxIaCIn, string, string) {
 	return in, "", ""
 }
 
-// iacAvail is the plan's word for the step.
-func (w *boxWire) iacAvail() dashapi.BoxEngine {
-	if _, code, why := w.iacIn(); code != "" {
-		return dashapi.BoxEngine{Code: code, Reason: why}
+// iacAvail is the plan's word for the step. When the component is selected and the
+// program is missing or not the pinned build, the IaC engines' guided install is
+// named, on a machine whose own build is the one a box runs.
+func (w *boxWire) iacAvail(cfg config.Config) dashapi.BoxEngineFact {
+	if _, code, why := w.iacIn(cfg); code != "" {
+		f := dashapi.BoxEngineFact{Code: code, Reason: why}
+		if boxHostIsBoxBuild() && iacSelected(componentSnapshotForConfig(cfg), seciac.Trivy) && (code == "driver_unverified" || strings.HasPrefix(why, "Trivy is not installed")) {
+			f.Install = dashapi.BoxInstallTrivy
+			if code != "driver_unverified" {
+				f.Reason = "Trivy is not installed on this machine. Install it here, or with observer security iac install --engine trivy."
+			}
+		}
+		return f
 	}
-	return dashapi.BoxEngine{Available: true}
+	return dashapi.BoxEngineFact{Available: true}
 }
 
 // boxIaCRaw turns the driver's result into what the seam carries. The engine's own
@@ -192,7 +201,7 @@ func boxIaCRaw(res secscan.Result, err error, seconds int) dashapi.BoxStepRaw {
 
 // boxRunIaC runs the existing driver over the tree in the box and returns what it said.
 func boxRunIaC(ctx context.Context, r *assessBoxRun, s *boxSession) dashapi.BoxStepRaw {
-	in, code, _ := r.w.iacIn()
+	in, code, _ := r.w.iacIn(r.cfg)
 	if code != "" {
 		return boxNotRun("iac", code)
 	}
@@ -207,6 +216,6 @@ func boxRunIaC(ctx context.Context, r *assessBoxRun, s *boxSession) dashapi.BoxS
 		}
 		return boxNotRun("iac", reason)
 	}
-	res, err := s.scanIaC(ctx, in, r.treeRoot())
+	res, err := s.scanIaC(ctx, in, r.root)
 	return boxIaCRaw(res, err, int(time.Since(start).Seconds()))
 }

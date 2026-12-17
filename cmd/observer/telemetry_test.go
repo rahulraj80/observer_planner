@@ -94,7 +94,7 @@ func TestTelemetryRegisterEnrollmentCode(t *testing.T) {
 }
 
 // TestConsentNeedsServer pins which consent changes wait for the server:
-// only a raise above baseline. Turning the default rung back on after
+// only a move above baseline that the previous tier did not allow. Turning the default rung back on after
 // `consent off` used to fail whenever the telemetry server was unreachable.
 func TestConsentNeedsServer(t *testing.T) {
 	for _, tc := range []struct {
@@ -110,6 +110,9 @@ func TestConsentNeedsServer(t *testing.T) {
 		{"off", "enrichment", true},
 		{"baseline", "enrichment", true},
 		{"enrichment", "enrichment", false},
+		{"enrichment", "deep", true}, // TEL-4: another branch, not a step down
+		{"deep", "enrichment", true},
+		{"deep", "deep", false},
 	} {
 		if got := consentNeedsServer(tc.prev, tc.next); got != tc.want {
 			t.Errorf("consentNeedsServer(%q, %q) = %v, want %v", tc.prev, tc.next, got, tc.want)
@@ -145,7 +148,7 @@ func TestReporterSenderSyncsLocalTier(t *testing.T) {
 		t.Fatal(err)
 	}
 	collector := telemetry.NewCollector(nil, telemetry.CollectorConfig{Tier: contract.TierBaseline})
-	sender, err := newTelemetrySender(cfg, collector, slog.Default())
+	sender, err := newTelemetrySender(cfg, collector.Tier, collector, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}

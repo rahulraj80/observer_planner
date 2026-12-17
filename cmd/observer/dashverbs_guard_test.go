@@ -17,11 +17,16 @@ var (
 )
 
 // guardVerdict is the enforce-mode guard's verdict on one shell command: the
-// rule that decided and its decision ("" and 0 when nothing matched).
+// rule that decided and its decision ("" and 0 when nothing matched). The
+// command tree is built first, as the guard's own process builds it, so the
+// remote console verbs it registers are known. The engine judges a node an
+// organization manages, the strictest node, so the rows that stop a line
+// only there (the managed-leave rows) are judged too.
 func guardVerdict(t *testing.T, line string) (string, policy.Decision) {
 	t.Helper()
 	guardEngineOnce.Do(func() {
-		guardEngineVal, guardEngineErr = policy.New(policy.Config{Mode: policy.ModeEnforce, Home: "/home/u"})
+		newRootCmd()
+		guardEngineVal, guardEngineErr = policy.New(policy.Config{Mode: policy.ModeEnforce, Home: "/home/u", ManagedNode: func() bool { return true }})
 	})
 	if guardEngineErr != nil {
 		t.Fatal(guardEngineErr)
@@ -85,7 +90,7 @@ func TestEveryDashVerbIsAsGuardedAsItsRoute(t *testing.T) {
 		"observer security assess cancel 3fa9c2d17b0e4a56 --yes":      "R-165",
 		"observer security assess request pentest_local":              "R-165",
 		"observer security assess fix 3fa9c2d17b0e4a56 --yes":         "R-168",
-		"observer sdk apps approve app1":                              "R-165",
+		"observer sdk apps consent app1":                              "R-165",
 		"observer guard policy set --content x=1 --yes":               "R-165",
 		"observer session launch s1":                                  "R-168",
 		"observer security fix launch --finding f1 --yes":             "R-168",
@@ -95,6 +100,40 @@ func TestEveryDashVerbIsAsGuardedAsItsRoute(t *testing.T) {
 	} {
 		if rule, _ := guardVerdict(t, line); rule != want {
 			t.Errorf("%q: the guard's rule is %q, want %q", line, rule, want)
+		}
+	}
+}
+
+// TestRemoteConsoleWritesAreGuarded pins the remote console's verbs: an
+// agent's shell may read through `observer cloud`, but every verb that
+// changes the account with the credential stored on this machine is
+// R-165's (the person's call), for every verb of the table in every
+// spelling of the command line. The verbs register themselves with the
+// guard (policy.RegisterRemoteVerbs) from the table, so a verb added later
+// is covered; this test is what fails if that wiring breaks. The org
+// console's verbs have their own, TestOrgConsoleWritesAreGuarded.
+func TestRemoteConsoleWritesAreGuarded(t *testing.T) {
+	for line, write := range cloudAccountGuardLines() {
+		checkRemoteVerbGuarded(t, line, write)
+	}
+}
+
+// checkRemoteVerbGuarded checks that every spelling of the command line
+// `observer <line>` is R-165's when write, and stopped by no rule otherwise.
+func checkRemoteVerbGuarded(t *testing.T, line string, write bool) {
+	t.Helper()
+	want := ""
+	if write {
+		want = "R-165"
+	}
+	for _, cmd := range []string{
+		"observer " + line,
+		"observer --config /tmp/c.toml " + line,
+		"npx -y @superbased/observer " + line,
+		"cd /tmp && observer " + line + " --yes",
+	} {
+		if rule, _ := guardVerdict(t, cmd); rule != want {
+			t.Errorf("%s: the guard's rule is %q, want %q", cmd, rule, want)
 		}
 	}
 }

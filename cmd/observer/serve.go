@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -50,8 +49,8 @@ func newServeCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("load config: %w", err)
 			}
-			if err := os.MkdirAll(filepath.Dir(cfg.Observer.DBPath), 0o755); err != nil {
-				return fmt.Errorf("ensure db dir: %w", err)
+			if err := ensureDBDir(cfg.Observer.DBPath); err != nil {
+				return err
 			}
 			// No integrity probe here: the MCP server is a short-lived subprocess
 			// the AI tool spawns per session against the daemon-owned DB — the

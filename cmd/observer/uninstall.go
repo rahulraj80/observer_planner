@@ -125,10 +125,16 @@ Keychain, the Secret Service); another Observer home's entries are kept.`,
 			}
 
 			if flagPurge {
+				// The backup copies are found before the purge: where they
+				// are is written in the config the purge deletes.
+				backups, resetOf := protectPurgeTargets()
 				if err := purgeDataDir(out, flagDryRun); err != nil {
 					fmt.Fprintf(out, "%-12s data ✗ %v\n", "observer", err)
 					anyError = true
 				}
+				// A reset the person asked for is not undone by the next
+				// start restoring from the copies (protect_start.go).
+				finishProtectPurge(out, backups, resetOf, flagDryRun)
 			}
 
 			// D2: --all (and --purge) also removes this home's OS keychain

@@ -75,7 +75,8 @@ export function sandboxDisabledReason(tool: string, probe: SandboxAvailability |
     return `Sandbox unavailable - ${probe.reason || "sandboxing is unavailable on this daemon"}`;
   }
   if (tool === SHELL_TOOL) {
-    return "A plain shell has no AI-tool state dirs to sandbox - not sandbox-launchable.";
+    // Not a dead end (2026-12-15 demo): say where a shell in a box is.
+    return "A plain shell runs on this machine here, not in a box (it has no AI-tool state dirs to sandbox). For a shell in a SandHold box run `observer sandbox shell` in a terminal, or open the box's terminal on its page in the SandHold portal.";
   }
   const t = probe.tools?.[tool];
   if (!t || !t.available) {
@@ -184,6 +185,8 @@ export type SandboxLaunchFields = {
   workspace_remote?: string;
   /** Where a hosted row clones a clone-remote URL, when the launch chooses (SBXD-5). */
   workspace_clone_where?: string;
+  /** The isolation class asked of a row whose node offers several (SandHold). */
+  sandbox_isolation?: string;
   workspace_branch?: string;
   /** The SandHold profile this launch starts from (decision 2026-12-01). */
   sandbox_profile?: string;
@@ -214,7 +217,9 @@ export function sandboxLaunchFields(input: {
   workspaceCloneWhere?: string;
   /** The inline sign-in step's answer for this launch (lane BOXSIGNIN). */
   signInSeed?: boolean;
-  /** The SandHold profile picked for this launch ("" or absent: none). */
+  /** The isolation class picked for a row whose node offers several (isolationTierOptions). */
+  sandboxIsolation?: string;
+  /** The SandHold profile picked for this launch ("" or absent: none sent). */
   sandboxProfile?: string;
 }): SandboxLaunchFields {
   if (!input.sandboxOn) return {};
@@ -231,8 +236,36 @@ export function sandboxLaunchFields(input: {
     ...(input.workspaceRemote.trim() ? { workspace_remote: input.workspaceRemote.trim() } : {}),
     ...(input.workspaceRemote.trim() && input.workspaceCloneWhere ? { workspace_clone_where: input.workspaceCloneWhere } : {}),
     ...(input.branchApplies && input.workspaceBranch.trim() ? { workspace_branch: input.workspaceBranch.trim() } : {}),
+    ...(input.sandboxIsolation ? { sandbox_isolation: input.sandboxIsolation } : {}),
     ...(input.sandboxProfile ? { sandbox_profile: input.sandboxProfile } : {}),
   };
+}
+
+/** One choice of the New Terminal dialog's node isolation picker. */
+export type IsolationTierOption = { value: string; label: string; title: string };
+
+/**
+ * isolationTierOptions are the choices of the node isolation picker for a
+ * row whose node offers several isolations (the row's `tiers`): first the
+ * node's default for this machine (value "", which asks for the
+ * [terminal.sandbox].min_isolation floor), then one per isolation class the
+ * node offers, strongest last, labelled with the node's own tier title.
+ * A tier with no known class cannot be asked for and is left out. Empty
+ * when the row offers one isolation (or none is known), and the dialog then
+ * shows no picker. The daemon re-checks the class against the node and the
+ * floor and refuses one it cannot honour, never running with less.
+ */
+export function isolationTierOptions(row: { tiers?: { tier: string; title: string; class?: string; targets?: string[] }[] } | undefined): IsolationTierOption[] {
+  const seen = new Set<string>();
+  const options: IsolationTierOption[] = [];
+  for (const t of row?.tiers ?? []) {
+    if (!t.class || seen.has(t.class)) continue;
+    seen.add(t.class);
+    const where = t.targets?.length ? ` (on ${t.targets.join(", ")})` : "";
+    options.push({ value: t.class, label: t.title || t.tier, title: `Ask the node for ${t.title || t.tier}: isolation class ${t.class}${where}` });
+  }
+  if (options.length < 2) return [];
+  return [{ value: "", label: "Node default", title: "The node places the box at or above the Minimum isolation set under Sandbox isolation" }, ...options];
 }
 
 /**

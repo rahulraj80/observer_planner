@@ -84,3 +84,22 @@ test("derivedOf: the profile's hosts plus its bound secrets', plain and missing 
   assert.equal(toggleSecret("A B C", "B", false), "A C");
   assert.equal(toggleSecret("A", "A", true), "A");
 });
+
+test("the Secrets editor: write-only value, hosts or plain, checked as the daemon does", async () => {
+  const { secretFormOf, secretSaveOf, SANDHOLD_BACKEND } = await import("./sandholdProfiles.ts");
+  assert.equal(SANDHOLD_BACKEND, "sandhold");
+  // Setting a secret again starts on its hosts, never a value.
+  const again = secretFormOf({ name: "GH_TOKEN", hosts: ["github.com"], bound: true });
+  assert.deepEqual(again, { name: "GH_TOKEN", value: "", hosts: "github.com", plain: false });
+  assert.equal(secretFormOf({ name: "NOTE", hosts: [], bound: false }).plain, true);
+  assert.match(secretSaveOf(again).problem ?? "", /Type the value/);
+  assert.match(secretSaveOf({ ...again, name: "9bad" }).problem ?? "", /letters, digits/);
+  assert.match(secretSaveOf({ ...again, value: "v4lue", hosts: " " }).problem ?? "", /which hosts GH_TOKEN/);
+  // A value under 4 bytes is refused, as the daemon does.
+  assert.match(secretSaveOf({ ...again, value: "abc" }).problem ?? "", /under 4 bytes/);
+  const bound = secretSaveOf({ ...again, value: "s3cret-value", hosts: "GitHub.com api.github.com" });
+  assert.equal(bound.problem, undefined);
+  assert.deepEqual(JSON.parse(bound.body!), { value: "s3cret-value", hosts: ["github.com", "api.github.com"], plain: false });
+  // Plain sends no hosts, whatever the hosts box still holds.
+  assert.deepEqual(JSON.parse(secretSaveOf({ ...again, value: "xyzw", plain: true }).body!), { value: "xyzw", hosts: [], plain: true });
+});

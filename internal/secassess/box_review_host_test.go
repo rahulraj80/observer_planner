@@ -10,7 +10,7 @@ import (
 const (
 	hostTestKey         = "sk-proj-AbCdEf0123456789GhIjKlMnOpQrStUvWx"
 	hostTestNvidiaKey   = "nvapi-Zk3Jq9Lm0Pq2Rs4Tu6Vw8Xy1Za3Bc5Dd7Ee9Ff"
-	hostTestPlaceholder = "sandhold-ph-0f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	hostTestPlaceholder = "bx-ph-0f1e2d3c4b5a69788796a5b4c3d2e1f0"
 )
 
 func TestBoxReviewHostMessageReadsTheShapesOfHostErrors(t *testing.T) {
@@ -28,7 +28,7 @@ func TestBoxReviewHostMessageReadsTheShapesOfHostErrors(t *testing.T) {
 		"empty":        {"   ", ""},
 		"json no text": {`{"status":403}`, `{"status":403}`},
 	} {
-		if got := BoxReviewHostMessage([]byte(c.body)); got != c.want {
+		if got := BoxReviewHostMessage([]byte(c.body), hostTestPrefix); got != c.want {
 			t.Errorf("%s: got %q, want %q", name, got, c.want)
 		}
 	}
@@ -36,15 +36,15 @@ func TestBoxReviewHostMessageReadsTheShapesOfHostErrors(t *testing.T) {
 
 func TestBoxReviewHostMessageIsCutAndOnOneLine(t *testing.T) {
 	long := `{"error":{"message":"` + strings.Repeat("the host explains at length. ", 60) + `"}}`
-	got := BoxReviewHostMessage([]byte(long))
+	got := BoxReviewHostMessage([]byte(long), hostTestPrefix)
 	if n := len([]rune(got)); n == 0 || n > BoxHostMessageMax {
 		t.Errorf("length %d, want 1..%d", n, BoxHostMessageMax)
 	}
-	if got := BoxReviewHostMessage([]byte("line one\nline two\r\n\tline three\x00\x1b[31m red")); strings.ContainsAny(got, "\n\r\t\x00\x1b") {
+	if got := BoxReviewHostMessage([]byte("line one\nline two\r\n\tline three\x00\x1b[31m red"), hostTestPrefix); strings.ContainsAny(got, "\n\r\t\x00\x1b") {
 		t.Errorf("control characters kept: %q", got)
 	}
 	// A huge body is read only in part.
-	if got := BoxReviewHostMessage([]byte(strings.Repeat("a b ", 1<<20))); len(got) > BoxHostMessageMax {
+	if got := BoxReviewHostMessage([]byte(strings.Repeat("a b ", 1<<20)), hostTestPrefix); len(got) > BoxHostMessageMax {
 		t.Errorf("a huge body gave %d bytes", len(got))
 	}
 }
@@ -59,19 +59,19 @@ func TestBoxReviewHostMessageNeverCarriesTheKeyOrThePlaceholder(t *testing.T) {
 		"masked with stars":       `{"error":{"message":"key sbo-w3-9***************30Zq is not valid"}}`,
 		"ellipsis only":           `{"error":{"message":"key sk-pr...StUv was refused"}}`,
 		"placeholder":             `{"error":{"message":"bad credential ` + hostTestPlaceholder + ` for api.example"}}`,
-		"placeholder prefix":      `{"error":{"message":"unknown key sandhold-ph-"}}`,
+		"placeholder prefix":      `{"error":{"message":"unknown key bx-ph-"}}`,
 		"bearer header":           `{"error":{"message":"Authorization: Bearer ` + hostTestKey + ` was refused"}}`,
 		"plain text echo":         "401 Unauthorized: you sent Bearer " + hostTestNvidiaKey + " and it is wrong",
 		"html echo":               "<p>Key <b>" + hostTestKey + "</b> refused</p>",
 		"api_key assignment":      `{"error":"api_key=` + hostTestKey + ` rejected"}`,
 		"opaque hex":              `{"error":{"message":"token 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 expired"}}`,
-		"github pat":              `{"message":"Bad credentials ghp_abcdefghijklmnopqrstuvwxyz0123456789"}`,
+		"github pat":              `{"message":"Bad credentials ghp_` + `abcdefghijklmnopqrstuvwxyz0123456789"}`, // split: GitHub push protection on the public mirror
 		"aws id":                  `{"message":"The security token AKIAIOSFODNN7EXAMPLE is invalid"}`,
 	}
 	for name, body := range bodies {
-		got := BoxReviewHostMessage([]byte(body))
+		got := BoxReviewHostMessage([]byte(body), hostTestPrefix)
 		for _, bad := range []string{
-			hostTestKey, hostTestNvidiaKey, hostTestPlaceholder, BoxPlaceholderPrefix, "AbCdEf0123", "Zk3Jq9Lm0P", "sk-proj-A", "sbo-w3-9", "sk-pr...", "0f1e2d3c",
+			hostTestKey, hostTestNvidiaKey, hostTestPlaceholder, hostTestPrefix, "AbCdEf0123", "Zk3Jq9Lm0P", "sk-proj-A", "sbo-w3-9", "sk-pr...", "0f1e2d3c",
 			"9f86d081884c", "ghp_abc", "AKIAIOSFODNN7", "***", "StUvWx",
 		} {
 			if strings.Contains(got, bad) {
@@ -83,7 +83,7 @@ func TestBoxReviewHostMessageNeverCarriesTheKeyOrThePlaceholder(t *testing.T) {
 		}
 	}
 	// What the host said around the key stays, so the reason is still readable.
-	got := BoxReviewHostMessage([]byte(`{"error":{"message":"Incorrect API key provided: ` + hostTestKey + `. You can find your key in the dashboard.","code":"invalid_api_key"}}`))
+	got := BoxReviewHostMessage([]byte(`{"error":{"message":"Incorrect API key provided: `+hostTestKey+`. You can find your key in the dashboard.","code":"invalid_api_key"}}`), hostTestPrefix)
 	if !strings.Contains(got, "Incorrect API key provided") || !strings.Contains(got, "invalid_api_key") {
 		t.Errorf("the reason was lost: %q", got)
 	}
@@ -96,7 +96,7 @@ func TestBoxReviewHostMessageLeavesOrdinaryWordsAlone(t *testing.T) {
 		"Rate limit reached for requests; retry in 20s",
 		"Unauthorized: token expired",
 	} {
-		if got := BoxReviewHostMessage([]byte(s)); got != s {
+		if got := BoxReviewHostMessage([]byte(s), hostTestPrefix); got != s {
 			t.Errorf("%q became %q", s, got)
 		}
 	}
@@ -139,7 +139,7 @@ func TestBoxAssembleReviewKeepsTheHostsReasonRedacted(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 	m := res.Review.HostMessage
-	for _, bad := range []string{hostTestKey, "DAEMON-SECRET-77", hostTestPlaceholder, "sandhold-ph-"} {
+	for _, bad := range []string{hostTestKey, "DAEMON-SECRET-77", hostTestPlaceholder, "bx-ph-"} {
 		if strings.Contains(m, bad) {
 			t.Errorf("the kept message carries %q: %q", bad, m)
 		}

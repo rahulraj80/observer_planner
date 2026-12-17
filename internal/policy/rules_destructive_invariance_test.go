@@ -302,6 +302,21 @@ func invShellC(shell string) func(destructiveCase) (string, bool) {
 	}
 }
 
+// invFuncDef makes the whole POSIX line the body of a function the line
+// then calls, `f(){ <line>; }; f`, which runs the same commands (v1.49.1
+// follow-up 3). Lines the wrap would change are left out: a newline (a
+// heredoc's closing delimiter must stand alone on its line), a comment,
+// which would swallow the closing brace, and a line ending in `&` or `;`,
+// which the added `;` cannot follow.
+func invFuncDef(c destructiveCase) (string, bool) {
+	line := strings.TrimSpace(c.cmd)
+	if !invPosix(c) || strings.ContainsAny(line, "\n#") || strings.HasSuffix(line, "&") ||
+		(strings.HasSuffix(line, ";") && !strings.HasSuffix(line, `\;`)) {
+		return "", false
+	}
+	return "f(){ " + line + "; }; f", true
+}
+
 // invRewrites is the rewrite table, walked for every hit row.
 func invRewrites() []invRewrite {
 	return []invRewrite{
@@ -448,8 +463,30 @@ func invRewrites() []invRewrite {
 		{name: "nohup prefix", class: "prefix", apply: invPrefix("nohup", nil)},
 		{name: "busybox prefix", class: "prefix", apply: invPrefix("busybox", invBusyboxApplets)},
 		{name: "sudo prefix", class: "prefix", apply: invPrefix("sudo", nil), stricter: true},
+		// v1.49.1 node e2e F1: bash runs `X+=1 cmd` as cmd with X appended
+		// to in its environment, exactly like `X=1 cmd`. Its own class, so
+		// it composes with the exec prefixes and the shells.
+		{name: "append-assignment prefix", class: "assign", apply: invPrefix("X+=1", nil)},
+		// The F1 follow-ups: bash also runs cmd after a subscripted prefix it
+		// calls not a valid identifier, and env(1) and sudo take any word
+		// with an `=` as an assignment, whatever its name.
+		{name: "subscript-assignment prefix", class: "assign", apply: invPrefix("X[0]=1", nil)},
+		{name: "env any-name prefix", class: "prefix", apply: invPrefix("env 1X=2", nil)},
+		// v1.49.2 lane GUARD: bash's time keyword runs its pipeline with that
+		// pipeline's own prefix assignments.
+		{name: "time keyword assignment prefix", class: "prefix", apply: invPrefix("time -p X=1", nil)},
+		{name: "sudo any-name prefix", class: "prefix", apply: invPrefix("sudo A-B=1", nil), stricter: true},
+		// v1.49.2 lane GUARD: `observer run` runs the command after its own
+		// flags (observerRunLauncher). Like every launcher row (`wsl --`,
+		// `docker exec`), the launched unit is read from its words, without
+		// the substitution provenance of the line (`find $(echo ~) -delete`
+		// reads R-103's ask there, R-102's here), so the decision must be at
+		// least as strict, under any rule.
+		{name: "observer run prefix", class: "prefix", apply: invPrefix("observer run --quiet --", nil), stricter: true},
 		{name: "bash -c", class: "shell", apply: invShellC("bash")},
 		{name: "sh -c", class: "shell", apply: invShellC("sh")},
+		// Follow-up 3: a function the line defines and calls runs its body.
+		{name: "function body", class: "funcdef", apply: invFuncDef},
 	}
 }
 

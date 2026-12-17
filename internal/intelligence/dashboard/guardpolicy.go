@@ -74,6 +74,9 @@ func (s *Server) handleGuardPolicy(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		s.serveGuardPolicyView(w, r)
 	case http.MethodPut:
+		if !s.requirePersonDecision(w, r, "change the guard policy") {
+			return
+		}
 		s.saveGuardUserPolicy(w, r)
 	default:
 		w.Header().Set("Allow", "GET, PUT")
@@ -255,6 +258,9 @@ func (s *Server) handleGuardProjectPolicy(w http.ResponseWriter, r *http.Request
 	if r.Method != http.MethodPut {
 		w.Header().Set("Allow", "PUT")
 		http.Error(w, "PUT only", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.requirePersonDecision(w, r, "change a project's guard policy") {
 		return
 	}
 	s.saveGuardProjectPolicy(w, r)
@@ -447,6 +453,9 @@ func (s *Server) handleGuardPolicyBackup(w http.ResponseWriter, r *http.Request)
 			"content":     string(body),
 		})
 	case http.MethodPost:
+		if !s.requirePersonDecision(w, r, "restore a guard policy backup") {
+			return
+		}
 		bak, readErr := os.ReadFile(bakPath) //nolint:gosec // G703: the configured user policy, or the trusted dir joined with the sha256 of a known project root (guardKnownProjectRoot); no request text reaches the path
 		if errors.Is(readErr, os.ErrNotExist) {
 			http.Error(w, "no backup exists yet - backups are created on the first editor save over an existing file", http.StatusNotFound)

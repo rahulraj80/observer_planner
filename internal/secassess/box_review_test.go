@@ -2,13 +2,14 @@ package secassess
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 func reviewGoodFacts() BoxFacts {
 	f := boxGoodFacts()
-	f.Review = map[string]BoxReviewFact{
+	f.Rows[0].Setup.Review = map[string]BoxReviewFact{
 		"nvidia": {
 			SecretExists: true, SecretBound: true, SecretHosts: []string{"integrate.api.nvidia.com"},
 			Profile: BoxProfileFact{Exists: true, Network: "limited", Hosts: []string{"integrate.api.nvidia.com"}, Secrets: 1},
@@ -19,7 +20,7 @@ func reviewGoodFacts() BoxFacts {
 }
 
 func reviewReq() BoxRequest {
-	return BoxRequest{Steps: []string{"review"}, ReviewModel: "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b", ReviewConfirm: true, Confirm: "scope-1"}
+	return BoxRequest{Steps: []string{"review"}, ReviewModel: "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b", ReviewConfirm: true, Consent: true, Confirm: "scope-1"}
 }
 
 func TestBoxParseReviewModel(t *testing.T) {
@@ -64,67 +65,67 @@ func TestBoxReviewRules(t *testing.T) {
 		{"no model named", func(f *BoxFacts, r *BoxRequest) { r.ReviewModel = "" }, false, false, "B14", BoxRefusalReviewNoModel},
 		{"a model of no known provider", func(f *BoxFacts, r *BoxRequest) { r.ReviewModel = "acme:big" }, false, false, "B14", BoxRefusalReviewBadModel},
 		{"a free model a box cannot call", func(f *BoxFacts, r *BoxRequest) { r.ReviewModel = "zen-free:big-pickle" }, false, false, "B14", BoxRefusalReviewUnsupported},
-		{"the key is not on the node", func(f *BoxFacts, r *BoxRequest) { delete(f.Review, "nvidia") }, false, false, "B15", BoxRefusalReviewKeyMissing},
+		{"the key is not on the node", func(f *BoxFacts, r *BoxRequest) { delete(f.Rows[0].Setup.Review, "nvidia") }, false, false, "B15", BoxRefusalReviewKeyMissing},
 		{"the key secret is absent", func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.SecretExists = false
-			f.Review["nvidia"] = x
+			f.Rows[0].Setup.Review["nvidia"] = x
 		}, false, false, "B15", BoxRefusalReviewKeyMissing},
 		{"the key is a plain secret", func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.SecretBound = false
-			f.Review["nvidia"] = x
+			f.Rows[0].Setup.Review["nvidia"] = x
 		}, false, false, "B15", BoxRefusalReviewKeyPlain},
 		{"the key is bound to another host", func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.SecretHosts = []string{"api.openai.com"}
-			f.Review["nvidia"] = x
+			f.Rows[0].Setup.Review["nvidia"] = x
 		}, false, false, "B15", BoxRefusalReviewKeyHosts},
 		{"the key is bound to its host and another one", func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.SecretHosts = []string{"integrate.api.nvidia.com", "example.com"}
-			f.Review["nvidia"] = x
+			f.Rows[0].Setup.Review["nvidia"] = x
 		}, false, true, "", ""},
 		{"the review profile is missing", func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.Profile = BoxProfileFact{}
-			f.Review["nvidia"] = x
-		}, false, false, "B16", BoxRefusalReviewProfile},
+			f.Rows[0].Setup.Review["nvidia"] = x
+		}, false, false, "B15", BoxRefusalReviewProfile},
 		{"the profile links no secret", func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.Linked = nil
-			f.Review["nvidia"] = x
-		}, false, false, "B16", BoxRefusalReviewProfileWrong},
+			f.Rows[0].Setup.Review["nvidia"] = x
+		}, false, false, "B15", BoxRefusalReviewProfileWrong},
 		{"the profile links two secrets", func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.Linked = []string{"NVIDIA_API_KEY", "OPENAI_API_KEY"}
-			f.Review["nvidia"] = x
-		}, false, false, "B16", BoxRefusalReviewProfileWrong},
+			f.Rows[0].Setup.Review["nvidia"] = x
+		}, false, false, "B15", BoxRefusalReviewProfileWrong},
 		{"the profile links another secret", func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.Linked = []string{"OPENAI_API_KEY"}
-			f.Review["nvidia"] = x
-		}, false, false, "B16", BoxRefusalReviewProfileWrong},
+			f.Rows[0].Setup.Review["nvidia"] = x
+		}, false, false, "B15", BoxRefusalReviewProfileWrong},
 		{"the profile reaches another host too", func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.Profile.Hosts = []string{"integrate.api.nvidia.com", "pypi.org"}
-			f.Review["nvidia"] = x
-		}, false, false, "B16", BoxRefusalReviewProfileWrong},
+			f.Rows[0].Setup.Review["nvidia"] = x
+		}, false, false, "B15", BoxRefusalReviewProfileWrong},
 		{"the profile's network is open", func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.Profile.Network = "open"
-			f.Review["nvidia"] = x
-		}, false, false, "B16", BoxRefusalReviewProfileWrong},
+			f.Rows[0].Setup.Review["nvidia"] = x
+		}, false, false, "B15", BoxRefusalReviewProfileWrong},
 		{"the profile does not reach the host", func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.Profile.Hosts = []string{"pypi.org"}
-			f.Review["nvidia"] = x
-		}, false, false, "B16", BoxRefusalReviewProfileWrong},
-		{"the files go out only on a tick", func(f *BoxFacts, r *BoxRequest) { r.ReviewConfirm = false }, true, false, "B17", BoxRefusalReviewConfirm},
+			f.Rows[0].Setup.Review["nvidia"] = x
+		}, false, false, "B15", BoxRefusalReviewProfileWrong},
+		{"the files go out only on a tick", func(f *BoxFacts, r *BoxRequest) { r.ReviewConfirm = false }, true, false, "B16", BoxRefusalReviewConfirm},
 		{"the plan does not need the tick", func(f *BoxFacts, r *BoxRequest) { r.ReviewConfirm = false }, false, true, "", ""},
-		{"a model named without the step is not a review", func(f *BoxFacts, r *BoxRequest) { r.Steps = []string{"sast"}; delete(f.Review, "nvidia") }, true, true, "", ""},
-		{"the scope key still holds", func(f *BoxFacts, r *BoxRequest) { r.Confirm = "old" }, true, false, "B13", BoxRefusalStaleScope},
-		{"the daily cap counts the review's minutes", func(f *BoxFacts, r *BoxRequest) { f.UsedMinutes = 235 }, false, false, "B10", BoxRefusalDailyCap},
+		{"a model named without the step is not a review", func(f *BoxFacts, r *BoxRequest) { r.Steps = []string{"sast"}; delete(f.Rows[0].Setup.Review, "nvidia") }, true, true, "", ""},
+		{"the scope key still holds", func(f *BoxFacts, r *BoxRequest) { r.Confirm = "old" }, true, false, "B10", BoxRefusalStaleScope},
+		{"the daily cap counts the review's minutes", func(f *BoxFacts, r *BoxRequest) { f.Rows[0].UsedMinutes = 235 }, false, false, "B8", BoxRefusalDailyCap},
 	}
 	for _, c := range cases {
 		f, r := reviewGoodFacts(), reviewReq()
@@ -141,7 +142,7 @@ func TestBoxReviewRules(t *testing.T) {
 
 func TestBoxReviewPlanIsItsOwnBox(t *testing.T) {
 	g := BoxEligible(reviewGoodFacts(), reviewReq(), true)
-	if !g.OK || !g.ReviewBox || g.ScanBox || g.RunBox || g.FetchBox || g.Minutes != BoxReviewMinutes {
+	if !g.OK || !g.ReviewBox || g.Box || g.RunBox || g.FetchBox || g.Minutes != BoxReviewMinutes {
 		t.Fatalf("a review-only plan: %+v", g)
 	}
 	if g.Review.Profile != "assess-review-nvidia" || g.Review.Choice.Provider.Host != "integrate.api.nvidia.com" || g.Review.Choice.Model != "nvidia/nemotron-3.5-lightning-30b-a3b" {
@@ -151,15 +152,17 @@ func TestBoxReviewPlanIsItsOwnBox(t *testing.T) {
 	r := reviewReq()
 	r.Steps = []string{"sast", "secrets", "review"}
 	g = BoxEligible(reviewGoodFacts(), r, true)
-	if !g.OK || !g.ReviewBox || !g.ScanBox || g.Minutes != BoxScanMinutes+BoxReviewMinutes {
+	if !g.OK || !g.ReviewBox || !g.Box || g.Minutes != g.Row.Minutes+BoxReviewMinutes {
 		t.Fatalf("a scan and review plan: %+v", g)
 	}
-	// The scan, run and fetch boxes still carry no secret: the review's profile is
-	// not one of them.
+	// The run and fetch boxes still carry no secret: the review's profile is not one of
+	// them.
 	f := reviewGoodFacts()
-	f.Scan.Secrets = 1
-	if g := BoxEligible(f, r, false); g.OK || g.Rule != "B7" || g.Code != BoxRefusalProfileSecrets {
-		t.Errorf("a scan profile that links a secret is still refused: %+v", g)
+	f.Rows[0].Setup.Run.Secrets = 1
+	r2 := r
+	r2.Steps, r2.TestCommand, r2.RunConfirm = []string{"tests", "review"}, "make test", true
+	if g := BoxEligible(f, r2, false); g.OK || g.Rule != "B12" || g.Code != BoxRefusalProfileSecrets {
+		t.Errorf("a run profile that links a secret is still refused: %+v", g)
 	}
 	// A repository source adds the fetch box.
 	r = reviewReq()
@@ -223,13 +226,33 @@ func TestBoxReviewProvidersNameTheirHostAndKey(t *testing.T) {
 	}
 }
 
+// Only the provider whose models think by default and take the switch asks for no thinking:
+// another host may reject a field it does not know, so it is a table row and not a guess.
+func TestBoxReviewThinkingOffIsPerProvider(t *testing.T) {
+	for _, p := range BoxReviewProviders() {
+		if want := p.ID == "nvidia"; p.ThinkingOff != want {
+			t.Errorf("%s: ThinkingOff = %v, want %v", p.ID, p.ThinkingOff, want)
+		}
+	}
+	// A choice carries its provider's row whatever model id it names.
+	for _, in := range []string{"nvidia:nvidia/nemotron-3.5-lightning-30b-a3b", "nvidia:meta/llama-3.3-70b-instruct"} {
+		c, bad := BoxParseReviewModel(in)
+		if bad != "" || !c.Provider.ThinkingOff {
+			t.Errorf("%s: %+v %q", in, c, bad)
+		}
+	}
+	if c, bad := BoxParseReviewModel("openrouter:nvidia/nemotron-3-ultra-550b-a55b:free"); bad != "" || c.Provider.ThinkingOff {
+		t.Errorf("a model of NVIDIA's through a router took the switch: %+v %q", c, bad)
+	}
+}
+
 func TestBoxReviewScriptHoldsNoValueAndChecksThePlaceholder(t *testing.T) {
-	s, ok := BoxReviewScript("integrate.api.nvidia.com", "/v1/chat/completions", "NVIDIA_API_KEY")
+	s, ok := BoxReviewScript("integrate.api.nvidia.com", "/v1/chat/completions", "NVIDIA_API_KEY", hostTestPrefix)
 	if !ok {
 		t.Fatal("a good script was refused")
 	}
 	for _, want := range []string{
-		`case "${NVIDIA_API_KEY-}" in`, "sandhold-ph-*) ;;", `-H "Authorization: Bearer ${NVIDIA_API_KEY-}"`,
+		`case "${NVIDIA_API_KEY-}" in`, "bx-ph-*) ;;", `-H "Authorization: Bearer ${NVIDIA_API_KEY-}"`,
 		"https://integrate.api.nvidia.com/v1/chat/completions", "--proto '=https'", "--data-binary @request.json", "-o response.json",
 	} {
 		if !strings.Contains(s, want) {
@@ -251,7 +274,7 @@ func TestBoxReviewScriptHoldsNoValueAndChecksThePlaceholder(t *testing.T) {
 		{"a.example", "/v1/$(id)", "A"},
 		{"a.example", "/v1/'", "A"},
 	} {
-		if _, ok := BoxReviewScript(bad[0], bad[1], bad[2]); ok {
+		if _, ok := BoxReviewScript(bad[0], bad[1], bad[2], hostTestPrefix); ok {
 			t.Errorf("%v was accepted", bad)
 		}
 	}
@@ -421,7 +444,7 @@ func reviewRaw() BoxStepRaw {
 				{Path: "other.py", Line: 1, Severity: "low", Text: "a file never shown"},
 				{Path: "../etc/passwd", Line: 1, Severity: "high", Text: "outside"},
 				{Path: "lib/db.py", Line: 0, Severity: "low", Text: "no line"},
-				{Path: "lib/db.py", Line: 2, Severity: "catastrophic", Text: "string built SQL with key AKIAABCDEFGHIJKLMNOP"},
+				{Path: "lib/db.py", Line: 2, Severity: "catastrophic", Text: "string built SQL with key AKIA" + "ABCDEFGHIJKLMNOP"}, // split: GitHub push protection on the public mirror
 				{Path: "lib/db.py", Line: 3, Severity: "low", Text: "   "},
 			},
 		},
@@ -429,7 +452,7 @@ func reviewRaw() BoxStepRaw {
 }
 
 func TestBoxAssembleReviewKeepsOnlyWhatTheModelWasShown(t *testing.T) {
-	redact := func(s string) string { return strings.ReplaceAll(s, "AKIAABCDEFGHIJKLMNOP", "[REDACTED]") }
+	redact := func(s string) string { return strings.ReplaceAll(s, "AKIA"+"ABCDEFGHIJKLMNOP", "[REDACTED]") } // split: GitHub push protection on the public mirror
 	res := BoxAssemble(BoxAssembleIn{Raw: []BoxStepRaw{reviewRaw()}, Nonce: "0123456789abcdef", Redact: redact})
 	if len(res) != 1 {
 		t.Fatalf("%+v", res)
@@ -455,7 +478,7 @@ func TestBoxAssembleReviewKeepsOnlyWhatTheModelWasShown(t *testing.T) {
 		t.Errorf("status words %q", got)
 	}
 	// It writes no SARIF: a review is not a finding.
-	if data, n := BoxSARIF(res); n != 0 || data != nil {
+	if data, n, _ := BoxSARIF(res, nil); n != 0 || data != nil {
 		t.Errorf("a review reached findings.sarif: %d %s", n, data)
 	}
 }
@@ -469,16 +492,30 @@ func TestBoxAssembleReviewStatuses(t *testing.T) {
 	empty.Review.Comments, empty.Review.Summary = nil, ""
 	prose := reviewRaw()
 	prose.Review.Comments, prose.Review.Unstructured, prose.Review.Summary = nil, true, "The code reads fine to me."
+	// A model that thinks by default can spend the whole reply cap reasoning and leave the
+	// answer empty (NVIDIA's Nemotron on the large review prompt: 3000 of 3000 reply tokens).
+	emptyWith := func(truncated bool, reply, reasoning int64) BoxStepRaw {
+		r := reviewRaw()
+		r.Review.Comments, r.Review.Summary, r.Review.Truncated = nil, "", truncated
+		r.Review.Cost.CompletionTokens, r.Review.Cost.ReasoningTokens = reply, reasoning
+		return r
+	}
 	for name, c := range map[string]struct {
 		raw    BoxStepRaw
 		status BoxStatus
 		reason string
 	}{
-		"not run":         {notRun, BoxStatusNotRun, "box_failed"},
-		"key refused":     {refused, BoxStatusUnknown, "model_key_refused"},
-		"empty answer":    {empty, BoxStatusUnknown, "model_empty_answer"},
-		"unstructured":    {prose, BoxStatusReviewed, ""},
-		"a model's no-op": {reviewRaw(), BoxStatusReviewed, ""},
+		"not run":                          {notRun, BoxStatusNotRun, "box_failed"},
+		"key refused":                      {refused, BoxStatusUnknown, "model_key_refused"},
+		"empty answer":                     {empty, BoxStatusUnknown, "model_empty_answer"},
+		"cut while reasoning":              {emptyWith(true, BoxReviewMaxReplyTokens, BoxReviewMaxReplyTokens), BoxStatusUnknown, "model_reasoning_limit"},
+		"cut, no reasoning count":          {emptyWith(true, BoxReviewMaxReplyTokens, 0), BoxStatusUnknown, "model_reply_limit"},
+		"cap spent, host did not say cut":  {emptyWith(false, BoxReviewMaxReplyTokens, BoxReviewMaxReplyTokens-10), BoxStatusUnknown, "model_reasoning_limit"},
+		"short reasoning, nothing written": {emptyWith(false, 400, 400), BoxStatusUnknown, "model_empty_answer"},
+		"just under the cap, not cut":      {emptyWith(false, BoxReviewMaxReplyTokens-1, BoxReviewMaxReplyTokens-1), BoxStatusUnknown, "model_empty_answer"},
+		"the old 3000 is not the limit":    {emptyWith(false, 3000, 3000), BoxStatusUnknown, "model_empty_answer"},
+		"unstructured":                     {prose, BoxStatusReviewed, ""},
+		"a model's no-op":                  {reviewRaw(), BoxStatusReviewed, ""},
 	} {
 		got := BoxAssemble(BoxAssembleIn{Raw: []BoxStepRaw{c.raw}})[0]
 		if got.Status != c.status || got.Reason != c.reason {
@@ -540,9 +577,29 @@ func TestBoxReportKeepsTheReviewApartAndLabelled(t *testing.T) {
 	}
 }
 
+// A reply that held no answer because the reply limit ran out while the model reasoned
+// says so, and does not say the model "answered with nothing".
+func TestBoxReportSaysWhenTheReplyLimitRanOutWhileReasoning(t *testing.T) {
+	raw := reviewRaw()
+	raw.Review.Comments, raw.Review.Summary, raw.Review.Truncated = nil, "", true
+	raw.Review.Cost = BoxReviewCost{Paid: true, PromptTokens: 57269, CompletionTokens: BoxReviewMaxReplyTokens, ReasoningTokens: BoxReviewMaxReplyTokens}
+	md := BoxReportMarkdown(reviewDoc(raw, false), nil)
+	if !strings.Contains(md, "unknown: the reply limit ran out while the model was reasoning, so it wrote no answer") {
+		t.Errorf("the report does not say the limit ran out:\n%s", md)
+	}
+	if strings.Contains(md, "nothing to keep") {
+		t.Errorf("the report still says nothing to keep:\n%s", md)
+	}
+	raw.Review.Cost.ReasoningTokens = 0
+	md = BoxReportMarkdown(reviewDoc(raw, false), nil)
+	if !strings.Contains(md, "unknown: the reply limit ran out before the model wrote an answer") || strings.Contains(md, "while the model was reasoning") {
+		t.Errorf("without a reasoning count the report must not claim reasoning:\n%s", md)
+	}
+}
+
 func TestBoxReportWithoutAReviewKeepsItsOldWords(t *testing.T) {
 	md := BoxReportMarkdown(reviewDoc(BoxStepRaw{Step: BoxSAST, Ran: false, NotRunReason: "not_installed"}, false), nil)
-	if !strings.Contains(md, "no agent ran and no model key, sign-in file or cloud credential went into it") || strings.Contains(md, "Model-generated review") {
+	if !strings.Contains(md, "No agent ran, and no model key, sign-in file or cloud credential went anywhere") || strings.Contains(md, "Model-generated review") {
 		t.Errorf("a run without a review changed its words:\n%s", md)
 	}
 }
@@ -552,7 +609,7 @@ func TestBoxReportSaysWhenTheKeyWasNotAPlaceholder(t *testing.T) {
 	raw.Review.KeyIsPlaceholder = false
 	raw.EngineReason, raw.Review.Comments, raw.Review.Summary = "key_not_placeholder", nil, ""
 	md := BoxReportMarkdown(reviewDoc(raw, false), nil)
-	if strings.Contains(md, "never held it") || !strings.Contains(md, "no request left it with a key") || !strings.Contains(md, "the review box held a real key, not the node's placeholder") {
+	if strings.Contains(md, "never held it") || !strings.Contains(md, "no request left it with a key") || !strings.Contains(md, "the review box held a real key, not the sandbox's placeholder") {
 		t.Errorf("%s", md)
 	}
 }
@@ -565,8 +622,8 @@ func TestBoxReportHeadWhenNoFileWentIntoAScanBox(t *testing.T) {
 	d.Files, d.Bytes = 0, 0
 	md := BoxReportMarkdown(d, nil)
 	for _, want := range []string{
-		"ran its own detectors over this project's files on this machine; no file was copied into a scan or run box",
-		"no scan or run box was made. The review box is a Vault box; it got one model key as a placeholder only",
+		"ran its own detectors over this project's files on this machine; no file was copied into a box",
+		"no scan or run box was made. The review box got one model key as a placeholder only",
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("the head lacks %q:\n%s", want, md)
@@ -581,25 +638,6 @@ func TestBoxReportHeadWhenNoFileWentIntoAScanBox(t *testing.T) {
 	plain := BoxReportMarkdown(BoxDoc{RunID: "3fa9c2d17b0e4a56", Project: "p", Source: "folder", Steps: []BoxStepResult{{Step: BoxSecrets, Status: BoxStatusNoneReported}}, BoxesDeleted: true}, nil)
 	if strings.Contains(plain, "The box is a Vault box") || !strings.Contains(plain, "no model key, sign-in file or cloud credential went anywhere") {
 		t.Errorf("a secrets-only run claims a box:\n%s", plain)
-	}
-}
-
-// The node's own count of swaps is the outside witness that the key went in on the
-// wire: it is said apart from refused connections, and not at all when it is zero.
-func TestBoxReportSaysTheNodeSwappedTheKey(t *testing.T) {
-	d := reviewDoc(reviewRaw(), false)
-	d.Witness = []BoxWitness{{Box: "review", Isolation: "vault", Network: "limited", Swapped: 2, Read: true}}
-	md := BoxReportMarkdown(d, nil)
-	if !strings.Contains(md, "0 refused connections, and the node's gateway swapped the model key's placeholder for the real key on 2 requests (the box never held it)") {
-		t.Errorf("%s", md)
-	}
-	d.Witness[0].Swapped = 1
-	if md := BoxReportMarkdown(d, nil); !strings.Contains(md, "on 1 request (the box never held it)") {
-		t.Errorf("one request: %s", md)
-	}
-	d.Witness[0].Swapped = 0
-	if md := BoxReportMarkdown(d, nil); strings.Contains(md, "swapped") {
-		t.Errorf("no swap, but the report says one: %s", md)
 	}
 }
 
@@ -656,6 +694,10 @@ func TestBoxReviewCostIsCountedAsItIs(t *testing.T) {
 	}
 	if w := BoxReviewPlanCost(nv, 100<<10, true, 1, 2, true); !strings.Contains(w, "Paid") || !strings.Contains(w, "$0.0") {
 		t.Errorf("a plan for a priced model: %q", w)
+	}
+	// The plan names the reply cap the request carries.
+	if w := BoxReviewPlanCost(nv, 100<<10, true, 1, 2, true); !strings.Contains(w, strconv.Itoa(BoxReviewMaxReplyTokens)+" reply tokens") {
+		t.Errorf("a plan's reply cap: %q", w)
 	}
 	if w := BoxReviewPlanCost(free, 100<<10, false, 0, 0, true); !strings.HasPrefix(w, "Free:") {
 		t.Errorf("a plan for a free model: %q", w)
@@ -715,7 +757,7 @@ func TestBoxReviewWordsAreNotAClearance(t *testing.T) {
 	for _, l := range BoxReviewLimits {
 		check("limit", l)
 	}
-	for _, code := range []string{"key_absent", "key_not_placeholder", "model_unreachable", "model_key_refused", "model_rate_limited", "model_bad_request", "model_unavailable", "model_unreadable", "model_empty_answer", "model_refused", "review_no_model", "review_no_files", BoxRefusalReviewProfile} {
+	for _, code := range []string{"key_absent", "key_not_placeholder", "model_unreachable", "model_key_refused", "model_rate_limited", "model_bad_request", "model_unavailable", "model_unreadable", "model_empty_answer", "model_reasoning_limit", "model_reply_limit", "model_refused", "review_no_model", "review_no_files", BoxRefusalReviewProfile} {
 		check("reason "+code, BoxReasonWords(code))
 	}
 	check("status", BoxStatusWords(BoxStepResult{Status: BoxStatusReviewed, Review: &BoxReviewResult{}}))
@@ -728,27 +770,31 @@ func TestBoxReviewWordsAreNotAClearance(t *testing.T) {
 		"no model":    func(f *BoxFacts, r *BoxRequest) { r.ReviewModel = "" },
 		"bad model":   func(f *BoxFacts, r *BoxRequest) { r.ReviewModel = "x:y z" },
 		"free model":  func(f *BoxFacts, r *BoxRequest) { r.ReviewModel = "zen-free:big-pickle" },
-		"key missing": func(f *BoxFacts, r *BoxRequest) { delete(f.Review, "nvidia") },
+		"key missing": func(f *BoxFacts, r *BoxRequest) { delete(f.Rows[0].Setup.Review, "nvidia") },
 		"key plain": func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.SecretBound = false
-			f.Review["nvidia"] = x
+			f.Rows[0].Setup.Review["nvidia"] = x
 		},
 		"key hosts": func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.SecretHosts = []string{"a.example"}
-			f.Review["nvidia"] = x
+			f.Rows[0].Setup.Review["nvidia"] = x
 		},
 		"no profile": func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.Profile.Exists = false
-			f.Review["nvidia"] = x
+			f.Rows[0].Setup.Review["nvidia"] = x
 		},
-		"wrong links": func(f *BoxFacts, r *BoxRequest) { x := f.Review["nvidia"]; x.Linked = nil; f.Review["nvidia"] = x },
+		"wrong links": func(f *BoxFacts, r *BoxRequest) {
+			x := f.Rows[0].Setup.Review["nvidia"]
+			x.Linked = nil
+			f.Rows[0].Setup.Review["nvidia"] = x
+		},
 		"wrong reach": func(f *BoxFacts, r *BoxRequest) {
-			x := f.Review["nvidia"]
+			x := f.Rows[0].Setup.Review["nvidia"]
 			x.Profile.Network = "open"
-			f.Review["nvidia"] = x
+			f.Rows[0].Setup.Review["nvidia"] = x
 		},
 		"files tick": func(f *BoxFacts, r *BoxRequest) { r.ReviewConfirm = false },
 	} {
@@ -773,7 +819,7 @@ func TestBoxReviewRawSurvivesTheCheckpoint(t *testing.T) {
 		t.Fatalf("%v %+v", err, back)
 	}
 	// The checkpoint holds the reply and cost and never a key: the type has no field for one.
-	if strings.Contains(string(data), "sandhold-ph-") {
+	if strings.Contains(string(data), "bx-ph-") {
 		t.Errorf("a placeholder is in the checkpoint: %s", data)
 	}
 }

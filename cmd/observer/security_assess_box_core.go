@@ -1,31 +1,38 @@
-//go:build !sbo_omit_security && !sbo_omit_terminals_sandbox_sandhold && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
+//go:build !sbo_omit_security && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
 
 package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
+	"runtime"
 	"strings"
-	"time"
 
 	"github.com/marmutapp/superbased-observer/internal/boxexec"
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
 	"github.com/marmutapp/superbased-observer/internal/extrun"
+	"github.com/marmutapp/superbased-observer/internal/filehash"
 	"github.com/marmutapp/superbased-observer/internal/policy"
 	"github.com/marmutapp/superbased-observer/internal/sandboxremote"
 	"github.com/marmutapp/superbased-observer/internal/secfinding"
 )
 
-// security_assess_box_core.go is the box assessment's connection to one box (W2,
-// the box_assessment kind): the layout of what the daemon puts in the box, the
-// session over the executor, and the helpers every engine file shares. The
-// engines (Opengrep, osv-scanner, Trivy) each live in their own file with their
-// own omit tag and run through the runner of this session.
+// security_assess_box_core.go is the box assessment's connection to one box: the
+// layout of what the daemon puts in the box, the session over the executor, and
+// the helpers every engine file shares. The engine file (Opengrep) has its own
+// omit tag and runs through the runner of this session.
+//
+// Ported from the fork's security_assess_box_core.go (4ebfdddd32, 031ca23e38).
+// Changes: the file hash is the shared internal/filehash, a read of a file the box
+// wrote runs under the run's context (the fork read under a context of its own that
+// a stop did not reach), and the box output reads are bounded by the callers.
 
 // boxLayout is where things live in a box. Everything is under the box user's
 // home (the one directory it can always write); nothing is placed at a path the
@@ -36,9 +43,16 @@ type boxLayout struct {
 	Root string
 	// Src is the uploaded project tree; Bin the pinned programs; Pack the rule
 	// pack; Cache and Out the engines' own home and output directories; DB the
-	// vulnerability data.
+	// vulnerability data the dependency step's program reads.
 	Src, Bin, Pack, Cache, Out, DB string
 }
+
+// errBoxEngineUnpinned: the engine on this machine is not one a pin vouches for, so
+// it is never put in a box.
+var errBoxEngineUnpinned = errors.New("the engine on this machine is not one of the pinned builds, so it is not uploaded")
+
+// errBoxNotInstalled: the engine, its rule pack or its data is not on this machine.
+var errBoxNotInstalled = errors.New("the program or its data is not available on this machine")
 
 // boxLayoutFor lays out under the box user's home.
 func boxLayoutFor(home string) boxLayout {
@@ -50,9 +64,10 @@ func boxLayoutFor(home string) boxLayout {
 	}
 }
 
-// boxSession is one assessment's live box: the client, the layout and the
-// runner every driver runs through.
+// boxSession is one assessment's live box: the client, the layout and the runner
+// every driver runs through.
 type boxSession struct {
+	ctx    context.Context
 	Client sandboxremote.Client
 	ID     string
 	Ex     *boxexec.Executor
@@ -63,16 +78,26 @@ type boxSession struct {
 	Tools []boxexec.Tool
 }
 
-// newBoxSession discovers the box user's home and builds the session. system
-// names the programs the box image carries that a driver may resolve.
+// randomWord is a fresh lowercase-hex word (the executor's run marker).
+func randomWord() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(b)
+}
+
+// newBoxSession discovers the box user's home and builds the session. A box that
+// does not say where its home is, or says something that is not a plain absolute
+// path, is not used.
 func newBoxSession(ctx context.Context, c sandboxremote.Client, id string) (*boxSession, error) {
-	ex := &boxexec.Executor{Box: c, ID: id}
+	ex := &boxexec.Executor{Box: c, ID: id, Nonce: randomWord}
 	out, code, err := ex.Output(ctx, []string{"/bin/sh", "-c", `printf %s "$HOME"`}, 512)
 	home := strings.TrimSpace(string(out))
 	if err != nil || code != 0 || !path.IsAbs(home) || path.Clean(home) != home || home == "/" {
 		return nil, fmt.Errorf("the box did not say where its user's home is")
 	}
-	s := &boxSession{Client: c, ID: id, Ex: ex, L: boxLayoutFor(home)}
+	s := &boxSession{ctx: ctx, Client: c, ID: id, Ex: ex, L: boxLayoutFor(home)}
 	s.rebuild()
 	return s, nil
 }
@@ -84,8 +109,8 @@ func (s *boxSession) rebuild() {
 }
 
 // isolatedRunner is the runner a driver asks for when it wants the run wrapped:
-// the box is the isolation, so the plan is unchanged and the run record names
-// the box.
+// the box is the isolation, so the plan is unchanged and the run record names the
+// box.
 func (s *boxSession) isolatedRunner() func(extrun.IsolationProvider) *extrun.Runner {
 	return func(p extrun.IsolationProvider) *extrun.Runner { return s.RS.Runner(p) }
 }
@@ -105,15 +130,15 @@ func (s *boxSession) mkdirs(ctx context.Context, dirs ...string) error {
 	return nil
 }
 
-// readFile reads a file the box wrote, capped; it is the box's word.
-func (s *boxSession) readFile(path string, limit int64) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	return s.Client.ReadFile(ctx, s.ID, path, limit)
+// readFile reads a file the box wrote, capped; it is the box's word, and the
+// caller treats it that way.
+func (s *boxSession) readFile(p string, limit int64) ([]byte, error) {
+	return s.Client.ReadFile(s.ctx, s.ID, p, limit)
 }
 
 // uploadTool uploads one verified local file as a program of the box (mode 0755)
-// and records it; digest is the sha256 the daemon verified it against.
+// and records it; digest is the sha256 the daemon verified it against, and the
+// box's copy is hashed after the upload and must match.
 func (s *boxSession) uploadTool(ctx context.Context, local, boxPath, digest string, mode uint32) error {
 	fi, err := os.Stat(local)
 	if err != nil || !fi.Mode().IsRegular() {
@@ -134,12 +159,11 @@ func (s *boxSession) uploadTool(ctx context.Context, local, boxPath, digest stri
 	return nil
 }
 
-// uploadBytes uploads in-memory files (the rule pack, canaries) under a box
-// directory, each checked by digest.
+// uploadBytes uploads in-memory files (the rule pack) under a box directory, each
+// checked by digest.
 func (s *boxSession) uploadBytes(ctx context.Context, dir string, files map[string][]byte) error {
 	var ts []boxexec.Tool
 	for name, b := range files {
-		b := b
 		sum := sha256.Sum256(b)
 		ts = append(ts, boxexec.Tool{
 			BoxPath: path.Join(dir, name), Digest: hex.EncodeToString(sum[:]), Size: int64(len(b)), Mode: 0o644,
@@ -149,23 +173,18 @@ func (s *boxSession) uploadBytes(ctx context.Context, dir string, files map[stri
 	return boxexec.Upload(ctx, s.Ex, ts)
 }
 
-// fileSHA256 hashes a local file.
-func fileSHA256(p string) (string, error) {
-	f, err := os.Open(p) //nolint:gosec // G304: a verified engine path the cmd layer chose
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
+// fileSHA256Of hashes a local file.
+func fileSHA256Of(p string) (string, error) { return filehash.SHA256(p) }
+
+// boxHostIsBoxBuild says this machine's own scanner builds are the linux amd64 ones a
+// box runs, so a guided install here makes a program a box can use. It lives here, with
+// the box's core, because the Opengrep, Trivy and osv-scanner steps all read it and any
+// one of them may be compiled out.
+func boxHostIsBoxBuild() bool { return runtime.GOOS == "linux" && runtime.GOARCH == "amd64" }
 
 // boxFindingOf turns a normalized finding of a driver into what the seam carries:
-// a place, a rule and a level, and the closed reference ids; the finding's own
-// text is the driver's template, never the box's.
+// a place, a rule and a level, and the closed reference ids; the finding's own text
+// is the driver's template, never the box's.
 func boxFindingOf(step, engine string, f secfinding.Finding) dashapi.BoxFinding {
 	level := "warning"
 	switch f.Severity {

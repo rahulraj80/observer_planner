@@ -121,7 +121,7 @@ func TestBackfillHostedBoxClasses(t *testing.T) {
 // is answered.
 func TestHostedHelperRecordsTheBoxClass(t *testing.T) {
 	hh := newHostedHarness(t, sandboxremote.VendorE2B)
-	hh.client.extra = map[string]string{"isolation": "sealed", "network": "none", "runs_on": "gvisor"}
+	hh.client.createExtra = map[string]string{"isolation": "sealed", "network": "none", "runs_on": "gvisor"}
 	var mu sync.Mutex
 	var got []string
 	hh.run.recordBox = func(_ context.Context, backend, id string, n hostedBoxNote) {

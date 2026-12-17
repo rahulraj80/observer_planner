@@ -1,4 +1,4 @@
-//go:build !sbo_omit_security && !sbo_omit_terminals_sandbox_sandhold && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
+//go:build !sbo_omit_security && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
 
 package main
 
@@ -13,17 +13,26 @@ import (
 
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
 	"github.com/marmutapp/superbased-observer/internal/extrun"
-	vocab "github.com/marmutapp/superbased-observer/internal/sandboxvocab"
 	"github.com/marmutapp/superbased-observer/internal/secassess"
+	"github.com/marmutapp/superbased-observer/internal/secengine"
 )
 
 // security_assess_box_runbox.go is the box assessment's steps that start the
-// project's own code (W2 phases 2 and 3), in the run box: the project's tests, and
-// the app scan against the app started inside the same box. Nothing a run box
-// says is a result of the same standing as a static scan's: the code ran, and
-// code that runs can print anything. The steps return what they observed, as
-// evidence, and the pure core labels it so; there is no self-test that could vouch
-// for it and no "pass".
+// project's own code, in the run box: the project's tests, and the app scan against
+// the app started inside the same box. Nothing a run box says is a result of the same
+// standing as a static scan's: the code ran, and code that runs can print anything.
+// The steps return what they observed, as evidence, and the pure core labels it so;
+// there is no self-test that could vouch for it and no "pass".
+//
+// The run box is made from the run profile, which reaches the package hosts and
+// carries no secret (the plan refuses a profile that links one), with the project's
+// files and nothing of this machine's: the environment of every program is built here
+// from fixed words.
+//
+// Ported from the fork's security_assess_box_runbox.go. What changed: the box is made
+// through the one maker (makeBox) with the hosts the plan showed and the consent
+// named, read back before the project's files go in, and the Go-modules check reads
+// the hosts the row said the box can reach, not the create answer's words.
 
 const (
 	// boxTestWall bounds the project's test command.
@@ -36,72 +45,71 @@ const (
 	boxStepOutBytes = 512 << 10
 )
 
-// runBoxEnv is the environment of every program the project's code runs under in
-// the run box: nothing of this machine's, and no key of any kind.
+// runBoxEnv is the environment of every program the project's code runs under in the
+// run box: nothing of this machine's, and no key of any kind.
 func runBoxEnv(s *boxSession, extra ...string) []string {
 	env := []string{"HOME=" + s.L.Home, "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8", "CI=true"}
 	return append(env, extra...)
 }
 
-// runBoxSession makes the run box and uploads the project's files, once. The
-// samples of the static steps are not put in it: nothing judges this box's output
-// by them.
-func (r *assessBoxRun) runBoxSession(ctx context.Context) *boxSession {
-	if r.run.sess != nil {
-		return r.run.sess
+// runBox makes the run box and uploads the project's files, once. The samples of the
+// static steps are not put in it: nothing judges this box's output by them.
+func (r *assessBoxRun) runBox(ctx context.Context) *boxLeg {
+	l := r.leg(boxKindRun)
+	if l.sess != nil || l.code != "" {
+		return l
 	}
-	if r.run.code != "" {
-		return nil
+	if r.planCode != "" {
+		l.code = r.planCode
+		return l
+	}
+	if !r.ensureOpen(ctx, l) {
+		return l
 	}
 	// The Go module hosts only for a Go project that fetches modules, and no extra
-	// host when they are off: every other extra host of the profile is left out.
-	r.goModules = boxGoModulesAt(r.treeRoot())
-	hp := secassess.BoxRunBoxHosts(secassess.BoxHostsIn{Off: r.in.NoExtraHosts, GoModules: r.goModules, Profile: boxExtraNames("run")})
-	b, err := r.maker.create(ctx, r.in.RunID, makeSpec{
-		Kind: boxKindRun, Profile: secassess.BoxProfileRun, Minutes: secassess.BoxRunMinutes, Sealed: r.in.Sealed, Tier: vocab.TierInternet,
-		WithoutHosts: hp.Drop,
-	})
-	if err != nil {
-		r.run.code, r.stop = "box_failed", "box_failed"
-		return nil
+	// host when they are off: every other extra host of the profile is left out. The
+	// list only ever narrows the one the plan showed.
+	r.goModules = boxGoModulesAt(r.root)
+	hosts := r.narrowHosts(r.in.RunHosts, "run")
+	if !r.goModules {
+		hosts = boxWithout(hosts, secassess.BoxGoModuleHosts())
 	}
-	r.boxes = append(r.boxes, b)
-	r.run.box = b
-	if r.h.Boxes != nil {
-		r.h.Boxes(boxIsolationWords(b))
+	ask := secassess.BoxPostureAsk{Net: secassess.BoxNetLimited, AllowHosts: hosts, MinIsoRank: r.in.MinIsoRank}
+	spec := makeSpec{
+		Kind: boxKindRun, Minutes: r.lifeFor(secassess.BoxRunMinutes), Isolation: isoAsk(r.row.Several, r.in.MinIsoRank),
+		Profile: secassess.BoxProfileRun, AllowHosts: hosts,
 	}
-	sess, err := newBoxSession(ctx, r.maker.client, b.id)
-	if err != nil {
-		r.run.code = "box_failed"
-		return nil
+	if !r.makeBox(ctx, l, spec, ask) {
+		return l
 	}
-	if err := r.uploadTree(ctx, sess, false); err != nil {
-		r.run.code = "upload_failed"
-		return nil
+	if !r.fillBox(l, nil) {
+		l.sess = nil
 	}
-	r.run.sess = sess
-	return sess
+	return l
 }
 
 // runRunBoxStep runs tests or the app scan.
 func (r *assessBoxRun) runRunBoxStep(ctx context.Context, step string) dashapi.BoxStepRaw {
-	s := r.runBoxSession(ctx)
-	if s == nil {
-		return boxNotRun(step, r.run.code)
+	l := r.runBox(ctx)
+	if l.sess == nil {
+		return notReady(step, l)
+	}
+	if l.ctx.Err() != nil {
+		return boxNotRun(step, "timeout")
 	}
 	if step == string(secassess.BoxTests) {
-		if r.goModules && !boxReaches(r.run.box, secassess.BoxGoModuleHosts()) {
+		if r.goModules && !boxReaches(l, secassess.BoxGoModuleHosts()) {
 			// A Go project's tests would fail for want of their modules: the step says
 			// the host is not allowed, and is never run into a result it could not have.
 			return boxNotRun(step, secassess.BoxReasonHostNotAllowed)
 		}
-		return r.runTests(ctx, s)
+		return r.runTests(l.ctx, l.sess)
 	}
-	return r.runDAST(ctx, s)
+	return r.runDAST(l.ctx, l.sess)
 }
 
-// runTests runs the person's test command in the box and keeps the tail of what
-// it printed and its exit status.
+// runTests runs the person's test command in the box and keeps the tail of what it
+// printed and its exit status.
 func (r *assessBoxRun) runTests(ctx context.Context, s *boxSession) dashapi.BoxStepRaw {
 	raw := dashapi.BoxStepRaw{Step: "tests", Ran: true}
 	began := r.now()
@@ -144,8 +152,8 @@ func tailLines(b []byte, n int) []string {
 }
 
 // runDAST starts the app in the box, waits for its port, runs the pinned nuclei
-// against it from inside the box with its update check and out-of-band server off,
-// and reads the matches.
+// against it from inside the box with its update check and out-of-band server off, and
+// reads the matches.
 func (r *assessBoxRun) runDAST(ctx context.Context, s *boxSession) dashapi.BoxStepRaw {
 	raw := dashapi.BoxStepRaw{Step: "dast", Engine: "nuclei"}
 	nu, code := r.w.nucleiProgram()
@@ -161,8 +169,8 @@ func (r *assessBoxRun) runDAST(ctx context.Context, s *boxSession) dashapi.BoxSt
 	}
 	port := strconv.Itoa(r.in.AppPort)
 	logPath := path.Join(s.L.Root, "app.log")
-	// The app is started in the background in the box and keeps running until the
-	// box is deleted. Its output goes to a file in the box, never to Observer.
+	// The app is started in the background in the box and keeps running until the box
+	// is deleted. Its output goes to a file in the box, never to Observer.
 	start := s.Ex.Exec(ctx, extrun.Plan{
 		Component: "security.assess.box", Path: "/bin/sh",
 		Args: []string{"-c", `(` + r.in.AppStart + `) >` + quoteSh(logPath) + ` 2>&1 </dev/null &`},
@@ -189,13 +197,13 @@ sys.exit(1)`, port},
 	}
 	out := path.Join(s.L.Root, "nuclei.jsonl")
 	target := "http://127.0.0.1:" + port + r.in.AppPath
-	args := append([]string{"-u", target, "-t", tdir, "-o", out}, nucleiFlags()...)
+	args := append([]string{"-u", target, "-t", tdir, "-o", out}, secengine.NucleiFlags()...)
 	began := time.Now()
 	scan := s.Ex.Exec(ctx, extrun.Plan{
 		Component: "security.assess.box", Path: path.Join(s.L.Bin, "nuclei"), Args: args, Dir: s.L.Root, Env: runBoxEnv(s),
 		Limits: extrun.Limits{Wall: boxDastWall, StdoutBytes: boxStepOutBytes, StderrBytes: boxStepOutBytes},
 	})
-	raw.Version, raw.Digest, raw.Seconds = nucleiVersion(), nu.Digest, int(time.Since(began).Seconds())
+	raw.Version, raw.Digest, raw.Seconds = secengine.NucleiVersion, nu.Digest, int(time.Since(began).Seconds())
 	switch {
 	case scan.StartErr != "":
 		return boxNotRun("dast", "box_failed")
@@ -225,9 +233,9 @@ sys.exit(1)`, port},
 // quoteSh quotes one word for sh.
 func quoteSh(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// parseNucleiJSONL reads nuclei's match lines into findings: the template's id and
-// its own name and severity, and the path of the matched URL. The line is the
-// box's word and is bounded; an unreadable line is dropped.
+// parseNucleiJSONL reads nuclei's match lines into findings: the template's id and its
+// own name and severity, and the path of the matched URL. The line is the box's word
+// and is bounded; an unreadable line is dropped.
 func parseNucleiJSONL(data []byte) []dashapi.BoxFinding {
 	var out []dashapi.BoxFinding
 	for _, line := range bytes.Split(data, []byte("\n")) {

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { consentChoosable, isolationOptions, rowIsolationLabel, unavailableRows } from "./sandboxIsolation.ts";
 import { boxOnlyLaunch, consentRowChoosable, sandboxDisabledReason } from "./newTerminalSandbox.ts";
-import { closeReapsSession } from "./launchStatus.ts";
+import { closeReapsSession, closeWords } from "./launchStatus.ts";
 import type { SandboxAvailability, SandboxBackendAvail } from "./types.ts";
 
 const sandhold = (over: Partial<SandboxBackendAvail> = {}): SandboxBackendAvail =>
@@ -50,4 +50,15 @@ test("closing a running guided install only hides it", () => {
   assert.equal(closeReapsSession("t1", "t1", "exited"), true);
   assert.equal(closeReapsSession("t1", "t2", "open"), true);
   assert.equal(closeReapsSession("t1", undefined, "open"), true);
+});
+
+test("closing a running guided install says it keeps installing, and needs no Stop? (S4)", () => {
+  const hide = closeWords("opencode", "open", true);
+  assert.match(hide.tip, /keeps running in the background/);
+  assert.equal(hide.confirm, false);
+  const stop = closeWords("opencode", "open", false);
+  assert.equal(stop.tip, "Stop the running process and close");
+  assert.equal(stop.confirm, true);
+  assert.equal(stop.note, "Ends the running opencode process.");
+  assert.deepEqual(closeWords("opencode", "exited", false), { tip: "Close", confirm: false, note: "Ends the running opencode process." });
 });

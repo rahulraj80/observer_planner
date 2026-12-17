@@ -204,6 +204,10 @@ var rules = []rule{
 	{prefix: "proxy.org_route.mode", exact: true, enum: []string{"", "gateway"}},
 	{prefix: "proxy.force_chatgpt_http", exact: true, prominence: ProminenceAdvanced},
 	{prefix: "proxy.prewarm_targets", exact: true, prominence: ProminenceAdvanced},
+	// The keyless OpenCode Zen pass-through (fork review ZEN-3): an opaque
+	// tunnel no prompt check sees. Plain while it only matches what shipped;
+	// raising it to Sensitive needs its internal/policy row with it.
+	{prefix: "proxy.zen_pass_through", exact: true, prominence: ProminenceAdvanced},
 	// OSH-R-009: proxy client authentication. The token file path is T2 (it
 	// names a credential); the switches change who may use the proxy.
 	{prefix: "proxy.require_client_auth", exact: true, tier: TierSensitive, prominence: ProminenceAdvanced},
@@ -287,6 +291,15 @@ var rules = []rule{
 	{prefix: "cachewarm", tier: TierPlain, restart: RestartRequired, section: "cachetrack", prominence: ProminenceAdvanced},
 	{prefix: "cachewarm.enabled", exact: true, prominence: ProminencePrimary},
 	{prefix: "cachewarm.keepwarm.mode", exact: true, enum: []string{"", "off", "advise", "enforce"}},
+
+	// ----------------------------------------------------------------- protect
+	// How Observer looks after its own state and its host: the store-health
+	// and footprint probes, the copies of critical files, the cap on a
+	// repeating log line. Plain: no credential, no egress, no authority.
+	// Primary, because the owner's ruling (2026-12-14) is that a person
+	// must be able to see these and turn them off. Restart-required: the
+	// loops are composed once at daemon start.
+	{prefix: "protect", tier: TierPlain, restart: RestartRequired, section: "observer", prominence: ProminencePrimary},
 
 	// ----------------------------------------------------------------- predict
 	{prefix: "predict", tier: TierPlain, restart: RestartRequired, section: "intelligence", prominence: ProminenceAdvanced},
@@ -486,6 +499,8 @@ var rules = []rule{
 	{prefix: "terminal.sandbox.hosted.diff_against", exact: true, enum: []string{"", "baseline", "head"}},
 	// Guard's hooks in a hosted box (lane HOOKS, SBXD-6): "" reads as auto.
 	{prefix: "terminal.sandbox.hosted.guard_hooks", exact: true, enum: []string{"", "auto", "on", "off"}},
+	// The hosted run's model route (SandHold phase 3): "" takes the custody's.
+	{prefix: "terminal.sandbox.hosted.model_route", exact: true, enum: []string{"", "gateway"}},
 	// The clone location (decision SBXD-5).
 	{prefix: "terminal.sandbox.hosted.clone_where", exact: true, enum: []string{"auto", "box", "home"}},
 	// The OpenShell row (lane O1A): sensitive like the rest of the sandbox
@@ -736,9 +751,6 @@ var rules = []rule{
 	{prefix: "selfobs.endpoint", exact: true, prominence: ProminencePrimary},
 	{prefix: "selfobs.secret", exact: true, tier: TierSecret, secret: true},
 	{prefix: "selfobs.token", exact: true, tier: TierSecret, secret: true},
-
-	// ---------------------------------------------------------- aggregate_share
-	{prefix: "aggregate_share", tier: TierSensitive, restart: RestartRequired, section: "otel"},
 
 	// ------------------------------------------------------------------ remote
 	// Network exposure — all of [remote] (§4.2).

@@ -1,8 +1,6 @@
 package main
 
-import (
-	"net/http"
-)
+import "net/http"
 
 // dashverbs_secguard.go: T10b web/CLI parity for the Security, Guard,
 // Process, Routing and sandbox-refusal pages (2026-12-06). Each row calls the
@@ -25,8 +23,7 @@ var dashSecFindingFilter = []dashField{
 
 func init() {
 	dashVerbs = append(dashVerbs, []dashVerb{
-		// T10b (2026-12-06): every remaining dashboard page and action, ported row
-		// for row from the private fork's dashverbs_<family>.go files.
+		// Security > Code security: assessments (overview tab).
 		{Path: "security assess cancel", Short: "Cancel a held assessment request", Method: http.MethodPost, Route: "/api/security/assessments/cancel", Args: []string{"run"}, Destructive: true},
 		{Path: "security assess delete-data", Short: "Delete an assessment run's data", Method: http.MethodPost, Route: "/api/security/assessments/delete-data", Args: []string{"run"}, Destructive: true},
 		{
@@ -74,6 +71,7 @@ func init() {
 			Path: "security assess validate", Short: "Validate an assessment run's output", Method: http.MethodPost, Route: "/api/security/assessments/validate",
 			Args: []string{"run"}, Fields: []dashField{{Flag: "anyway", JSON: "anyway", Kind: "bool", Usage: "validate a run whose terminal has not ended"}},
 		},
+		// Security > Code security: coverage, findings facets/groups, editor card, org notice.
 		{Path: "security coverage", Short: "Show scanner coverage across active projects (Coverage tab)", Method: http.MethodGet, Route: "/api/security/coverage"},
 		{Path: "security finding-facets", Short: "Count findings by facet (the findings filter sidebar)", Method: http.MethodGet, Route: "/api/security/findings/facets", Fields: dashSecFindingFilter},
 		{
@@ -94,6 +92,7 @@ func init() {
 		},
 		{Path: "security scan reach run", Short: "Run Go source reachability now (pass -q project=<hash>)", Method: http.MethodPost, Route: "/api/security/reach/go-source/run"},
 		{Path: "security scan history", Short: "Scan a project's git history for secrets", Method: http.MethodPost, Route: "/api/security/scan-history", Args: []string{"project"}},
+		// Security > Findings: the fix agent.
 		{
 			Path: "security fix plan", Short: "Show the fix prompt for the selected findings", Method: http.MethodGet, Route: "/api/security/fix/plan",
 			Fields: append([]dashField{{Flag: "finding", JSON: "finding", Usage: "one finding id"}}, dashSecFindingFilter...),
@@ -111,6 +110,8 @@ func init() {
 			Destructive: true,
 		},
 		{Path: "security fix attempts", Short: "List recent fix attempts and what they closed", Method: http.MethodGet, Route: "/api/security/fix/attempts"},
+
+		// Guard (Security > Guard, Policies).
 		{Path: "guard cloud show", Short: "Show the cloud guard settings (reputation, LLM judge)", Method: http.MethodGet, Route: "/api/guard/cloud"},
 		{
 			Path: "guard cloud set", Short: "Save the cloud guard settings (pass -q dry_run=1 to preview)", Method: http.MethodPut, Route: "/api/guard/cloud",
@@ -147,10 +148,14 @@ func init() {
 			Path: "guard prompt probe", Short: "Probe the prompt guard hook (every tool, or one)", Method: http.MethodPost, Route: "/api/guard/prompt/probe",
 			Fields: []dashField{{Flag: "tool", JSON: "tool"}},
 		},
+
+		// Settings > Process.
 		{Path: "process capture estimate", Short: "Estimate capture cost for proposed settings (-q key=value per setting)", Method: http.MethodGet, Route: "/api/process/capture/estimate"},
 		{Path: "process capture enable", Short: "Turn process capture on (-q dry_run=1 to preview)", Method: http.MethodPost, Route: "/api/process/enable-capture", Destructive: true},
 		{Path: "process etw status", Short: "Show the Windows ETW provider status", Method: http.MethodGet, Route: "/api/process/etw/status"},
 		{Path: "process etw register", Short: "Register the Windows ETW provider (elevation prompt)", Method: http.MethodPost, Route: "/api/process/etw/register", Destructive: true},
+
+		// Routing page.
 		{Path: "routing ledger", Short: "Show the routing apply ledger", Method: http.MethodGet, Route: "/api/routing/apply/ledger", Fields: []dashField{{Flag: "limit", JSON: "limit", Kind: "int"}}},
 		{
 			Path: "routing revert", Short: "Revert a routing apply", Method: http.MethodPost, Route: "/api/routing/apply/revert",
@@ -159,6 +164,8 @@ func init() {
 		},
 		{Path: "routing health", Short: "Show per-model error rates (Routing overview)", Method: http.MethodGet, Route: "/api/routing/health"},
 		{Path: "routing tiers", Short: "Show the routing tier table", Method: http.MethodGet, Route: "/api/routing/tiers"},
+
+		// Terminals > sandbox refusals: allow offers.
 		{
 			Path: "sandbox refusal-offers", Short: "List the allow offers for sandbox refusals", Method: http.MethodGet, Route: "/api/sandbox/refusals/allow",
 			Fields: []dashField{{Flag: "run", JSON: "run_id"}, {Flag: "project", JSON: "project"}, {Flag: "before", JSON: "before", Kind: "int"}, {Flag: "limit", JSON: "limit", Kind: "int"}},

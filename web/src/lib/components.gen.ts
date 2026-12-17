@@ -256,6 +256,12 @@ export const PAGE_ROUTES: readonly PageRoute[] = [
     Page: lazy(() => import("@/pages/Requests").then((m) => ({ default: m.RequestsPage }))),
   },
   {
+    navId: "approvals",
+    path: "approvals",
+    component: "core",
+    Page: lazy(() => import("@/pages/Approvals").then((m) => ({ default: m.ApprovalsPage }))),
+  },
+  {
     navId: "licenses",
     path: "licenses",
     component: "core",
@@ -328,6 +334,7 @@ export const NAV_COMPONENTS: Readonly<Record<string, string>> = {
   privacy: "core",
   messages: "org.client",
   requests: "org.client",
+  approvals: "core",
   licenses: "core",
   settings: "core",
   remote: "remote",
@@ -357,3 +364,7 @@ export const SANDBOX_REFUSALS_CARD: LazyExoticComponent<typeof import("@/compone
 /** SandboxesTab from @/components/SandboxesTab (component terminals.sandbox), or null when this build does not compile it. */
 export const SANDBOXES_TAB: LazyExoticComponent<typeof import("@/components/SandboxesTab").SandboxesTab> | null =
   lazy(() => import("@/components/SandboxesTab").then((m) => ({ default: m.SandboxesTab })));
+
+/** SandboxRunReturn from @/components/SandboxRunReturn (component terminals.sandbox), or null when this build does not compile it. */
+export const SANDBOX_RUN_RETURN: LazyExoticComponent<typeof import("@/components/SandboxRunReturn").SandboxRunReturn> | null =
+  lazy(() => import("@/components/SandboxRunReturn").then((m) => ({ default: m.SandboxRunReturn })));

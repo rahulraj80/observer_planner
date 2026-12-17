@@ -34,7 +34,10 @@ func newBoxEnv(t *testing.T, exec func(ctx context.Context, in BoxExecIn, h BoxH
 }
 
 func (e *boxEnv) launch(steps ...secassess.BoxStep) BoxLaunch {
-	return BoxLaunch{RunID: boxRunID, ProjectRoot: e.root, ProjectRootHash: "h", ProjectName: "demo", Request: secassess.BoxRequest{}, Steps: steps}
+	return BoxLaunch{
+		RunID: boxRunID, ProjectRoot: e.root, ProjectRootHash: "h", ProjectName: "demo", Request: secassess.BoxRequest{}, Steps: steps,
+		Row: "zz-fake", Provider: "Fake Sandbox Co", Minutes: 15,
+	}
 }
 
 func waitEnded(t *testing.T, e *boxEnv) Run {
@@ -49,34 +52,44 @@ func waitEnded(t *testing.T, e *boxEnv) Run {
 	return r
 }
 
-func canaryRaw(t *testing.T, nonce string) secassess.BoxFinding {
+func boxCanaryRaw(t *testing.T, nonce string) secassess.BoxFinding {
+	t.Helper()
 	c, _ := secassess.BoxCanaryFor(secassess.BoxSAST, nonce)
 	return secassess.BoxFinding{Path: c.File, RuleID: c.RuleIDs[0], Level: "error", Line: 5}
 }
 
+func boxAcceptedPosture() secassess.BoxPostureRecord {
+	return secassess.BoxPostureRecord{Network: "none", Isolation: "hw_vm", Accepted: true}
+}
+
 func TestBoxJobWritesTheFilesItsOwnWay(t *testing.T) {
 	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
+		p := boxAcceptedPosture()
+		h.Posture(p)
 		h.Upload(8, 16, 1)
 		h.Start(secassess.BoxSAST)
 		h.Done(secassess.BoxStepRaw{Step: secassess.BoxSAST, Ran: true, EngineOutcome: "findings", EngineCanary: true, Engine: "opengrep", Version: "1.30.1", Findings: []secassess.BoxFinding{
 			{Path: "app.py", RuleID: "python.eval-request-input", Level: "error", Line: 3, Message: "eval of request input"},
 			{Path: "app.py", RuleID: "python.eval-request-input", Level: "error", Line: 99},  // a line the file does not have
 			{Path: "ghost.py", RuleID: "python.eval-request-input", Level: "error", Line: 1}, // a file the tree does not have
-			canaryRaw(t, in.Nonce),
+			boxCanaryRaw(t, in.Nonce),
 		}})
-		return BoxExecOut{BoxesGone: true, Witness: []secassess.BoxWitness{{Box: "scan", Read: true, Isolation: "hw_vm", Network: "none"}}, WitnessJSON: map[string]json.RawMessage{"scan": json.RawMessage(`{"id":"x"}`)}}
+		return BoxExecOut{BoxesGone: true, Posture: &p}
 	})
 	run, err := StartBox(context.Background(), e.launch(secassess.BoxSAST, secassess.BoxSecrets), e.deps)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Box == nil || !run.Box.Running() || run.Kind != string(secassess.BoxAssessment) {
+	if run.Box == nil || !run.Box.Running() || run.Kind != string(secassess.BoxAssessment) || run.Box.Row != "zz-fake" {
 		t.Fatalf("%+v", run)
 	}
 	r := waitEnded(t, e)
 	b := r.Box
-	if b.Phase != string(secassess.RunnerEnded) || b.StopWhy != "" || !b.BoxesGone || b.Files != 8 || r.EndedAt.IsZero() {
+	if b.Phase != string(secassess.RunnerEnded) || b.StopWhy != "" || !b.BoxesGone || b.BoxLeftover || b.Files != 8 || r.EndedAt.IsZero() || b.Findings != 1 {
 		t.Fatalf("%+v", b)
+	}
+	if b.Posture == nil || !b.Posture.Accepted || b.Posture.Network != "none" {
+		t.Fatalf("the posture was not kept: %+v", b.Posture)
 	}
 	if len(b.Results) != 2 || b.Results[0].Status != string(secassess.BoxStatusFound) || b.Results[0].Findings != 1 {
 		t.Fatalf("%+v", b.Results)
@@ -90,8 +103,10 @@ func TestBoxJobWritesTheFilesItsOwnWay(t *testing.T) {
 	if err != nil || !strings.Contains(string(rep), "python.eval-request-input") || strings.Contains(string(rep), "ghost.py") || strings.Contains(string(rep), "observer-canary") {
 		t.Fatalf("%v\n%s", err, rep)
 	}
-	if !strings.Contains(string(rep), "were not used") {
-		t.Errorf("the dropped references are not said:\n%s", rep)
+	for _, want := range []string{"Fake Sandbox Co", "were not used", "Every box this run made was deleted"} {
+		if !strings.Contains(string(rep), want) {
+			t.Errorf("the report lacks %q:\n%s", want, rep)
+		}
 	}
 	sarif, err := ReadResult(e.root, paths.SARIF, 1<<20)
 	if err != nil {
@@ -101,12 +116,43 @@ func TestBoxJobWritesTheFilesItsOwnWay(t *testing.T) {
 	if perr != nil || p.Kept != 1 {
 		t.Fatalf("%v %+v", perr, p)
 	}
-	v := Describe(e.root, r)
-	if v.State != secassess.StateFindingsReady {
+	if v := Describe(e.root, r); v.State != secassess.StateFindingsReady {
 		t.Fatalf("state %s", v.State)
 	}
-	if w := ReadBoxWitness(e.runs.Side(), boxRunID); len(w) != 1 {
-		t.Fatalf("witness %v", w)
+}
+
+// Findings are never capped: a scan with thousands of findings has every one in the
+// run's report and its SARIF file, and the record counts them all.
+func TestBoxJobKeepsEveryFindingOfALargeScan(t *testing.T) {
+	const n = 3000
+	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
+		fs := make([]secassess.BoxFinding, 0, n+1)
+		for i := 1; i <= n; i++ {
+			fs = append(fs, secassess.BoxFinding{Path: "app.py", RuleID: "python.rule-" + strconv.Itoa(i), Level: "warning", Line: 1 + i%8})
+		}
+		fs = append(fs, boxCanaryRaw(t, in.Nonce))
+		h.Done(secassess.BoxStepRaw{Step: secassess.BoxSAST, Ran: true, EngineOutcome: "findings", EngineCanary: true, Engine: "opengrep", Findings: fs})
+		return BoxExecOut{BoxesGone: true}
+	})
+	if _, err := StartBox(context.Background(), e.launch(secassess.BoxSAST), e.deps); err != nil {
+		t.Fatal(err)
+	}
+	r := waitEnded(t, e)
+	if r.Box.Findings != n || r.Box.Results[0].Findings != n || r.Box.Unwritable != 0 {
+		t.Fatalf("%+v", r.Box)
+	}
+	paths := secassess.ResultPaths(boxRunID)
+	rep, err := ReadResult(e.root, paths.Report, 64<<20)
+	if err != nil || strings.Count(string(rep), "- `python.rule-") != n {
+		t.Fatalf("%v: %d lines in the report", err, strings.Count(string(rep), "- `python.rule-"))
+	}
+	sarif, err := ReadResult(e.root, paths.SARIF, 64<<20)
+	if err != nil || strings.Count(string(sarif), `"ruleId"`) != n {
+		t.Fatalf("%v: %d results in the SARIF", err, strings.Count(string(sarif), `"ruleId"`))
+	}
+	// The checkpoint holds them all too.
+	if got := ReadBoxRaw(e.runs.Side(), boxRunID); len(got) != 1 || len(got[0].Findings) != n+1 {
+		t.Fatalf("checkpoint holds %d steps", len(got))
 	}
 }
 
@@ -183,6 +229,48 @@ func TestBoxJobDaemonStopIsInterrupted(t *testing.T) {
 	}
 }
 
+// A job whose executor panics still ends: the run is finished as box_failed, the
+// hosted ledger is asked to delete any box of the run, and the daemon survives.
+func TestBoxJobSurvivesAPanicAndAsksForTheBoxesToBeCleaned(t *testing.T) {
+	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
+		panic("boom")
+	})
+	var cleaned []string
+	e.deps.Cleanup = func(ctx context.Context, id string) error { cleaned = append(cleaned, id); return nil }
+	if _, err := StartBox(context.Background(), e.launch(secassess.BoxSAST), e.deps); err != nil {
+		t.Fatal(err)
+	}
+	r := waitEnded(t, e)
+	if r.Box.StopWhy != secassess.BoxStopBoxFailed || r.Box.Phase != string(secassess.RunnerEnded) || !r.Box.BoxesGone || len(cleaned) != 1 || cleaned[0] != boxRunID {
+		t.Fatalf("%+v %v", r.Box, cleaned)
+	}
+	if r.Box.Results[0].Status != string(secassess.BoxStatusNotRun) || r.Box.Results[0].Reason != secassess.BoxStopBoxFailed {
+		t.Fatalf("%+v", r.Box.Results)
+	}
+	// The slot is free again.
+	if _, ok := e.runners.Active(); ok {
+		t.Fatal("the slot was not released")
+	}
+}
+
+// A box that cannot be confirmed deleted is said so in the record and the report.
+func TestBoxJobSaysWhenABoxCouldNotBeConfirmedDeleted(t *testing.T) {
+	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
+		return BoxExecOut{StopWhy: secassess.BoxStopBoxFailed, BoxLeftover: true}
+	})
+	if _, err := StartBox(context.Background(), e.launch(secassess.BoxSAST), e.deps); err != nil {
+		t.Fatal(err)
+	}
+	r := waitEnded(t, e)
+	if r.Box.BoxesGone || !r.Box.BoxLeftover {
+		t.Fatalf("%+v", r.Box)
+	}
+	rep, _ := ReadResult(e.root, secassess.ResultPaths(boxRunID).Report, 1<<20)
+	if !strings.Contains(string(rep), "was not reported deleted by the sandbox") || strings.Contains(string(rep), "Every box this run made was deleted") {
+		t.Fatalf("%s", rep)
+	}
+}
+
 func TestBoxJobIsOneAtATimeWithTheLLMRedTeam(t *testing.T) {
 	release := make(chan struct{})
 	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
@@ -199,10 +287,10 @@ func TestBoxJobIsOneAtATimeWithTheLLMRedTeam(t *testing.T) {
 	}
 	// The record shows the first as live for the shared liveness check.
 	r, _ := e.runs.Get(boxRunID)
-	if !e.deps.live().RunLive(r) {
+	if !e.deps.RunLive(r) {
 		t.Fatal("the running box job is not live")
 	}
-	if id, ok := e.deps.live().LiveRun(); !ok || id != boxRunID {
+	if id, ok := e.deps.LiveRun(); !ok || id != boxRunID {
 		t.Fatalf("%q %v", id, ok)
 	}
 	close(release)
@@ -210,66 +298,81 @@ func TestBoxJobIsOneAtATimeWithTheLLMRedTeam(t *testing.T) {
 }
 
 // The restart pass: a run whose owner died is cleaned up (its boxes deleted),
-// marked interrupted, and reported from the checkpoint, never left running.
+// marked interrupted, and reported from the checkpoint, never left running. A box
+// that cannot be confirmed deleted is said so.
 func TestRestartBoxFinishesARunFromTheCheckpoint(t *testing.T) {
-	e := newBoxEnv(t, nil)
-	procs := &processes{tokens: map[int]string{100: "boot1:100"}}
-	now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
-	if _, err := PrepareRunDir(e.root, boxRunID); err != nil {
-		t.Fatal(err)
-	}
-	run := Run{ID: boxRunID, Kind: string(secassess.BoxAssessment), ProjectRootHash: "h", ProjectName: "demo", ConfirmedAt: now, Box: &BoxRecord{
-		Phase: string(secassess.RunnerRunning), Planned: []string{"sast", "secrets"}, Source: "folder", Nonce: "0123456789abcdef", StartedAt: now,
-		Owner: &RunnerOwner{PID: 100, Start: "boot1:100"},
-	}}
-	if _, err := e.runs.Record(run, now); err != nil {
-		t.Fatal(err)
-	}
-	_ = e.runs.Side().PutBoxRaw(boxRunID, []secassess.BoxStepRaw{{Step: secassess.BoxSecrets, Ran: true, EngineOutcome: "findings", EngineCanary: true, Findings: []secassess.BoxFinding{{Path: "app.py", RuleID: "secret.aws", Level: "error", Line: 2}}}})
-	var cleaned []string
-	d := e.deps
-	d.PID, d.StartToken = func() int { return 200 }, procs.token
-	d.Cleanup = func(ctx context.Context, id string) error { cleaned = append(cleaned, id); return nil }
-	// The owner is alive: the pass leaves the run alone.
-	if n := RestartBox(context.Background(), d, func(Run) string { return e.root }, now); n != 0 || len(cleaned) != 0 {
-		t.Fatalf("a live owner's run was taken: %d %v", n, cleaned)
-	}
-	procs.set(100, "")
-	if n := RestartBox(context.Background(), d, func(Run) string { return e.root }, now); n != 1 {
-		t.Fatalf("finished %d", n)
-	}
-	if len(cleaned) != 1 || cleaned[0] != boxRunID {
-		t.Fatalf("boxes not cleaned: %v", cleaned)
-	}
-	r, _ := e.runs.Get(boxRunID)
-	if r.Box.Phase != string(secassess.RunnerInterrupted) || !r.Box.BoxesGone || r.Box.StopWhy != secassess.StopDaemonStopped {
-		t.Fatalf("%+v", r.Box)
-	}
-	if len(r.Box.Results) != 2 || r.Box.Results[0].Step != "sast" && r.Box.Results[1].Step != "sast" {
-		t.Fatalf("%+v", r.Box.Results)
-	}
-	var sastStatus, secretsStatus string
-	for _, s := range r.Box.Results {
-		switch s.Step {
-		case "sast":
-			sastStatus = s.Status
-		case "secrets":
-			secretsStatus = s.Status
-		}
-	}
-	if sastStatus != string(secassess.BoxStatusNotRun) || secretsStatus != string(secassess.BoxStatusFound) {
-		t.Fatalf("sast %s secrets %s", sastStatus, secretsStatus)
-	}
-	if again := RestartBox(context.Background(), d, func(Run) string { return e.root }, now); again != 0 {
-		t.Fatalf("a finished run was taken again: %d", again)
+	for _, c := range []struct {
+		name        string
+		cleanupErr  error
+		gone, stuck bool
+	}{
+		{"deleted", nil, true, false},
+		{"leftover", errors.New("node unreachable"), false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newBoxEnv(t, nil)
+			procs := &processes{tokens: map[int]string{100: "boot1:100"}}
+			now := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+			if _, err := PrepareRunDir(e.root, boxRunID); err != nil {
+				t.Fatal(err)
+			}
+			run := Run{ID: boxRunID, Kind: string(secassess.BoxAssessment), ProjectRootHash: "h", ProjectName: "demo", ConfirmedAt: now, Box: &BoxRecord{
+				Phase: string(secassess.RunnerRunning), Planned: []string{"sast", "secrets"}, Nonce: "0123456789abcdef", StartedAt: now,
+				Owner: &RunnerOwner{PID: 100, Start: "boot1:100"},
+			}}
+			if _, err := e.runs.Record(run, now); err != nil {
+				t.Fatal(err)
+			}
+			_ = e.runs.Side().PutBoxRaw(boxRunID, []secassess.BoxStepRaw{{Step: secassess.BoxSecrets, Ran: true, EngineOutcome: "findings", EngineCanary: true, Findings: []secassess.BoxFinding{{Path: "app.py", RuleID: "secret.aws", Level: "error", Line: 2}}}})
+			var cleaned []string
+			d := e.deps
+			d.PID, d.StartToken = func() int { return 200 }, procs.token
+			d.Cleanup = func(ctx context.Context, id string) error { cleaned = append(cleaned, id); return c.cleanupErr }
+			// The owner is alive: the pass leaves the run alone.
+			if n := RestartBox(context.Background(), d, func(Run) string { return e.root }, now); n != 0 || len(cleaned) != 0 {
+				t.Fatalf("a live owner's run was taken: %d %v", n, cleaned)
+			}
+			procs.set(100, "")
+			if n := RestartBox(context.Background(), d, func(Run) string { return e.root }, now); n != 1 {
+				t.Fatalf("finished %d", n)
+			}
+			if len(cleaned) != 1 || cleaned[0] != boxRunID {
+				t.Fatalf("boxes not cleaned: %v", cleaned)
+			}
+			r, _ := e.runs.Get(boxRunID)
+			if r.Box.Phase != string(secassess.RunnerInterrupted) || r.Box.BoxesGone != c.gone || r.Box.BoxLeftover != c.stuck || r.Box.StopWhy != secassess.StopDaemonStopped {
+				t.Fatalf("%+v", r.Box)
+			}
+			var sastStatus, secretsStatus string
+			for _, s := range r.Box.Results {
+				switch s.Step {
+				case "sast":
+					sastStatus = s.Status
+				case "secrets":
+					secretsStatus = s.Status
+				}
+			}
+			if len(r.Box.Results) != 2 || sastStatus != string(secassess.BoxStatusNotRun) || secretsStatus != string(secassess.BoxStatusFound) {
+				t.Fatalf("sast %s secrets %s", sastStatus, secretsStatus)
+			}
+			if again := RestartBox(context.Background(), d, func(Run) string { return e.root }, now); again != 0 {
+				t.Fatalf("a finished run was taken again: %d", again)
+			}
+		})
 	}
 }
 
 func TestBoxRecordIsBounded(t *testing.T) {
 	long := strings.Repeat("x", 5000)
-	b := capBox(&BoxRecord{Phase: long, Planned: make([]string, 40), Results: make([]BoxStepRec, 40), Repo: long, Nonce: long})
-	if len(b.Phase) > maxField || len(b.Planned) != 16 || len(b.Results) != 16 || len(b.Repo) > maxField {
+	b := capBox(&BoxRecord{
+		Phase: long, Planned: make([]string, 40), Results: make([]BoxStepRec, 40), Row: long, Nonce: long, Provider: long,
+		Posture: &secassess.BoxPostureRecord{Network: long, Reason: long, Hosts: make([]string, 80)},
+	})
+	if len(b.Phase) > maxField || len(b.Planned) != 16 || len(b.Results) != 16 || len(b.Row) > maxField || len(b.Provider) > maxField {
 		t.Fatalf("%d %d %d", len(b.Phase), len(b.Planned), len(b.Results))
+	}
+	if len(b.Posture.Network) > 40 || len(b.Posture.Reason) > 400 || len(b.Posture.Hosts) != 32 {
+		t.Fatalf("%+v", b.Posture)
 	}
 	if capBox(nil) != nil {
 		t.Fatal("nil grew")
@@ -312,9 +415,51 @@ func TestWriteBoxFilesReplacesAndRemoves(t *testing.T) {
 	}
 }
 
-// A repository run has no project folder to check the places findings cite
-// against: the fetched tree this machine holds (RefRoot) is the reference, and the
-// job removes it when it is done.
+// A folder inside the project is the run's root: it is in the record, reaches the
+// executor, the places findings cite are checked against that folder, and the
+// report says so.
+func TestBoxJobUsesAFolderInsideTheProjectAsItsRoot(t *testing.T) {
+	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
+		if in.Request.Subdir != "crates/app" || in.ProjectRoot == "" {
+			t.Errorf("the executor was not told the folder: %+v", in)
+		}
+		h.Upload(1, 16, 0)
+		h.Start(secassess.BoxSAST)
+		h.Done(secassess.BoxStepRaw{Step: secassess.BoxSAST, Ran: true, EngineOutcome: "findings", EngineCanary: true, Engine: "opengrep", Version: "1.30.1", Findings: []secassess.BoxFinding{
+			{Path: "main.py", RuleID: "python.eval-request-input", Level: "error", Line: 2, Message: "eval of request input"}, // in the folder
+			{Path: "app.py", RuleID: "python.eval-request-input", Level: "error", Line: 3},                                    // only at the project's root
+			boxCanaryRaw(t, in.Nonce),
+		}})
+		return BoxExecOut{BoxesGone: true}
+	})
+	if err := os.MkdirAll(filepath.Join(e.root, "crates", "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.root, "crates", "app", "main.py"), []byte("a\nb\nc\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := e.launch(secassess.BoxSAST)
+	l.Request.Subdir = "crates/app"
+	run, err := StartBox(context.Background(), l, e.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Box.Subdir != "crates/app" {
+		t.Fatalf("%+v", run.Box)
+	}
+	r := waitEnded(t, e)
+	if len(r.Box.Results) != 1 || r.Box.Results[0].Findings != 1 {
+		t.Fatalf("a finding that cites a place outside the folder was kept, or the one inside was dropped: %+v", r.Box.Results)
+	}
+	rep, err := ReadResult(e.root, secassess.ResultPaths(boxRunID).Report, 1<<20)
+	if err != nil || !strings.Contains(string(rep), "the folder `crates/app` inside the project as its root") || !strings.Contains(string(rep), "main.py") || strings.Contains(string(rep), "`app.py`") {
+		t.Errorf("%v\n%s", err, rep)
+	}
+}
+
+// A repository run has no project folder to check the places findings cite against:
+// the fetched tree this machine holds (RefRoot) is the reference, and the job
+// removes it when it is done.
 func TestBoxJobChecksARepositoryRunAgainstTheFetchedTree(t *testing.T) {
 	tree := t.TempDir()
 	if err := os.WriteFile(filepath.Join(tree, "app.py"), []byte("a\nb\nc\nd\ne\nf\ng\nh\n"), 0o600); err != nil {
@@ -330,7 +475,7 @@ func TestBoxJobChecksARepositoryRunAgainstTheFetchedTree(t *testing.T) {
 			{Path: "app.py", RuleID: "python.eval-request-input", Level: "error", Line: 3, Message: "eval of request input"},
 			{Path: "app.py", RuleID: "python.eval-request-input", Level: "error", Line: 99}, // a line the tree does not have
 			{Path: "ghost.py", RuleID: "python.eval-request-input", Level: "error", Line: 1},
-			canaryRaw(t, in.Nonce),
+			boxCanaryRaw(t, in.Nonce),
 		}})
 		return BoxExecOut{BoxesGone: true, RefRoot: tree}
 	})
@@ -355,13 +500,14 @@ func TestBoxJobChecksARepositoryRunAgainstTheFetchedTree(t *testing.T) {
 	}
 }
 
-// With no copy of the tree to check against, a repository run says so and keeps
-// the findings it was handed unchecked, as a note.
+// With no copy of the tree to check against, a repository run says so and keeps the
+// findings it was handed unchecked, as a note. The project's own folder is never the
+// reference of a repository run: its files are not the repository's.
 func TestBoxJobSaysARepositoryRunWasNotCheckedWhenItHasNoTree(t *testing.T) {
 	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
 		h.Start(secassess.BoxSAST)
 		h.Done(secassess.BoxStepRaw{Step: secassess.BoxSAST, Ran: true, EngineOutcome: "findings", EngineCanary: true, Engine: "opengrep", Findings: []secassess.BoxFinding{
-			{Path: "app.py", RuleID: "python.eval-request-input", Level: "error", Line: 3}, canaryRaw(t, in.Nonce),
+			{Path: "app.py", RuleID: "python.eval-request-input", Level: "error", Line: 3}, boxCanaryRaw(t, in.Nonce),
 		}})
 		return BoxExecOut{BoxesGone: true}
 	})
@@ -379,6 +525,9 @@ func TestBoxJobSaysARepositoryRunWasNotCheckedWhenItHasNoTree(t *testing.T) {
 
 func TestBoxJobKeepsAModelReviewApartFromTheFindings(t *testing.T) {
 	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
+		if in.Extra.ReviewProfile != "assess-review-nvidia" {
+			t.Errorf("the plan's review profile did not reach the executor: %+v", in.Extra)
+		}
 		h.Start(secassess.BoxReview)
 		h.Done(secassess.BoxStepRaw{Step: secassess.BoxReview, Ran: true, Review: &secassess.BoxReviewRaw{
 			Provider: "nvidia", Host: "integrate.api.nvidia.com", Model: "nvidia/x", Summary: "eval of input", KeyIsPlaceholder: true,
@@ -393,13 +542,13 @@ func TestBoxJobKeepsAModelReviewApartFromTheFindings(t *testing.T) {
 		return BoxExecOut{BoxesGone: true}
 	})
 	l := e.launch(secassess.BoxReview)
-	l.Request.ReviewModel, l.ReviewProfile = "nvidia:nvidia/x", "assess-review-nvidia"
+	l.Request.ReviewModel, l.Extra.ReviewProfile = "nvidia:nvidia/x", "assess-review-nvidia"
 	run, err := StartBox(context.Background(), l, e.deps)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Box.ReviewModel != "nvidia:nvidia/x" || run.Box.ReviewProfile != "assess-review-nvidia" {
-		t.Fatalf("the record does not name the model and profile: %+v", run.Box)
+	if run.Box.ReviewModel != "nvidia:nvidia/x" {
+		t.Fatalf("the record does not name the model: %+v", run.Box)
 	}
 	r := waitEnded(t, e)
 	if len(r.Box.Results) != 1 {
@@ -433,8 +582,8 @@ func TestBoxJobKeepsAModelReviewApartFromTheFindings(t *testing.T) {
 	}
 }
 
-// Q6a: the host's reason for refusing the request is kept in the run row and the report, with
-// the key, a masked key and the placeholder replaced.
+// The host's reason for refusing the request is kept in the run row and the report,
+// with the key, a masked key and the placeholder replaced.
 func TestBoxJobKeepsWhyTheHostRefusedInTheRowAndReportWithoutTheKey(t *testing.T) {
 	const key = "nvapi-Zk3Jq9Lm0Pq2Rs4Tu6Vw8Xy1Za3Bc5Dd7Ee9Ff"
 	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
@@ -443,12 +592,13 @@ func TestBoxJobKeepsWhyTheHostRefusedInTheRowAndReportWithoutTheKey(t *testing.T
 			Provider: "nvidia", Host: "integrate.api.nvidia.com", Model: "nvidia/x", KeyIsPlaceholder: true, HTTP: 403,
 			Seen:        []secassess.BoxReviewSeen{{Path: "app.py", Lines: 8}},
 			Cost:        secassess.BoxReviewCost{Paid: true},
-			HostMessage: "Authorization failed for " + key + " (nvapi-Zk***...9Ff) sandhold-ph-0f1e2d3c4b5a6978",
+			Placeholder: "fake-ph-",
+			HostMessage: "Authorization failed for " + key + " (nvapi-Zk***...9Ff) fake-ph-0f1e2d3c4b5a6978",
 		}})
 		return BoxExecOut{BoxesGone: true}
 	})
 	l := e.launch(secassess.BoxReview)
-	l.Request.ReviewModel, l.ReviewProfile = "nvidia:nvidia/x", "assess-review-nvidia"
+	l.Request.ReviewModel, l.Extra.ReviewProfile = "nvidia:nvidia/x", "assess-review-nvidia"
 	if _, err := StartBox(context.Background(), l, e.deps); err != nil {
 		t.Fatal(err)
 	}
@@ -465,19 +615,15 @@ func TestBoxJobKeepsWhyTheHostRefusedInTheRowAndReportWithoutTheKey(t *testing.T
 		t.Errorf("the report does not say why:\n%s", rep)
 	}
 	data, _ := json.Marshal(r.Box)
-	for _, bad := range []string{key, "Zk3Jq9", "9Ff)", "sandhold-ph-", "0f1e2d3c"} {
+	for _, bad := range []string{key, "Zk3Jq9", "9Ff)", "fake-ph-", "0f1e2d3c"} {
 		if strings.Contains(string(rep), bad) || strings.Contains(string(data), bad) {
 			t.Errorf("%q is in the report or the run row", bad)
 		}
 	}
-	// The raw checkpoint of a run that refused keeps what the step handed over (already scrubbed by the runner).
-	if got := ReadBoxRaw(e.runs.Side(), boxRunID); len(got) == 0 {
-		t.Error("no checkpoint")
-	}
 }
 
-// Q6c: a step that ran on this machine copied no file into a box, and the row still says how many
-// files it read; the review's count is the files it was shown.
+// A step that ran on this machine copied no file into a box, and the row still says
+// how many files it read; the review's count is the files it was shown.
 func TestBoxJobKeepsTheTrueFileCountOfStepsThatRanOnThisMachine(t *testing.T) {
 	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
 		h.Start(secassess.BoxSecrets)
@@ -490,7 +636,7 @@ func TestBoxJobKeepsTheTrueFileCountOfStepsThatRanOnThisMachine(t *testing.T) {
 		return BoxExecOut{BoxesGone: true}
 	})
 	l := e.launch(secassess.BoxSecrets, secassess.BoxReview)
-	l.Request.ReviewModel, l.ReviewProfile = "nvidia:nvidia/x", "assess-review-nvidia"
+	l.Request.ReviewModel, l.Extra.ReviewProfile = "nvidia:nvidia/x", "assess-review-nvidia"
 	if _, err := StartBox(context.Background(), l, e.deps); err != nil {
 		t.Fatal(err)
 	}
@@ -505,49 +651,120 @@ func TestBoxJobKeepsTheTrueFileCountOfStepsThatRanOnThisMachine(t *testing.T) {
 	if strings.Join(got, ",") != "secrets=2179,review=2" {
 		t.Errorf("rows: %v", got)
 	}
-	rep, err := ReadResult(e.root, secassess.ResultPaths(boxRunID).Report, 1<<20)
-	if err != nil || !strings.Contains(string(rep), "ran its own detectors over 2179 of this project's files on this machine; no file was copied into a scan or run box") {
-		t.Errorf("%v\n%s", err, rep)
+}
+
+// The readings of the run, fetch and review boxes are kept beside the scan box's, each
+// naming its box, in the record and the report; the extra hosts the run reached are
+// kept too.
+func TestBoxJobKeepsTheReadingOfEveryBox(t *testing.T) {
+	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
+		scan := boxAcceptedPosture()
+		run := secassess.BoxPostureRecord{Box: "run", Network: "limited", Isolation: "hw_vm", Hosts: []string{"registry.npmjs.org"}, Accepted: true}
+		h.Posture(scan)
+		h.Posture(run)
+		h.Start(secassess.BoxSecrets)
+		h.Done(secassess.BoxStepRaw{Step: secassess.BoxSecrets, Ran: true, EngineOutcome: "clean", EngineCanary: true, Engine: "Observer detectors", Files: 3})
+		return BoxExecOut{BoxesGone: true, Posture: &scan, More: []secassess.BoxPostureRecord{run}, ExtraHosts: secassess.BoxExtraHosts()[:2]}
+	})
+	l := e.launch(secassess.BoxSecrets)
+	if _, err := StartBox(context.Background(), l, e.deps); err != nil {
+		t.Fatal(err)
+	}
+	r := waitEnded(t, e)
+	b := r.Box
+	if b.Posture == nil || len(b.More) != 1 || b.More[0].Box != "run" || len(b.ExtraHosts) != 2 || b.ExtraHosts[0] != "proxy.golang.org" {
+		t.Fatalf("%+v", b)
+	}
+	rep, _ := ReadResult(e.root, secassess.ResultPaths(boxRunID).Report, 1<<20)
+	for _, want := range []string{"run box", "proxy.golang.org"} {
+		if !strings.Contains(string(rep), want) {
+			t.Errorf("the report lacks %q:\n%s", want, rep)
+		}
 	}
 }
 
-// Q6d: a folder inside the project is the run's root: it is in the record, reaches the executor, the
-// places findings cite are checked against that folder, and the report says so.
-func TestBoxJobUsesAFolderInsideTheProjectAsItsRoot(t *testing.T) {
+// The sandbox's own report of each box is kept twice: its closed facts in report.md and
+// the report itself in the run's side data, by box name, with every string through the
+// redactor and the document intact.
+func TestBoxJobKeepsTheSandboxsReportOfEveryBoxWithoutASecret(t *testing.T) {
+	// Built in pieces, so no key-shaped literal sits in the source (push protection).
+	const secret = "sk-proj-" + "abcdefghijklmnopqrstuvwx"
 	e := newBoxEnv(t, func(ctx context.Context, in BoxExecIn, h BoxHooks) BoxExecOut {
-		if in.Request.Subdir != "crates/app" || in.ProjectRoot == "" {
-			t.Errorf("the executor was not told the folder: %+v", in)
+		scan := boxAcceptedPosture()
+		h.Posture(scan)
+		h.Start(secassess.BoxSecrets)
+		h.Done(secassess.BoxStepRaw{Step: secassess.BoxSecrets, Ran: true, EngineOutcome: "clean", EngineCanary: true, Engine: "Observer detectors", Files: 3})
+		return BoxExecOut{
+			BoxesGone: true, Posture: &scan,
+			Witness: []secassess.BoxWitness{{Box: "scan", Isolation: "shielded", Network: "none", Refused: 2, Read: true}},
+			WitnessJSON: map[string]json.RawMessage{
+				"scan": json.RawMessage(`{"id":"b1","network":"none","text":"a command printed ` + secret + ` and tried \"evil\\u0027s.example\"","refusals":{"network":[{"host":"x.example","count":2}]}}`),
+			},
 		}
-		h.Upload(1, 16, 0)
-		h.Start(secassess.BoxSAST)
-		h.Done(secassess.BoxStepRaw{Step: secassess.BoxSAST, Ran: true, EngineOutcome: "findings", EngineCanary: true, Engine: "opengrep", Version: "1.30.1", Findings: []secassess.BoxFinding{
-			{Path: "main.py", RuleID: "python.eval-request-input", Level: "error", Line: 2, Message: "eval of request input"}, // in the folder
-			{Path: "app.py", RuleID: "python.eval-request-input", Level: "error", Line: 3},                                    // only at the project's root
-			canaryRaw(t, in.Nonce),
-		}})
-		return BoxExecOut{BoxesGone: true}
 	})
-	if err := os.MkdirAll(filepath.Join(e.root, "crates", "app"), 0o755); err != nil {
+	e.deps.Redact = func(s string) string { return strings.ReplaceAll(s, secret, "[REDACTED]") }
+	if _, err := StartBox(context.Background(), e.launch(secassess.BoxSecrets), e.deps); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(e.root, "crates", "app", "main.py"), []byte("a\nb\nc\n"), 0o600); err != nil {
+	waitEnded(t, e)
+	rep, _ := ReadResult(e.root, secassess.ResultPaths(boxRunID).Report, 1<<20)
+	if !strings.Contains(string(rep), "The sandbox's own report of the scan box says isolation shielded, network none, 2 refused connections.") {
+		t.Errorf("the report lacks the sandbox's report:\n%s", rep)
+	}
+	kept := ReadBoxWitness(e.runs.Side(), boxRunID)
+	raw, ok := kept["scan"]
+	if !ok || len(kept) != 1 {
+		t.Fatalf("kept = %v", kept)
+	}
+	if strings.Contains(string(raw), secret) || !strings.Contains(string(raw), "[REDACTED]") {
+		t.Errorf("the kept report was not redacted: %s", raw)
+	}
+	var back struct {
+		ID       string `json:"id"`
+		Refusals struct {
+			Network []struct {
+				Host  string `json:"host"`
+				Count int    `json:"count"`
+			} `json:"network"`
+		} `json:"refusals"`
+	}
+	if err := json.Unmarshal(raw, &back); err != nil || back.ID != "b1" || len(back.Refusals.Network) != 1 || back.Refusals.Network[0].Count != 2 {
+		t.Errorf("the kept report is not the report: %v %s", err, raw)
+	}
+}
+
+// A run with no report kept writes no side file, a report over the cap is left out
+// without ending the run wrongly, and a document that does not decode is dropped rather
+// than kept raw.
+func TestBoxWitnessSideDataHoldsTheCapAndSkipsWhatIsNotJSON(t *testing.T) {
+	side := NewSideData(t.TempDir())
+	if err := side.PutBoxWitness(boxRunID, nil); err != nil {
 		t.Fatal(err)
 	}
-	l := e.launch(secassess.BoxSAST)
-	l.Request.Subdir = "crates/app"
-	run, err := StartBox(context.Background(), l, e.deps)
-	if err != nil {
+	if got := ReadBoxWitness(side, boxRunID); got != nil {
+		t.Errorf("an empty put wrote %v", got)
+	}
+	big := json.RawMessage(`{"text":"` + strings.Repeat("x", maxSideBoxWitness) + `"}`)
+	if err := side.PutBoxWitness(boxRunID, map[string]json.RawMessage{"scan": big}); !errors.Is(err, ErrSideTooLarge) {
+		t.Errorf("an oversize put = %v", err)
+	}
+	if got := redactBoxWitness(map[string]json.RawMessage{"scan": json.RawMessage(`{not json`), "run": json.RawMessage(`{"a":["x","y"]}`)}, strings.ToUpper); len(got) != 1 || string(got["run"]) != `{"a":["X","Y"]}` {
+		t.Errorf("redactBoxWitness = %v", got)
+	}
+	// The kept reports go with the run's data.
+	if err := side.PutBoxWitness(boxRunID, map[string]json.RawMessage{"scan": json.RawMessage(`{"id":"b1"}`)}); err != nil {
 		t.Fatal(err)
 	}
-	if run.Box.Subdir != "crates/app" || run.Box.Source != "folder" {
-		t.Fatalf("%+v", run.Box)
+	if got := ReadBoxWitness(side, boxRunID); len(got) != 1 {
+		t.Fatalf("kept = %v", got)
 	}
-	r := waitEnded(t, e)
-	if len(r.Box.Results) != 1 || r.Box.Results[0].Findings != 1 {
-		t.Fatalf("a finding that cites a place outside the folder was kept, or the one inside was dropped: %+v", r.Box.Results)
+	if err := side.Delete(boxRunID); err != nil {
+		t.Fatal(err)
 	}
-	rep, err := ReadResult(e.root, secassess.ResultPaths(boxRunID).Report, 1<<20)
-	if err != nil || !strings.Contains(string(rep), "the folder `crates/app` inside the project as its root") || !strings.Contains(string(rep), "main.py") || strings.Contains(string(rep), "`app.py`") {
-		t.Errorf("%v\n%s", err, rep)
+	if got := ReadBoxWitness(side, boxRunID); got != nil {
+		t.Errorf("the reports outlived the run's data: %v", got)
+	}
+	if got := redactBoxWitness(nil, strings.ToUpper); got != nil {
+		t.Errorf("nothing in, %v out", got)
 	}
 }

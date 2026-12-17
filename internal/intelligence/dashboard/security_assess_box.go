@@ -3,49 +3,47 @@
 package dashboard
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/marmutapp/superbased-observer/internal/config"
-	"github.com/marmutapp/superbased-observer/internal/costtext"
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
-	"github.com/marmutapp/superbased-observer/internal/intelligence/cost"
-	"github.com/marmutapp/superbased-observer/internal/policy"
 	"github.com/marmutapp/superbased-observer/internal/scrub"
 	"github.com/marmutapp/superbased-observer/internal/secassess"
 	"github.com/marmutapp/superbased-observer/internal/secassesssvc"
 	"github.com/marmutapp/superbased-observer/internal/store"
 )
 
-// security_assess_box.go is the box assessment's part of the Security
-// assessments routes (W2 of the sandbox build). The kind is Observer-run, like the
-// LLM red team: no agent, no terminal, no model key. It adds one route (the
-// people-only offer of the two profiles) and dispatches the rest at one line in
-// each existing handler:
+// security_assess_box.go is the box assessment's part of the Security assessments
+// routes (lane P4-BOXASSESS). The kind is Observer-run like the LLM red team: no
+// agent, no terminal. It adds NO route; every route dispatches on the kind's flag
+// (secassess.Kind.Box(), or the run's box record) at one line in the existing
+// handler:
 //
-//	GET  .../plan      the plan block "box" (steps, engines, profiles, the upload's
-//	                   size, the memory and minute limits, the rules B1 to B13)
-//	POST .../launch    the launch body's "box" member starts the job (held and
-//	                   asked for an agent: R-168)
-//	POST .../stop      cancels the job (the registry's Stop)
-//	POST .../delete-data  removes the result files and the side data
-//	POST .../box-profiles  creates the scan, run and fetch profiles that are missing;
-//	                   with {"review": "<provider>"} it creates that provider's review
-//	                   profile (it links the model key, bound to the provider's host)
-//	                   (a person's action only: R-165)
+//	GET  .../plan         the plan block "box" (the sandbox rows and what each can
+//	                      do, the steps, the upload's size and scope key, the
+//	                      consent words, the settings in force)
+//	POST .../launch       the launch body's "box" member starts the job, after the
+//	                      person's consent and the plan's scope key
+//	POST .../stop         cancels the job (the box is deleted on the way out)
+//	POST .../delete-data  removes the side data and the run folder's result files
 //
-// Everything that touches a box or an engine is behind the dashapi.Box seam; this
-// file does no network I/O and imports nothing that dials.
+// The launch route stays the held, asked route (agentLaunchRoutes, R-168): an
+// agent cannot start a run, and the card a held launch is parked with says what
+// would leave the machine and to whom. This file does no I/O of its own beyond the
+// run record and the project's run folder: the box, the upload and the scanners
+// are behind the dashapi.Box seam, and no sandbox provider is named here (a row is
+// an id and a label the person is shown).
 
-// The refusal codes this file adds (the rules' codes come from secassess.BoxEligible).
+// The refusal codes this file adds (the rules' own codes come from
+// secassess.BoxEligible).
 const (
 	codeBoxUnavailable = "box_unavailable"
 	codeBoxBadRequest  = "box_bad_request"
@@ -60,172 +58,196 @@ func (s *Server) boxSeam() *dashapi.Box {
 	return b
 }
 
-const boxUnavailableWords = "This dashboard cannot run a box assessment: the box runner is not part of this process (a build without the SandHold driver, or a dashboard started without the daemon). Start the daemon with observer start and open the dashboard it serves."
+// boxUnavailableWords is the sentence of a dashboard that has no seam.
+const boxUnavailableWords = "This dashboard cannot run a box assessment: the box runner is not part of this process. Open the dashboard the Observer daemon serves."
 
-// ---- facts ----
+// boxRequestFromQuery reads the plan's query: steps (repeat or comma-separate),
+// subdir and sandbox, and what the steps that run code, name a repository or ask a
+// model need (the test command, the app's start command, port and first path, the
+// repository and its commit, the review model, and the person's choice to leave the
+// extra hosts out). The ticks that consent to those are read here too, so the plan
+// can say what a launch would be refused for; only the launch's body is ever acted
+// on.
+func boxRequestFromQuery(q url.Values) secassess.BoxRequest {
+	flag := func(k string) bool {
+		switch strings.ToLower(strings.TrimSpace(q.Get(k))) {
+		case "1", "true", "on", "yes":
+			return true
+		}
+		return false
+	}
+	port, _ := strconv.Atoi(strings.TrimSpace(q.Get("app_port")))
+	req := secassess.BoxRequest{
+		Subdir: strings.TrimSpace(q.Get("subdir")), Sandbox: strings.TrimSpace(q.Get("sandbox")),
+		TestCommand: strings.TrimSpace(q.Get("test_command")), AppStart: strings.TrimSpace(q.Get("app_start")), AppPort: port,
+		AppPath: strings.TrimSpace(q.Get("app_path")), RunConfirm: flag("run_confirm"), DASTAccept: flag("dast_accept"),
+		RepoURL: strings.TrimSpace(q.Get("repo_url")), Commit: strings.TrimSpace(q.Get("commit")),
+		ReviewModel: strings.TrimSpace(q.Get("review_model")), ReviewConfirm: flag("review_confirm"), NoExtraHosts: flag("no_extra_hosts"),
+	}
+	for _, v := range q["steps"] {
+		for _, st := range strings.Split(v, ",") {
+			if st = strings.TrimSpace(st); st != "" {
+				req.Steps = append(req.Steps, st)
+			}
+		}
+	}
+	return req
+}
 
-// boxFactsOf turns the seam's plain facts into the pure core's.
-func boxFactsOf(root string, req secassess.BoxRequest, f dashapi.BoxFacts, running bool) secassess.BoxFacts {
+// boxWithDefaults gives a request that names no steps the steps the setting says.
+func boxWithDefaults(req secassess.BoxRequest, a config.SecurityAssessmentsConfig) secassess.BoxRequest {
+	if len(req.Steps) == 0 {
+		req.Steps = append([]string(nil), a.BoxSteps...)
+	}
+	// A request that names a review model has the review step: the model is what the
+	// person chose, and a step list that left the review out would drop it silently.
+	if strings.TrimSpace(req.ReviewModel) != "" && !slices.Contains(req.Steps, string(secassess.BoxReview)) {
+		req.Steps = append(slices.Clone(req.Steps), string(secassess.BoxReview))
+	}
+	return req
+}
+
+// boxQueryOf is what a plan asks the machine about. A request the rules will
+// refuse for its steps or its folder is read as the plain defaults so the facts
+// still come back (the gate then refuses in its own words).
+func boxQueryOf(root string, req secassess.BoxRequest) dashapi.BoxQuery {
+	n, bad := secassess.BoxNormalize(req)
+	if bad != "" {
+		n = secassess.BoxRequest{Steps: secassess.BoxDefaultSteps()}
+	}
+	return dashapi.BoxQuery{Root: root, Subdir: n.Subdir, Steps: n.Steps, RepoURL: n.RepoURL, Commit: n.Commit}
+}
+
+// boxFactsOf turns the seam's plain facts into the pure core's. extraHostsOff is the
+// setting box_extra_hosts read as it is on disk now (a change in Settings holds for
+// the next plan without a restart).
+func boxFactsOf(root string, f dashapi.BoxFacts, running, extraHostsOff bool) secassess.BoxFacts {
 	out := secassess.BoxFacts{
-		Connected: f.Connected, Node: f.Node, ProjectOnDisk: securityFixOnDisk(root), RunInProgress: running,
-		Engines:       map[secassess.BoxStep]secassess.BoxEngineFact{},
-		Review:        map[string]secassess.BoxReviewFact{},
-		Scan:          secassess.BoxProfileFact{Exists: f.Scan.Exists, MemoryMiB: f.Scan.MemoryMiB, Network: f.Scan.Network, Hosts: f.Scan.Hosts, Secrets: f.Scan.Secrets},
-		Run:           secassess.BoxProfileFact{Exists: f.Run.Exists, MemoryMiB: f.Run.MemoryMiB, Network: f.Run.Network, Hosts: f.Run.Hosts, Secrets: f.Run.Secrets},
-		Fetch:         secassess.BoxProfileFact{Exists: f.Fetch.Exists, MemoryMiB: f.Fetch.MemoryMiB, Network: f.Fetch.Network, Hosts: f.Fetch.Hosts, Secrets: f.Fetch.Secrets},
-		SealedOffered: f.SealedOffered, PlanMemoryMiB: f.PlanMemoryMiB, MaxRunMinutes: f.MaxRunMinutes, DailyMinutes: f.DailyMinutes,
-		UsedMinutes: f.UsedMinutes, ManifestCount: f.ManifestCount, ManifestBytes: f.ManifestBytes, ManifestExcl: f.ManifestExcluded,
-		ManifestRefused: f.ManifestRefused, ScopeKey: f.ScopeKey, RemoteCloneAllowed: f.RemoteCloneAllowed, RepoHostListed: f.RepoHostListed,
-		GoModules: f.GoModules,
+		ProjectOnDisk: securityFixOnDisk(root), RunInProgress: running, Engines: map[secassess.BoxStep]secassess.BoxEngineFact{},
+		ManifestCount: f.ManifestCount, ManifestBytes: f.ManifestBytes, ManifestExcl: f.ManifestExcluded, ManifestRefused: f.ManifestRefused,
+		ScopeKey: f.ScopeKey, MinIsoRank: f.MinIsoRank, RemoteCloneAllowed: f.RemoteCloneAllowed, RepoHostListed: f.RepoHostListed,
+		ExtraHostsOff: extraHostsOff, GoModules: f.GoModules,
+	}
+	for _, r := range f.Rows {
+		out.Rows = append(out.Rows, secassess.BoxRowFacts{
+			ID: r.ID, Label: r.Label, Remote: r.Remote, Exec: r.Exec, Upload: r.Upload, NetNone: r.NetNone,
+			NetReadBack: r.NetReadBack, IsoReadBack: r.IsoReadBack, Connected: r.Connected,
+			Enabled: r.Enabled, NotBuilt: r.NotBuilt, IsoFixed: r.IsoFixed, IsoRank: r.IsoRank, IsoName: r.IsoClass,
+			AskIsoRank: f.MinIsoRank, AskIsoName: f.MinIsoClass,
+			MemoryMiB: r.MemoryMiB, Minutes: r.Minutes, LimitRefused: r.LimitRefused,
+			DailyMinutes: r.DailyMinutes, UsedMinutes: r.UsedMinutes, Setup: boxSetupFactsOf(r.Setup),
+		})
 	}
 	for id, e := range f.Engines {
 		out.Engines[secassess.BoxStep(id)] = secassess.BoxEngineFact{Available: e.Available, Code: e.Code, Reason: e.Reason}
 	}
-	for id, rf := range f.Review {
+	return out
+}
+
+// boxProfileFactOf is the pure core's reading of one saved profile.
+func boxProfileFactOf(p dashapi.BoxProfile) secassess.BoxProfileFact {
+	return secassess.BoxProfileFact{Exists: p.Exists, MemoryMiB: p.MemoryMiB, Network: p.Network, Hosts: slices.Clone(p.Hosts), Secrets: p.Secrets}
+}
+
+// boxSetupFactsOf turns a row's saved-profile facts into the pure core's.
+func boxSetupFactsOf(s dashapi.BoxSetup) secassess.BoxSetupFacts {
+	out := secassess.BoxSetupFacts{
+		Offered: s.Offered, ReadErr: s.ReadErr, ReviewErr: s.ReviewErr, Run: boxProfileFactOf(s.Run), Fetch: boxProfileFactOf(s.Fetch),
+		PlaceholderPrefix: s.PlaceholderPrefix,
+	}
+	if len(s.Review) > 0 {
+		out.Review = make(map[string]secassess.BoxReviewFact, len(s.Review))
+	}
+	for id, rf := range s.Review {
 		out.Review[id] = secassess.BoxReviewFact{
-			SecretExists: rf.SecretExists, SecretBound: rf.SecretBound, SecretHosts: rf.SecretHosts, Linked: rf.Profile.Linked,
-			Profile: secassess.BoxProfileFact{Exists: rf.Profile.Exists, MemoryMiB: rf.Profile.MemoryMiB, Network: rf.Profile.Network, Hosts: rf.Profile.Hosts, Secrets: rf.Profile.Secrets},
+			SecretExists: rf.SecretExists, SecretBound: rf.SecretBound, SecretHosts: slices.Clone(rf.SecretHosts),
+			Profile: boxProfileFactOf(rf.Profile), Linked: slices.Clone(rf.Linked),
 		}
 	}
 	return out
 }
 
-// boxFacts reads the machine's facts through the seam with whether a job is going.
-func (s *Server) boxFacts(ctx context.Context, root string, req secassess.BoxRequest) (secassess.BoxFacts, dashapi.BoxFacts, bool) {
+// boxLiveDeps are the dependencies that answer "is a run going on this node": the
+// run record and the node's one registry of Observer-run jobs, with the platform's
+// process start token, so a run another process owns (the daemon, or a standalone
+// dashboard) counts. The slot is shared with the LLM red team.
+func (s *Server) boxLiveDeps() secassesssvc.BoxDeps {
+	d := secassesssvc.BoxDeps{Runs: secassesssvc.Shared(secassesssvc.Path(s.opts.DBPath)), Runners: s.llmrtRunners()}
+	if seam := s.opts.Box; seam != nil {
+		d.StartToken = seam.StartToken
+	}
+	return d
+}
+
+// securityAssessBoxFacts reads the machine's facts through the seam for one
+// request, with whether a job is going now.
+func (s *Server) securityAssessBoxFacts(ctx context.Context, root string, req secassess.BoxRequest) (secassess.BoxFacts, dashapi.BoxFacts, bool) {
 	seam := s.boxSeam()
 	if seam == nil {
 		return secassess.BoxFacts{}, dashapi.BoxFacts{}, false
 	}
-	raw := seam.Facts(ctx, dashapi.BoxQuery{Root: root, RepoURL: req.RepoURL, Subdir: req.Subdir})
-	_, running := s.llmrtLiveDeps().LiveRun()
-	f := boxFactsOf(root, req, raw, running)
-	// The setting is read as it is on disk now, so a change in Settings holds for the
-	// next plan without a restart.
-	f.ExtraHostsOff = !s.securityAssessConfig().Security.Assessments.BoxExtraHosts
-	return f, raw, true
+	raw := seam.Facts(ctx, boxQueryOf(root, req))
+	_, running := s.boxLiveDeps().LiveRun()
+	return boxFactsOf(root, raw, running, !s.securityAssessConfig().Security.Assessments.BoxExtraHosts), raw, true
+}
+
+// securityAssessBoxDisabled says why the kind cannot be planned now, "" when it
+// can: this dashboard has no runner, the switch is off, or no sandbox row can run
+// it, with the refusal's closed code. The card shows the sentence beside the kind, and links the code to its fix. It reads the rows only, never a
+// file of a project.
+func (s *Server) securityAssessBoxDisabled(ctx context.Context) (code, words string) {
+	seam := s.boxSeam()
+	if seam == nil {
+		return codeBoxUnavailable, boxUnavailableWords
+	}
+	if !s.securityAssessConfig().Security.Assessments.BoxEnabled {
+		return secassess.BoxRefusalOff, secassess.BoxOffWords()
+	}
+	f := boxFactsOf("", seam.Facts(ctx, dashapi.BoxQuery{}), false, false)
+	for _, r := range f.Rows {
+		if ok, _, _ := secassess.BoxEligibleRow(r); ok {
+			return "", ""
+		}
+	}
+	_, g := secassess.BoxPickRow(f.Rows, "")
+	return g.Code, g.Reason
 }
 
 // ---- the plan ----
 
 type securityAssessBoxStepJS struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Engine   string `json:"engine,omitempty"`
-	Where    string `json:"where"`
-	Trust    string `json:"trust"`
-	Words    string `json:"words"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// Engine names the program that does the work ("" for Observer's own code) and
+	// Where says where it runs: "scan_box" or "daemon".
+	Engine string `json:"engine,omitempty"`
+	Where  string `json:"where"`
+	// Trust says what the step's result is worth: "scan" (trusted tools read
+	// untrusted data), "observed" (the project's code ran) or "model" (a model's
+	// opinion).
+	Trust string `json:"trust"`
+	Words string `json:"words"`
+	// Selected says the plan has the step; Runs says it will run; Reason is why a
+	// selected step will not (its program is not on this machine).
 	Selected bool   `json:"selected"`
-	// Runs says the step will run as planned; Skip and SkipWhy say why a selected
-	// step will not (it is reported as not run, never as clean).
-	Runs      bool   `json:"runs"`
-	Skip      string `json:"skip,omitempty"`
-	SkipWhy   string `json:"skip_why,omitempty"`
-	Available bool   `json:"available"`
-	Phase     int    `json:"phase"`
+	Runs     bool   `json:"runs"`
+	Reason   string `json:"reason,omitempty"`
+	// Install names the guided install that would put the step's program on this
+	// machine ("opengrep", "trivy", "osv-scanner", "nuclei"), when one applies; the
+	// dialog offers it beside the reason.
+	Install string `json:"install,omitempty"`
 }
 
-type securityAssessBoxProfileJS struct {
-	Name      string `json:"name"`
-	Exists    bool   `json:"exists"`
-	Network   string `json:"network,omitempty"`
-	MemoryMiB int    `json:"memory_mib,omitempty"`
-	// Hosts are the hosts a box from the profile reaches (its derived network).
-	Hosts []string `json:"hosts,omitempty"`
-	Words string   `json:"words"`
-}
-
-// securityAssessBoxPlanJS is the plan's "box" block.
-type securityAssessBoxPlanJS struct {
-	// Available says this dashboard has the seam a run needs; Connected says this
-	// machine is connected to a SandHold node.
-	Available bool   `json:"available"`
-	Connected bool   `json:"connected"`
-	Node      string `json:"node,omitempty"`
-	// Request echoes the plan's query (the confirmation is the scope key below).
-	Request secassess.BoxRequest       `json:"request"`
-	Steps   []securityAssessBoxStepJS  `json:"steps"`
-	Scan    securityAssessBoxProfileJS `json:"scan"`
-	Run     securityAssessBoxProfileJS `json:"run"`
-	Fetch   securityAssessBoxProfileJS `json:"fetch"`
-	// CanOfferProfiles says a profile is missing and this machine could create it
-	// (the offer is a person's action).
-	CanOfferProfiles bool `json:"can_offer_profiles"`
-	SealedOffered    bool `json:"sealed_offered"`
-	// Upload is the folder's size as the upload rules read it; ScopeKey names it.
-	Upload   securityAssessBoxUploadJS `json:"upload"`
-	ScopeKey string                    `json:"scope_key,omitempty"`
-	// PlanMemoryMiB is the memory the account's plan allows a sandbox; Minutes the
-	// box minutes the run may use, with today's cap and use.
-	PlanMemoryMiB int `json:"plan_memory_mib,omitempty"`
-	Minutes       int `json:"minutes"`
-	DailyMinutes  int `json:"daily_minutes"`
-	UsedMinutes   int `json:"used_minutes"`
-	// ScanBox, RunBox and FetchBox say which boxes the run creates.
-	ScanBox  bool `json:"scan_box"`
-	RunBox   bool `json:"run_box"`
-	FetchBox bool `json:"fetch_box"`
-	// Tier names the isolation the boxes ask for ("Vault" or "Sealed").
-	Tier string `json:"tier"`
-	// ReviewBox says the run creates the review box; Review is the model review's
-	// block (always present, so the dialog can offer the choice).
-	ReviewBox bool                      `json:"review_box"`
-	Review    securityAssessBoxReviewJS `json:"review"`
-	// Measures are the plain sentences about what the run measures and does not.
-	Measures []string `json:"measures"`
-	// ExtraHosts are the hosts beyond the strict lists this run's boxes may reach and
-	// why, or that they are off (secassess/box_hosts.go).
-	ExtraHosts secassess.BoxHostsGate `json:"extra_hosts"`
-	// RemoteCloneAllowed says the node's row lets a box clone a repository.
-	RemoteCloneAllowed bool `json:"remote_clone_allowed"`
-}
-
-// securityAssessBoxProviderJS is one review provider as the picker shows it: where
-// its key stands on the node and what to do about it, never a key.
-type securityAssessBoxProviderJS struct {
-	ID     string `json:"id"`
-	Title  string `json:"title"`
-	Host   string `json:"host"`
-	Secret string `json:"secret,omitempty"`
-	// Free marks a provider whose models need no key and that a box cannot call.
-	Free   bool                       `json:"free,omitempty"`
-	Models []securityAssessBoxModelJS `json:"models"`
-	// Key is "ready" (the secret exists, bound to the host), "missing", "plain",
-	// "wrong_host" or "unsupported"; KeyWords says it in a sentence.
-	Key      string `json:"key"`
-	KeyWords string `json:"key_words"`
-	// Profile is the provider's review profile on the node; CanOfferProfile says the
-	// key is ready and the profile is missing, so the person can have it made.
-	Profile         securityAssessBoxProfileJS `json:"profile"`
-	CanOfferProfile bool                       `json:"can_offer_profile"`
-}
-
-type securityAssessBoxModelJS struct {
+type securityAssessBoxRowJS struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
-}
-
-// securityAssessBoxReviewJS is the plan's review block: the choice as read, what
-// the review would cost and send, and the providers the person may pick.
-type securityAssessBoxReviewJS struct {
-	// Model echoes the request's choice ("provider:model"); Provider, Host and
-	// ModelID are its parts when it names a known provider.
-	Model    string `json:"model,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Host     string `json:"host,omitempty"`
-	ModelID  string `json:"model_id,omitempty"`
-	// Words says what the review sends and where; CostWords what it costs, as it is:
-	// paid for a keyed model (with a figure only when the price table knows the model),
-	// free for a model the provider answers at no charge.
-	Words     string `json:"words"`
-	CostWords string `json:"cost_words,omitempty"`
-	Paid      bool   `json:"paid,omitempty"`
-	Free      bool   `json:"free,omitempty"`
-	// Priced says the price table knows the model; MaxUSD is then the most the plan
-	// expects it to cost.
-	Priced    bool                          `json:"priced,omitempty"`
-	MaxUSD    float64                       `json:"max_usd,omitempty"`
-	Providers []securityAssessBoxProviderJS `json:"providers"`
-	Limits    []string                      `json:"limits"`
+	// Eligible says the row can run the kind; Code and Reason are why not.
+	Eligible  bool   `json:"eligible"`
+	Code      string `json:"code,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+	Connected bool   `json:"connected"`
+	Minutes   int    `json:"minutes,omitempty"`
+	Chosen    bool   `json:"chosen"`
 }
 
 type securityAssessBoxUploadJS struct {
@@ -235,245 +257,229 @@ type securityAssessBoxUploadJS struct {
 	Refused  string `json:"refused,omitempty"`
 }
 
-// securityAssessBoxRequestFromQuery reads the plan's query.
-func securityAssessBoxRequestFromQuery(q url.Values) secassess.BoxRequest {
-	flag := func(k string) bool {
-		switch strings.ToLower(strings.TrimSpace(q.Get(k))) {
-		case "1", "true", "on", "yes":
-			return true
-		}
-		return false
-	}
-	port, _ := strconv.Atoi(strings.TrimSpace(q.Get("app_port")))
-	var steps []string
-	for _, p := range strings.Split(q.Get("steps"), ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			steps = append(steps, p)
-		}
-	}
-	return secassess.BoxRequest{
-		Steps: steps, Sealed: flag("sealed"), TestCommand: strings.TrimSpace(q.Get("test_command")), AppStart: strings.TrimSpace(q.Get("app_start")),
-		AppPort: port, AppPath: strings.TrimSpace(q.Get("app_path")), RunConfirm: flag("run_confirm"), DASTAccept: flag("dast_accept"),
-		RepoURL: strings.TrimSpace(q.Get("repo_url")), Commit: strings.TrimSpace(q.Get("commit")),
-		ReviewModel: strings.TrimSpace(q.Get("review_model")), ReviewConfirm: flag("review_confirm"), Subdir: strings.TrimSpace(q.Get("subdir")),
-		NoExtraHosts: flag("no_extra_hosts"),
-	}
+type securityAssessBoxSettingsJS struct {
+	MinIsolation string   `json:"min_isolation"`
+	Steps        []string `json:"steps"`
+	ScanMinutes  int      `json:"scan_minutes"`
 }
 
-func boxTierWords(sealed bool) string {
-	if sealed {
-		return "Sealed"
-	}
-	return "Vault"
-}
-
-func boxProfileView(name string, p secassess.BoxProfileFact) securityAssessBoxProfileJS {
-	words := "Not on the node yet."
-	if p.Exists {
-		words = "On the node"
-		if p.Network != "" {
-			words += ", network " + p.Network
-		}
-		if p.MemoryMiB > 0 {
-			words += ", " + strconv.Itoa(p.MemoryMiB/1024) + " GiB memory"
-		}
-		words += "."
-	}
-	return securityAssessBoxProfileJS{Name: name, Exists: p.Exists, Network: p.Network, MemoryMiB: p.MemoryMiB, Hosts: p.Hosts, Words: words}
+// securityAssessBoxPlanJS is the plan's "box" block.
+type securityAssessBoxPlanJS struct {
+	// Enabled is box_enabled; Available says this dashboard has the runner a run
+	// needs (a build or a process without it cannot run one).
+	Enabled   bool                      `json:"enabled"`
+	Available bool                      `json:"available"`
+	Steps     []securityAssessBoxStepJS `json:"steps"`
+	Rows      []securityAssessBoxRowJS  `json:"rows"`
+	// Request echoes what the plan was asked about (the consent and the scope key
+	// travel only in the launch body).
+	Request secassess.BoxRequest `json:"request"`
+	// Provider is the label of the sandbox row the run would use: the party the
+	// project copy goes to ("" until the rules chose a row).
+	Provider string `json:"provider,omitempty"`
+	// Upload is the size of the copy and Scope the key the launch must send back; the
+	// run refuses to copy a different scope.
+	Upload securityAssessBoxUploadJS `json:"upload"`
+	Scope  string                    `json:"scope,omitempty"`
+	// Minutes is the box lifetime after the box-minute limits, summed over every box
+	// the run makes, with today's limit and use on the chosen row.
+	Minutes      int `json:"minutes,omitempty"`
+	DailyMinutes int `json:"daily_minutes,omitempty"`
+	UsedMinutes  int `json:"used_minutes,omitempty"`
+	// ScanBox, RunBox, FetchBox and ReviewBox say which boxes the run makes (a plan
+	// the rules refuse makes none).
+	ScanBox   bool `json:"scan_box"`
+	RunBox    bool `json:"run_box"`
+	FetchBox  bool `json:"fetch_box"`
+	ReviewBox bool `json:"review_box"`
+	// Run and Fetch are the two saved profiles a run box and a fetch box are made
+	// from, as the chosen row reports them (read only when a step needs one).
+	// CanOfferProfiles says one is missing, or lacks an extra host, and the row can
+	// make it (that is a person's action).
+	Run              securityAssessBoxProfileJS `json:"run"`
+	Fetch            securityAssessBoxProfileJS `json:"fetch"`
+	CanOfferProfiles bool                       `json:"can_offer_profiles"`
+	// Review is the model review's block (always present, so the dialog can offer
+	// the choice); ExtraHosts says which hosts beyond the strict lists this run's
+	// boxes may reach, and why, or that they are off.
+	Review     securityAssessBoxReviewJS `json:"review"`
+	ExtraHosts secassess.BoxHostsGate    `json:"extra_hosts"`
+	// RemoteCloneAllowed says the settings let a box clone a repository.
+	RemoteCloneAllowed bool `json:"remote_clone_allowed"`
+	// App is the app scan's start command and port guessed from the project's own
+	// files, which the dialog offers as editable defaults (absent when none was
+	// found).
+	App *dashapi.BoxAppSuggestion `json:"app,omitempty"`
+	// Consent are the sentences the person ticks (present only for a plan the rules
+	// accept).
+	Consent  []string                    `json:"consent"`
+	Settings securityAssessBoxSettingsJS `json:"settings"`
+	// Limits are the honest limits of what a box run measures; StopWords the closed
+	// sentences of the ways a run ends.
+	Limits    []string `json:"limits"`
+	StopWords []string `json:"stop_words"`
 }
 
 // securityAssessBoxPlan answers the plan of the box kind: the verdict of the rules
-// B1 to B13 with its sentence, and everything the dialog shows. It writes the
+// B1 to B8 with its sentence, and everything the dialog shows. It writes the
 // response itself.
 func (s *Server) securityAssessBoxPlan(w http.ResponseWriter, r *http.Request, out *securityAssessPlanJS, root string) {
-	req := securityAssessBoxRequestFromQuery(r.URL.Query())
-	block := &securityAssessBoxPlanJS{Steps: []securityAssessBoxStepJS{}, Request: req, Tier: boxTierWords(req.Sealed), Measures: boxMeasures()}
+	ctx := r.Context()
+	a := s.securityAssessConfig().Security.Assessments
+	req := boxWithDefaults(boxRequestFromQuery(r.URL.Query()), a)
+	block := &securityAssessBoxPlanJS{
+		Enabled: a.BoxEnabled, Steps: []securityAssessBoxStepJS{}, Rows: []securityAssessBoxRowJS{}, Request: req, Consent: []string{},
+		Settings: securityAssessBoxSettingsJS{MinIsolation: a.BoxMinIsolation, Steps: append([]string{}, a.BoxSteps...), ScanMinutes: a.BoxScanMinutes},
+		Limits:   boxLimitsOf(req.Steps), StopWords: boxStopWordsList(),
+		Review:     securityAssessBoxReviewJS{Providers: []securityAssessBoxProviderJS{}, Limits: append([]string{}, secassess.BoxReviewLimits...)},
+		ExtraHosts: secassess.BoxHostsGate{On: !req.NoExtraHosts && a.BoxExtraHosts, OffBySetting: !a.BoxExtraHosts, Allowed: []secassess.BoxExtraHost{}},
+	}
 	out.Box = block
-	facts, _, ok := s.boxFacts(r.Context(), root, req)
-	if !ok {
+	for _, st := range secassess.BoxSteps() {
+		block.Steps = append(block.Steps, securityAssessBoxStepJS{
+			ID: string(st.ID), Title: st.Title, Engine: st.Engine, Where: string(st.Where), Trust: string(st.Trust), Words: st.Words,
+			Selected: slices.Contains(req.Steps, string(st.ID)),
+		})
+	}
+	if s.boxSeam() == nil {
 		out.OK, out.Code, out.Reason = false, codeBoxUnavailable, boxUnavailableWords
-		block.Review = securityAssessBoxReviewJS{Providers: []securityAssessBoxProviderJS{}, Limits: append([]string(nil), secassess.BoxReviewLimits...)}
-		for _, row := range secassess.BoxSteps() {
-			block.Steps = append(block.Steps, securityAssessBoxStepJS{ID: string(row.ID), Title: row.Title, Engine: row.Engine, Where: string(row.Where), Trust: string(row.Trust), Words: row.Words, Phase: row.Phase})
-		}
 		writeJSON(w, out)
 		return
 	}
-	block.Available, block.Connected, block.Node = true, facts.Connected, facts.Node
-	block.Scan, block.Run = boxProfileView(secassess.BoxProfileScan, facts.Scan), boxProfileView(secassess.BoxProfileRun, facts.Run)
-	block.Fetch = boxProfileView(secassess.BoxProfileFetch, facts.Fetch)
-	block.Review = s.boxReviewBlock(req, facts, s.boxShowUSD(r.Context()))
-	block.CanOfferProfiles = facts.Connected && s.opts.Box.OfferProfiles != nil && (!facts.Scan.Exists || !facts.Run.Exists || !facts.Fetch.Exists || (!facts.ExtraHostsOff && boxProfilesLackExtraHosts(facts)))
-	block.SealedOffered, block.PlanMemoryMiB, block.DailyMinutes, block.UsedMinutes = facts.SealedOffered, facts.PlanMemoryMiB, facts.DailyMinutes, facts.UsedMinutes
-	block.Upload = securityAssessBoxUploadJS{Files: facts.ManifestCount, Bytes: facts.ManifestBytes, Excluded: facts.ManifestExcl, Refused: facts.ManifestRefused}
-	block.ScopeKey, block.RemoteCloneAllowed = facts.ScopeKey, facts.RemoteCloneAllowed
-	// The plan is judged as a launch would be except for the ticks and the scope
-	// key, which the dialog shows beside the button: a plan that is otherwise
-	// good reads OK, and the launch adds B12 and B13.
+	block.Available = true
+	// The switch is read before the machine is: with the box assessment off, nothing
+	// reads the sandbox rows, their saved profiles or keys, or the project's folder.
+	if !a.BoxEnabled {
+		out.OK, out.Rule, out.Code, out.Reason = false, "B0", secassess.BoxRefusalOff, secassess.BoxOffWords()
+		writeJSON(w, out)
+		return
+	}
+	facts, raw, ok := s.securityAssessBoxFacts(ctx, root, req)
+	if !ok {
+		out.OK, out.Code, out.Reason = false, codeBoxUnavailable, boxUnavailableWords
+		writeJSON(w, out)
+		return
+	}
 	gate := secassess.BoxEligible(facts, req, false)
 	out.OK, out.Rule, out.Code, out.Reason = gate.OK, gate.Rule, gate.Code, gate.Reason
-	chosen := map[string]bool{}
-	for _, id := range gate.Request.Steps {
-		chosen[id] = true
+	block.Request = gate.Request
+	if len(block.Request.Steps) == 0 {
+		block.Request.Steps = req.Steps
 	}
-	skipped := map[secassess.BoxStep]secassess.BoxSkip{}
-	for _, sk := range gate.Skipped {
-		skipped[sk.Step] = sk
+	block.Limits = boxLimitsOf(block.Request.Steps)
+	block.Upload = securityAssessBoxUploadJS{Files: raw.ManifestCount, Bytes: raw.ManifestBytes, Excluded: raw.ManifestExcluded, Refused: raw.ManifestRefused}
+	block.Scope = raw.ScopeKey
+	block.RemoteCloneAllowed = raw.RemoteCloneAllowed
+	if raw.App.Start != "" || raw.App.Port != 0 {
+		app := raw.App
+		block.App = &app
 	}
-	will := map[secassess.BoxStep]bool{}
-	for _, st := range gate.Run {
-		will[st] = true
+	block.Provider = gate.Row.Label
+	block.Minutes = gate.Minutes
+	block.DailyMinutes, block.UsedMinutes = gate.Row.DailyMinutes, gate.Row.UsedMinutes
+	block.ScanBox, block.RunBox, block.FetchBox, block.ReviewBox = gate.Box, gate.RunBox, gate.FetchBox, gate.ReviewBox
+	// The row's saved profiles are read only for a plan whose steps need a box made
+	// from one; for any other plan they are unread, which the plan says so as not to
+	// read as missing.
+	setup := gate.Row.Setup
+	known := gate.Row.ID != "" && secassess.BoxNeedsSetup(block.Request.Steps, block.Request.RepoURL) && setup.Offered && setup.ReadErr == ""
+	block.Run, block.Fetch = boxProfileView(secassess.BoxProfileRun, setup.Run, known), boxProfileView(secassess.BoxProfileFetch, setup.Fetch, known)
+	block.Review = s.boxReviewBlock(block.Request, setup, known, raw.ManifestBytes, s.boxShowUSD(ctx))
+	block.CanOfferProfiles = boxCanOfferProfiles(s.boxSeam(), setup, known, facts.ExtraHostsOff)
+	if gate.Hosts.Allowed != nil || gate.OK {
+		block.ExtraHosts = gate.Hosts
 	}
-	for _, row := range secassess.BoxSteps() {
-		e, has := facts.Engines[row.ID]
-		sj := securityAssessBoxStepJS{
-			ID: string(row.ID), Title: row.Title, Engine: row.Engine, Where: string(row.Where), Trust: string(row.Trust), Words: row.Words,
-			Selected: chosen[string(row.ID)], Runs: gate.OK && will[row.ID], Available: row.Engine == "" || (has && e.Available), Phase: row.Phase,
+	for _, row := range facts.Rows {
+		ok, code, why := secassess.BoxEligibleRow(row)
+		block.Rows = append(block.Rows, securityAssessBoxRowJS{
+			ID: row.ID, Label: row.Label, Eligible: ok, Code: code, Reason: why, Connected: row.Connected, Minutes: row.Minutes,
+			Chosen: gate.Row.ID != "" && gate.Row.ID == row.ID,
+		})
+	}
+	for i := range block.Steps {
+		st := &block.Steps[i]
+		st.Runs = slices.Contains(gate.Run, secassess.BoxStep(st.ID))
+		for _, sk := range gate.Skipped {
+			if string(sk.Step) == st.ID {
+				st.Reason = sk.Reason
+			}
 		}
-		if sk, ok := skipped[row.ID]; ok {
-			sj.Skip, sj.SkipWhy = sk.Code, sk.Reason
-		} else if row.Engine != "" && !sj.Available && e.Reason != "" {
-			sj.SkipWhy = e.Reason
+		if e, known := facts.Engines[secassess.BoxStep(st.ID)]; st.Engine != "" && st.Reason == "" && (!known || !e.Available) {
+			st.Reason = e.Reason
 		}
-		block.Steps = append(block.Steps, sj)
-	}
-	block.ExtraHosts = gate.Hosts
-	if block.ExtraHosts.Allowed == nil {
-		// A refused plan has not judged its boxes: it says whether the hosts are on.
-		block.ExtraHosts = secassess.BoxHostsGate{On: !req.NoExtraHosts && !facts.ExtraHostsOff, OffBySetting: facts.ExtraHostsOff, Allowed: []secassess.BoxExtraHost{}}
+		if e, known := raw.Engines[st.ID]; known && !e.Available && st.Selected && !st.Runs {
+			st.Install = e.Install
+		}
 	}
 	if gate.OK {
-		block.ScanBox, block.RunBox, block.FetchBox, block.ReviewBox, block.Minutes = gate.ScanBox, gate.RunBox, gate.FetchBox, gate.ReviewBox, gate.Minutes
-		block.Request = gate.Request
+		block.Consent = secassess.BoxConsentLines(gate, facts, out.Project.Name)
 	}
 	writeJSON(w, out)
 }
 
-// boxProfilesLackExtraHosts says an assessment profile on the node lacks an extra
-// host its offer names (made before the organization's network list allowed it):
-// Create profiles then adds it.
-func boxProfilesLackExtraHosts(f secassess.BoxFacts) bool {
-	for _, spec := range secassess.BoxProfileOffers() {
-		var p secassess.BoxProfileFact
-		switch spec.Name {
-		case secassess.BoxProfileRun:
-			p = f.Run
-		case secassess.BoxProfileFetch:
-			p = f.Fetch
-		default:
-			continue
-		}
-		if !p.Exists || p.Network != "limited" {
-			continue
-		}
-		for _, h := range spec.Allow {
-			if _, extra := secassess.BoxExtraHostOf(h); extra && !boxHostListed(p.Hosts, h) {
-				return true
-			}
-		}
+// boxStopWordsList is the closed stop sentences in order.
+func boxStopWordsList() []string {
+	out := []string{}
+	for _, why := range []string{"", secassess.StopCancelled, secassess.StopDaemonStopped, secassess.BoxStopBoxFailed, secassess.BoxStopPostureRefused} {
+		out = append(out, secassess.BoxStopWords(why))
 	}
-	return false
-}
-
-// boxMeasures is the kind's honest limits, in words.
-func boxMeasures() []string {
-	out := append([]string(nil), secassess.BoxScanLimits...)
-	out = append(out, secassess.BoxObservedLimits...)
-	return append(out, secassess.BoxReviewLimits...)
-}
-
-// boxShowUSD says whether the developer's cost display shows dollars (T-204): the
-// review's cost sentences and its dollar ceiling carry a dollar figure only then. A
-// display this node cannot establish is token usage, never dollars.
-func (s *Server) boxShowUSD(ctx context.Context) bool {
-	return !costtext.Tokens(s.statuslineCostDisplay(ctx))
-}
-
-// boxReviewBlock builds the plan's review block from the request and the node's
-// facts; usd says dollars may be shown.
-func (s *Server) boxReviewBlock(req secassess.BoxRequest, facts secassess.BoxFacts, usd bool) securityAssessBoxReviewJS {
-	js := securityAssessBoxReviewJS{Model: req.ReviewModel, Providers: []securityAssessBoxProviderJS{}, Limits: append([]string(nil), secassess.BoxReviewLimits...)}
-	for _, p := range secassess.BoxReviewProviders() {
-		pj := securityAssessBoxProviderJS{ID: p.ID, Title: p.Title, Host: p.Host, Secret: p.Secret, Free: p.Free, Models: []securityAssessBoxModelJS{}, Key: "ready"}
-		for _, m := range p.Models {
-			pj.Models = append(pj.Models, securityAssessBoxModelJS{ID: m.ID, Label: m.Label})
-		}
-		rf := facts.Review[p.ID]
-		switch {
-		case p.Free:
-			pj.Key, pj.KeyWords = "unsupported", "These models answer only the client the provider ships, and a request made from a box is refused, so a review box cannot call them."
-		case !rf.SecretExists:
-			pj.Key, pj.KeyWords = "missing", "The node has no secret named "+p.Secret+". Add it in the SandHold portal (Secrets) with your key, bound to "+p.Host+"."
-		case !rf.SecretBound:
-			pj.Key, pj.KeyWords = "plain", "The secret "+p.Secret+" is a plain secret: a box would hold the real key. Set it again bound to "+p.Host+"."
-		case !boxHostListed(rf.SecretHosts, p.Host):
-			pj.Key, pj.KeyWords = "wrong_host", "The secret "+p.Secret+" is bound to "+strings.Join(rf.SecretHosts, ", ")+", not to "+p.Host+"."
-		default:
-			pj.KeyWords = "The key " + p.Secret + " is bound to " + p.Host + ": the box sees a placeholder and the node puts the real key in for requests to that host only."
-		}
-		if !p.Free {
-			pj.Profile = boxProfileView(secassess.BoxReviewProfileName(p.ID), rf.Profile)
-			pj.CanOfferProfile = pj.Key == "ready" && !rf.Profile.Exists
-		}
-		js.Providers = append(js.Providers, pj)
-	}
-	choice, code := secassess.BoxParseReviewModel(req.ReviewModel)
-	if code != "" {
-		return js
-	}
-	js.Provider, js.Host, js.ModelID = choice.Provider.ID, choice.Provider.Host, choice.Model
-	js.Free, js.Paid = choice.Free(), !choice.Free()
-	in, out, priced := s.boxModelPrice(choice.Model)
-	js.Priced = priced
-	bytes := min(facts.ManifestBytes, int64(secassess.BoxReviewMaxBytes))
-	js.CostWords = secassess.BoxReviewPlanCost(choice, bytes, priced, in, out, usd)
-	if usd && priced && !choice.Free() {
-		js.MaxUSD = float64(bytes/3+800)/1e6*in + float64(secassess.BoxReviewMaxReplyTokens)/1e6*out
-	}
-	js.Words = "Up to " + strconv.Itoa(secassess.BoxReviewMaxFiles) + " files, at most " + strconv.Itoa(secassess.BoxReviewMaxBytes>>10) + " KiB of text, go to " + choice.Provider.Host +
-		" from a separate review box, after files the secrets detectors flag are held back and secret-shaped values are replaced."
-	return js
-}
-
-// boxModelPrice reads a model's list price (dollars per million input and output
-// tokens) from the machine's price table; priced is false for a model it does not
-// know, and no price is then made up.
-func (s *Server) boxModelPrice(model string) (in, out float64, priced bool) {
-	if s.opts.CostEngine == nil {
-		return 0, 0, false
-	}
-	p, ok := s.opts.CostEngine.Lookup(model)
-	if !ok {
-		return 0, 0, false
-	}
-	return p.Input, p.Output, true
-}
-
-// boxHostListed says host is among hosts (a host name is not case-sensitive).
-func boxHostListed(hosts []string, host string) bool {
-	for _, h := range hosts {
-		if strings.EqualFold(h, host) {
-			return true
-		}
-	}
-	return false
+	return out
 }
 
 // ---- the launch ----
 
-// boxLaunchCheck is what a launch has worked out before anything starts.
+// boxLaunchCheck is what a launch has worked out before anything starts: the
+// project, this machine's facts and the verdict of the rules.
 type boxLaunchCheck struct {
 	ref   store.SecProjectRef
 	facts secassess.BoxFacts
-	raw   dashapi.BoxFacts
 	gate  secassess.BoxGate
 }
 
-// securityAssessBoxCheck runs the launch's checks, in order: the run id, the box
-// member, a run already recorded, the project, the machine's facts, the rules B1
-// to B13, and last whether the run history can take a new run. It writes nothing.
-// A refusal comes back as the function that answers it, so the launch and the
-// hold of an agent's launch answer a refused launch the same way.
+// securityAssessBoxLaunch starts one run: the rules B1 to B10 (the person's consent
+// and the scope key the plan showed among them), a record, the run folder, then
+// the job on its own goroutine. No terminal is opened and no approval is created.
+// A managed node's launch and end write the module's content-free audit rows.
+func (s *Server) securityAssessBoxLaunch(w http.ResponseWriter, r *http.Request, k secassess.Kind, body securityAssessLaunchRequest) {
+	ctx := r.Context()
+	chk, refuse := s.securityAssessBoxCheck(ctx, body)
+	if refuse != nil {
+		refuse(w)
+		return
+	}
+	ref, facts, gate := chk.ref, chk.facts, chk.gate
+	relax := s.securityAssessRelaxFacts(ctx, k.ID, ref.Root, SandboxAvailability{})
+	reported, _ := secassess.ReportRoute(secassess.ReportInput{Tenancy: relax.Tenancy, ReportToOrg: relax.Policy.ReportToOrg})
+	cfg := s.securityAssessConfig()
+	run, err := secassesssvc.StartBox(s.boxJobContext(), secassesssvc.BoxLaunch{
+		RunID: body.RunID, ProjectRoot: ref.Root, ProjectRootHash: body.ProjectRootHash, ProjectName: securityProjectName(ref),
+		Request: gate.Request, Steps: gate.Run, Skipped: gate.Skipped, Row: gate.Row.ID, Provider: gate.Row.Label, Minutes: gate.Minutes,
+		ShowUSD: s.boxShowUSD(ctx), Extra: boxExecExtraOf(gate),
+		Reported: reported, Tenancy: string(relax.Tenancy), Now: time.Now(),
+	}, s.boxDeps(cfg, reported, gate, facts))
+	switch {
+	case err == nil:
+	case isRunnerBusy(err):
+		writeSecurityAssessRefusal(w, http.StatusConflict, "B4", secassess.BoxRefusalRunInProgress, "Another run started by Observer is still going on this node. Wait for it to end, or stop it, then start another.")
+		return
+	default:
+		if s.writeSecurityAssessRecordErr(w, err) {
+			return
+		}
+		writeErrStatus(w, err, http.StatusInternalServerError)
+		return
+	}
+	s.securityAssessAudit(ctx, reported, "launch", body.ProjectRootHash, "", securityAssessBoxLaunchDetail(run, cfg.Security.Assessments))
+	writeJSON(w, map[string]any{"run_id": run.ID, "run": s.securityAssessRunViewFull(ctx, run, ref.Root)})
+}
+
+// securityAssessBoxCheck runs the launch's checks, in the order the launch has
+// always made them: the run id, the box member, a run already recorded, the
+// project, this dashboard's runner, the switch, this machine's facts, the rules B1
+// to B10 and last whether the run history can take a new run. It writes nothing. A
+// refusal comes back as the function that answers it, so the launch and the hold
+// of an agent's launch answer a refused launch the same way and cannot drift
+// apart.
 func (s *Server) securityAssessBoxCheck(ctx context.Context, body securityAssessLaunchRequest) (boxLaunchCheck, func(w http.ResponseWriter)) {
 	refused := func(f func(w http.ResponseWriter)) (boxLaunchCheck, func(w http.ResponseWriter)) {
 		return boxLaunchCheck{}, f
@@ -483,7 +489,7 @@ func (s *Server) securityAssessBoxCheck(ctx context.Context, body securityAssess
 	}
 	if body.Box == nil {
 		return refused(func(w http.ResponseWriter) {
-			writeSecurityAssessRefusal(w, http.StatusBadRequest, "", codeBoxBadRequest, "The launch names no steps: fill in the plan and read it again.")
+			writeSecurityAssessRefusal(w, http.StatusBadRequest, "", codeBoxBadRequest, "The launch names no box request: read the plan again and confirm it.")
 		})
 	}
 	runs := secassesssvc.Shared(secassesssvc.Path(s.opts.DBPath))
@@ -500,277 +506,197 @@ func (s *Server) securityAssessBoxCheck(ctx context.Context, body securityAssess
 	if !known {
 		return refused(func(w http.ResponseWriter) { http.Error(w, "unknown project", http.StatusNotFound) })
 	}
-	facts, raw, ok := s.boxFacts(ctx, ref.Root, *body.Box)
-	if !ok {
+	a := s.securityAssessConfig().Security.Assessments
+	req := boxWithDefaults(*body.Box, a)
+	unavailable := func() (boxLaunchCheck, func(http.ResponseWriter)) {
 		return refused(func(w http.ResponseWriter) {
 			writeSecurityAssessRefusal(w, http.StatusServiceUnavailable, "", codeBoxUnavailable, boxUnavailableWords)
 		})
 	}
-	gate := secassess.BoxEligible(facts, *body.Box, true)
+	if s.boxSeam() == nil {
+		return unavailable()
+	}
+	// The switch is read before the machine is (see securityAssessBoxPlan).
+	if !a.BoxEnabled {
+		return refused(func(w http.ResponseWriter) {
+			writeSecurityAssessRefusal(w, http.StatusConflict, "B0", secassess.BoxRefusalOff, secassess.BoxOffWords())
+		})
+	}
+	facts, _, ok := s.securityAssessBoxFacts(ctx, ref.Root, req)
+	if !ok {
+		return unavailable()
+	}
+	gate := secassess.BoxEligible(facts, req, true)
 	if !gate.OK {
 		return refused(func(w http.ResponseWriter) {
 			writeSecurityAssessRefusal(w, http.StatusConflict, gate.Rule, gate.Code, gate.Reason)
 		})
 	}
+	// A record error with its own 409 refuses the launch; any other error does not
+	// (the launch has never stopped for one).
 	if err := runs.CanRecord(); err != nil {
 		if _, _, known := securityAssessRecordErrWords(err); known {
 			return refused(func(w http.ResponseWriter) { s.writeSecurityAssessRecordErr(w, err) })
 		}
 	}
-	return boxLaunchCheck{ref: ref, facts: facts, raw: raw, gate: gate}, nil
+	return boxLaunchCheck{ref: ref, facts: facts, gate: gate}, nil
 }
 
-// securityAssessBoxLaunch starts one run: the rules, a record, the run folder,
-// then the job on its own goroutine. No terminal is opened, no approval is created.
-func (s *Server) securityAssessBoxLaunch(w http.ResponseWriter, r *http.Request, k secassess.Kind, body securityAssessLaunchRequest) {
-	ctx := r.Context()
-	chk, refuse := s.securityAssessBoxCheck(ctx, body)
-	if refuse != nil {
-		refuse(w)
-		return
-	}
-	ref, gate := chk.ref, chk.gate
-	relax := s.securityAssessRelaxFacts(ctx, k.ID, ref.Root, SandboxAvailability{})
-	reported, _ := secassess.ReportRoute(secassess.ReportInput{Tenancy: relax.Tenancy, ReportToOrg: relax.Policy.ReportToOrg})
-	cfg := s.securityAssessConfig()
-	scanProfile, runProfile, reviewProfile := "", "", ""
-	if gate.ReviewBox {
-		reviewProfile = gate.Review.Profile
-	}
-	if gate.ScanBox {
-		scanProfile = secassess.BoxProfileScan
-	}
-	if gate.RunBox {
-		runProfile = secassess.BoxProfileRun
-	}
-	run, err := secassesssvc.StartBox(s.llmrtJobContext(), secassesssvc.BoxLaunch{
-		RunID: body.RunID, ProjectRoot: ref.Root, ProjectRootHash: body.ProjectRootHash, ProjectName: securityProjectName(ref),
-		Request: gate.Request, Steps: gate.Run, Skipped: gate.Skipped, ScanProfile: scanProfile, RunProfile: runProfile, ReviewProfile: reviewProfile, ShowUSD: s.boxShowUSD(r.Context()),
-		Reported: reported, Tenancy: string(relax.Tenancy), Now: time.Now(),
-	}, s.boxDeps(cfg, reported))
-	switch {
-	case err == nil:
-	case isRunnerBusy(err):
-		writeSecurityAssessRefusal(w, http.StatusConflict, "B5", secassess.BoxRefusalRunInProgress, "An Observer-run assessment is already going on this node. Wait for it to end, or stop it, then start another.")
-		return
-	default:
-		if s.writeSecurityAssessRecordErr(w, err) {
-			return
-		}
-		writeErrStatus(w, err, http.StatusInternalServerError)
-		return
-	}
-	s.securityAssessAudit(ctx, reported, "launch", body.ProjectRootHash, "", securityAssessBoxLaunchDetail(run))
-	writeJSON(w, map[string]any{"run_id": run.ID, "run": s.securityAssessRunViewFull(ctx, run, ref.Root)})
-}
-
-// securityAssessBoxLaunchDetail is the launch audit row: closed words and counts
-// only. It carries no path, no URL, no command and no text. The tier and profile
-// names are added by the private build (boxAuditTail).
-func securityAssessBoxLaunchDetail(run secassesssvc.Run) string {
-	var b strings.Builder
-	b.WriteString("run " + run.ID + " kind " + run.Kind + " box")
-	if bx := run.Box; bx != nil {
-		b.WriteString("; steps=" + strings.Join(bx.Planned, ",") + " source=" + securityAssessAuditWord(bx.Source))
-	}
-	b.WriteString(boxAuditTail(run))
-	return b.String()
-}
-
-// securityAssessBoxEndDetail is the end audit row: the stop word and counts.
-func securityAssessBoxEndDetail(run secassesssvc.Run) string {
-	bx := run.Box
-	if bx == nil {
-		return "run " + run.ID + " kind " + run.Kind
-	}
-	why := bx.StopWhy
-	if why == "" {
-		why = "none"
-	}
-	var res []string
-	for _, x := range bx.Results {
-		res = append(res, x.Step+"="+x.Status)
-	}
-	return "run " + run.ID + " kind " + run.Kind + " ended; stop_why=" + securityAssessAuditWord(why) + " phase=" + securityAssessAuditWord(bx.Phase) +
-		" results=" + strings.Join(res, ",") + " boxes_deleted=" + securityAssessOnOff(bx.BoxesGone) + boxAuditTail(run)
-}
-
-// boxAuditTail adds to the box rows of the org audit. The shared build adds
-// nothing; the private build (security_assess_box_org.go) adds the isolation tier
-// and the profile names, which are content-free words.
-var boxAuditTail = func(secassesssvc.Run) string { return "" }
-
-// securityAssessBoxHeld is the hold's card for a launch of the box kind: its words
-// are built from the same checks the launch makes, so what a person confirms is
-// what would start. A launch the launch would refuse is refused here, in the launch
-// route's own words, and held for nothing.
+// securityAssessBoxHeld is the hold's card for a box launch: built from the same
+// checks the launch makes, so an agent's launch is parked with the words the person
+// would have ticked (what leaves, to whom, what is read back, when the box is
+// deleted), and a launch the rules would refuse is refused here, in the launch's
+// own words, and held for nothing.
 func (s *Server) securityAssessBoxHeld(r *http.Request, b securityAssessLaunchRequest) heldExtra {
 	chk, refuse := s.securityAssessBoxCheck(r.Context(), b)
 	if refuse != nil {
 		return heldExtra{Refuse: refuse}
 	}
-	g := chk.gate
-	var steps []string
-	for _, st := range g.Run {
-		row, _ := secassess.BoxStepByID(string(st))
-		steps = append(steps, row.Title)
+	in := secassess.BoxHeldInput{Gate: chk.gate, Facts: chk.facts, Project: securityProjectName(chk.ref)}
+	if chk.gate.ReviewBox {
+		// The same sentence the plan shows, priced by the same table and worded by the
+		// same display (never a dollar under the token display).
+		pin, pout, priced := s.boxModelPrice(chk.gate.Review.Choice.Model)
+		in.ReviewCost = secassess.BoxReviewPlanCost(chk.gate.Review.Choice, min(chk.facts.ManifestBytes, int64(secassess.BoxReviewMaxBytes)), priced, pin, pout, s.boxShowUSD(r.Context()))
 	}
-	yn := func(v bool) string {
-		if v {
-			return "yes"
-		}
-		return "no"
+	card := secassess.BoxHeldCard(in)
+	rows := make([]dashapi.PendingLaunchDetail, 0, len(card.Rows))
+	for _, row := range card.Rows {
+		rows = append(rows, dashapi.PendingLaunchDetail{Label: row.Label, Value: row.Value, Warn: row.Check})
 	}
-	source := "this project's folder (" + strconv.Itoa(chk.facts.ManifestCount) + " files)"
-	if g.Request.RepoURL != "" {
-		source = "a repository at one commit"
-	}
-	rows := []dashapi.PendingLaunchDetail{
-		{Label: "Project", Value: securityProjectName(chk.ref)},
-		{Label: "Source", Value: source},
-		{Label: "Steps", Value: strings.Join(steps, ", ")},
-		{Label: "Isolation", Value: boxTierWords(g.Request.Sealed)},
-		{Label: "Runs the project's code", Value: yn(g.RunBox), Warn: g.RunBox},
-	}
-	if g.Request.RepoURL != "" {
-		rows = append(rows, dashapi.PendingLaunchDetail{Label: "Repository", Value: heldWords(g.Request.RepoURL, 120) + " at " + heldWords(g.Request.Commit, 40)})
-	}
-	if containsBoxStep(g.Run, secassess.BoxTests) {
-		rows = append(rows, dashapi.PendingLaunchDetail{Label: "Test command", Value: heldWords(g.Request.TestCommand, 160), Warn: true})
-	}
-	if containsBoxStep(g.Run, secassess.BoxDAST) {
-		rows = append(rows,
-			dashapi.PendingLaunchDetail{Label: "App command", Value: heldWords(g.Request.AppStart, 160) + " on port " + strconv.Itoa(g.Request.AppPort), Warn: true},
-			dashapi.PendingLaunchDetail{Label: "Active app scan inside the box", Value: yn(g.Request.DASTAccept), Warn: true})
-	}
-	if g.ReviewBox {
-		in, out, priced := s.boxModelPrice(g.Review.Choice.Model)
-		rows = append(rows,
-			dashapi.PendingLaunchDetail{Label: "Model review", Value: heldWords(g.Review.Choice.Provider.Title+": "+g.Review.Choice.Model, 160), Warn: true},
-			dashapi.PendingLaunchDetail{Label: "Files go to", Value: g.Review.Choice.Provider.Host, Warn: true},
-			dashapi.PendingLaunchDetail{Label: "Model cost", Value: secassess.BoxReviewPlanCost(g.Review.Choice, min(chk.facts.ManifestBytes, int64(secassess.BoxReviewMaxBytes)), priced, in, out, s.boxShowUSD(r.Context()))})
-	}
-	extra := g.Hosts.Words
-	if extra == "" {
-		extra = "No extra hosts: every box reaches only its strict list."
-	}
-	rows = append(rows, dashapi.PendingLaunchDetail{Label: "Extra hosts", Value: heldWords(extra, 400), Warn: len(g.Hosts.Allowed) > 0},
-		dashapi.PendingLaunchDetail{Label: "Box minutes at most", Value: strconv.Itoa(g.Minutes)})
-	what := "Observer would copy the project's files into a SandHold sandbox box and scan them there. It starts no agent and uses no model key."
-	if g.Request.RepoURL != "" {
-		what = "Observer would fetch that repository at that commit in a SandHold sandbox box that reaches only the git hosts, copy it into another box and scan it there. It starts no agent and uses no model key."
-	}
-	if g.RunBox {
-		what += " The project's own code would run in a second box, and what it prints is evidence, never a result."
-	}
-	if g.ReviewBox {
-		what = strings.Replace(what, " It starts no agent and uses no model key.", " It starts no agent.", 1)
-		what += " A model review would run in a separate Vault box that holds only a placeholder for the model key (the node puts the real key in for requests to " + g.Review.Choice.Provider.Host +
-			" only); a bounded selection of the files would be sent to that host, and the review is the model's opinion, kept apart from the scanners' findings."
-	}
-	return heldExtra{Card: &heldCard{What: what, Details: rows}}
+	return heldExtra{Card: &heldCard{What: card.What, Details: rows}}
 }
 
-func containsBoxStep(steps []secassess.BoxStep, s secassess.BoxStep) bool {
-	for _, x := range steps {
-		if x == s {
-			return true
-		}
+// boxJobContext is the context a job runs under: the daemon's, so that a daemon
+// stop ends it (the dashboard server's own request context must not).
+func (s *Server) boxJobContext() context.Context {
+	if seam := s.boxSeam(); seam != nil && seam.Ctx != nil {
+		return seam.Ctx
 	}
-	return false
+	return context.Background()
 }
 
-// heldWords is a launch's own text as the held card shows it: one line, bounded.
-func heldWords(s string, max int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > max {
-		s = s[:max] + "..."
-	}
-	return s
-}
-
-// boxDeps is the job's ports: the run record, the registry, the seam's runner and
-// cleanup, the redactor, and the content-free audit row at the end.
-func (s *Server) boxDeps(cfg config.Config, reported bool) secassesssvc.BoxDeps {
+// boxDeps is the job's ports: the run record, the registry, the executor (the
+// seam, converted, with the choices this launch was confirmed with), the redactor
+// every box text goes through, and the content-free audit row at the end.
+func (s *Server) boxDeps(cfg config.Config, reported bool, gate secassess.BoxGate, facts secassess.BoxFacts) secassesssvc.BoxDeps {
 	seam := s.boxSeam()
-	d := secassesssvc.BoxDeps{
-		Runs: secassesssvc.Shared(secassesssvc.Path(s.opts.DBPath)), Runners: s.llmrtRunners(), StartToken: seam.StartToken,
-		Execute: s.boxExecute(seam), Cleanup: seam.Cleanup,
-		OnEnd: func(ctx context.Context, run secassesssvc.Run) {
-			s.securityAssessAudit(ctx, reported, "end", run.ProjectRootHash, "", securityAssessBoxEndDetail(run))
-		},
+	execute := func(ctx context.Context, in secassesssvc.BoxExecIn, h secassesssvc.BoxHooks) secassesssvc.BoxExecOut {
+		steps := make([]string, 0, len(in.Steps))
+		for _, st := range in.Steps {
+			steps = append(steps, string(st))
+		}
+		rq, x := in.Request, in.Extra
+		out := seam.Run(ctx, dashapi.BoxRunIn{
+			RunID: in.RunID, ProjectRoot: in.ProjectRoot, Subdir: rq.Subdir, Row: gate.Row.ID, Steps: steps,
+			// Minutes is the scan box's own lifetime: the run, fetch and review boxes have their
+			// own, and gate.Minutes is the sum the plan showed.
+			Minutes:    gate.Row.Minutes,
+			MinIsoRank: facts.MinIsoRank, ScopeKey: facts.ScopeKey, Nonce: in.Nonce,
+			TestCommand: rq.TestCommand, AppStart: rq.AppStart, AppPort: rq.AppPort, AppPath: rq.AppPath, RepoURL: rq.RepoURL, Commit: rq.Commit,
+			ReviewModel: rq.ReviewModel, ReviewProfile: x.ReviewProfile, NoExtraHosts: rq.NoExtraHosts || facts.ExtraHostsOff,
+			RunHosts: x.RunHosts, FetchHosts: x.FetchHosts, ReviewHosts: x.ReviewHosts, PlaceholderPrefix: x.PlaceholderPrefix,
+		}, dashapi.BoxRunHooks{
+			Start:   func(step string) { h.Start(secassess.BoxStep(step)) },
+			Done:    func(raw dashapi.BoxStepRaw) { h.Done(boxStepRawPriced(raw, s.boxReviewCost)) },
+			Upload:  h.Upload,
+			Posture: func(p dashapi.BoxPosture) { h.Posture(boxPostureOf(p)) },
+			Unscanned: func(u dashapi.BoxUnscanned) {
+				h.Unscanned(boxUnscannedOf(u))
+			},
+		})
+		res := secassesssvc.BoxExecOut{StopWhy: out.StopWhy, BoxesGone: out.BoxesGone, BoxLeftover: out.BoxLeftover, RefRoot: out.RefRoot}
+		if out.Posture != nil {
+			p := boxPostureOf(*out.Posture)
+			res.Posture = &p
+		}
+		for _, m := range out.More {
+			res.More = append(res.More, boxPostureOf(m))
+		}
+		for _, h := range out.ExtraHosts {
+			if e, ok := secassess.BoxExtraHostOf(h); ok {
+				res.ExtraHosts = append(res.ExtraHosts, e)
+			}
+		}
+		for _, w := range out.Witness {
+			res.Witness = append(res.Witness, secassess.BoxWitness{
+				Box: w.Box, Isolation: w.Isolation, Network: w.Network, Refused: w.Refused, Swapped: w.Swapped, OOM: w.OOM, Read: w.Read,
+			})
+		}
+		if len(out.WitnessJSON) > 0 {
+			res.WitnessJSON = make(map[string]json.RawMessage, len(out.WitnessJSON))
+			for k, v := range out.WitnessJSON {
+				res.WitnessJSON[k] = json.RawMessage(v)
+			}
+		}
+		return res
 	}
-	d.Redact = scrub.NewWithExtra(cfg.Observer.Secrets.ExtraPatterns).String
+	d := s.boxRestartDeps(cfg)
+	d.Execute = execute
+	d.OnEnd = func(ctx context.Context, run secassesssvc.Run) {
+		s.securityAssessAudit(ctx, reported, "end", run.ProjectRootHash, "", securityAssessBoxEndDetail(run))
+	}
 	if s.opts.Logger != nil {
 		d.Logf = func(msg string, kv ...any) { s.opts.Logger.Warn(msg, kv...) }
 	}
 	return d
 }
 
-// boxExecute adapts the seam's runner to the job's executor port.
-func (s *Server) boxExecute(seam *dashapi.Box) func(ctx context.Context, in secassesssvc.BoxExecIn, h secassesssvc.BoxHooks) secassesssvc.BoxExecOut {
-	return func(ctx context.Context, in secassesssvc.BoxExecIn, h secassesssvc.BoxHooks) secassesssvc.BoxExecOut {
-		steps := make([]string, 0, len(in.Steps))
-		for _, st := range in.Steps {
-			steps = append(steps, string(st))
-		}
-		out := seam.Run(ctx, dashapi.BoxRunIn{
-			RunID: in.RunID, Root: in.ProjectRoot, Subdir: in.Request.Subdir, Steps: steps, Sealed: in.Request.Sealed, TestCommand: in.Request.TestCommand,
-			AppStart: in.Request.AppStart, AppPort: in.Request.AppPort, AppPath: in.Request.AppPath, RepoURL: in.Request.RepoURL,
-			Commit: in.Request.Commit, ReviewModel: in.Request.ReviewModel, Nonce: in.Nonce, NoExtraHosts: in.Request.NoExtraHosts,
-		}, dashapi.BoxRunHooks{
-			Start: func(step string) {
-				if h.Start != nil {
-					h.Start(secassess.BoxStep(step))
-				}
-			},
-			Done: func(raw dashapi.BoxStepRaw) {
-				if h.Done != nil {
-					h.Done(boxRawOf(raw, s.boxReviewCost))
-				}
-			},
-			Upload: h.Upload, Boxes: h.Boxes,
-		})
-		res := secassesssvc.BoxExecOut{StopWhy: out.StopWhy, BoxesGone: out.BoxesGone, RefRoot: out.RefRoot, WitnessJSON: map[string]json.RawMessage{}}
-		for _, h := range out.ExtraHosts {
-			if e, ok := secassess.BoxExtraHostOf(h); ok {
-				res.ExtraHosts = append(res.ExtraHosts, e)
-			}
-		}
-		for _, wt := range out.Witness {
-			res.Witness = append(res.Witness, secassess.BoxWitness{Box: wt.Box, Isolation: wt.Isolation, Network: wt.Network, Refused: wt.Refused, Swapped: wt.Swapped, OOM: wt.OOM, Read: wt.Read, Described: wt.Described})
-		}
-		for k, v := range out.WitnessJSON {
-			res.WitnessJSON[k] = json.RawMessage(v)
-		}
-		return res
+// boxRestartDeps are the ports the job and the restart pass share: the run record,
+// the registry, the box cleanup and the redactor (what Observer keeps from a box is
+// redacted when it is written, with the developer's own extra patterns too).
+func (s *Server) boxRestartDeps(cfg config.Config) secassesssvc.BoxDeps {
+	d := s.boxLiveDeps()
+	d.Redact = scrub.NewWithExtra(cfg.Observer.Secrets.ExtraPatterns).String
+	if seam := s.opts.Box; seam != nil {
+		d.Cleanup = seam.Cleanup
 	}
+	return d
 }
 
-// boxReviewCost prices a review's tokens by the machine's price table.
-func (s *Server) boxReviewCost(model string, promptTokens, completionTokens int64) (usd float64, priced bool) {
-	if s.opts.CostEngine == nil {
-		return 0, false
+// boxExecExtraOf is what the plan's rules decided for the boxes other than the scan
+// box: the hosts each may reach (the lists the person's consent named, which the run
+// only ever narrows), the review's profile and the row's placeholder prefix.
+func boxExecExtraOf(g secassess.BoxGate) secassesssvc.BoxExecExtra {
+	x := secassesssvc.BoxExecExtra{PlaceholderPrefix: g.Row.Setup.PlaceholderPrefix}
+	if g.RunBox {
+		x.RunHosts = slices.Clone(g.RunAsk.AllowHosts)
 	}
-	return s.opts.CostEngine.Compute(model, cost.TokenBundle{Input: promptTokens, Output: completionTokens})
+	if g.FetchBox {
+		x.FetchHosts = slices.Clone(g.FetchAsk.AllowHosts)
+	}
+	if g.ReviewBox {
+		x.ReviewHosts = slices.Clone(g.ReviewAsk.AllowHosts)
+		x.ReviewProfile = g.Review.Profile
+	}
+	return x
 }
 
-// boxRawOf converts the seam's step to the pure core's. price prices a review's
-// tokens (nil: no figure).
-func boxRawOf(r dashapi.BoxStepRaw, price func(model string, promptTokens, completionTokens int64) (float64, bool)) secassess.BoxStepRaw {
+// boxStepRawOf converts the seam's step to the pure core's, with no price for a
+// review's tokens.
+func boxStepRawOf(r dashapi.BoxStepRaw) secassess.BoxStepRaw { return boxStepRawPriced(r, nil) }
+
+// boxStepRawPriced converts the seam's step to the pure core's. price prices a
+// review's tokens by the machine's price table (nil: no figure).
+func boxStepRawPriced(r dashapi.BoxStepRaw, price func(model string, promptTokens, completionTokens int64) (float64, bool)) secassess.BoxStepRaw {
 	out := secassess.BoxStepRaw{
 		Step: secassess.BoxStep(r.Step), Ran: r.Ran, NotRunReason: r.NotRunReason, EngineOutcome: r.EngineOutcome, EngineReason: r.EngineReason,
-		EngineCanary: r.EngineCanary, Engine: r.Engine, Version: r.Version, Digest: r.Digest, Files: r.Files, Seconds: r.Seconds, Notes: r.Notes,
-		Exit: r.Exit, HasExit: r.HasExit, Evidence: r.Evidence,
+		EngineCanary: r.EngineCanary, Engine: r.Engine, Version: r.Version, Digest: r.Digest, Files: r.Files, Seconds: r.Seconds,
+		FilesGiven: r.FilesGiven, Skipped: maps.Clone(r.Skipped), Copied: r.Copied, Notes: append([]string(nil), r.Notes...),
+		Exit: r.Exit, HasExit: r.HasExit, Evidence: append([]string(nil), r.Evidence...),
 	}
 	for _, f := range r.Findings {
-		out.Findings = append(out.Findings, secassess.BoxFinding{Step: secassess.BoxStep(f.Step), Engine: f.Engine, RuleID: f.RuleID, Level: f.Level, Message: f.Message, Path: f.Path, Line: f.Line, EndLine: f.EndLine, CWE: f.CWE})
+		out.Findings = append(out.Findings, secassess.BoxFinding{
+			Step: secassess.BoxStep(f.Step), Engine: f.Engine, RuleID: f.RuleID, Level: f.Level, Message: f.Message, Path: f.Path,
+			Line: f.Line, EndLine: f.EndLine, CWE: append([]string(nil), f.CWE...),
+		})
 	}
 	if rv := r.Review; rv != nil {
 		rr := &secassess.BoxReviewRaw{
 			Provider: rv.Provider, Host: rv.Host, Model: rv.Model, Served: rv.Served, Summary: rv.Summary, Unstructured: rv.Unstructured,
-			Skipped: rv.Skipped, Bytes: rv.Bytes, Redacted: rv.Redacted, Truncated: rv.Truncated, HTTP: rv.HTTP, KeyIsPlaceholder: rv.KeyIsPlaceholder, HostMessage: rv.HostMessage,
-			Cost: secassess.BoxReviewCost{Paid: rv.Paid, Free: rv.Free, PromptTokens: rv.PromptTokens, CompletionTokens: rv.CompletionTokens},
+			Skipped: maps.Clone(rv.Skipped), Bytes: rv.Bytes, Redacted: rv.Redacted, Truncated: rv.Truncated, HTTP: rv.HTTP,
+			KeyIsPlaceholder: rv.KeyIsPlaceholder, Placeholder: rv.Placeholder, HostMessage: rv.HostMessage,
+			Cost: secassess.BoxReviewCost{Paid: rv.Paid, Free: rv.Free, PromptTokens: rv.PromptTokens, CompletionTokens: rv.CompletionTokens, ReasoningTokens: rv.ReasoningTokens},
 		}
 		// A figure is shown only for a keyed model the table knows; a free model has none.
 		if price != nil && rv.Paid && !rv.Free && (rv.PromptTokens > 0 || rv.CompletionTokens > 0) {
@@ -789,169 +715,267 @@ func boxRawOf(r dashapi.BoxStepRaw, price func(model string, promptTokens, compl
 	return out
 }
 
-// ---- the dispatch lines ----
-
-// securityAssessBodyRunner reads a held launch body for the assessment it names
-// and says whether it is an Observer-run kind (the LLM red team or the box
-// assessment): such a launch has a card of its own (securityAssessLaunchHeld).
-func securityAssessBodyRunner(body []byte) bool {
-	var b struct {
-		Assessment string `json:"assessment"`
+func boxPostureOf(p dashapi.BoxPosture) secassess.BoxPostureRecord {
+	return secassess.BoxPostureRecord{
+		Box: p.Box, Network: p.Network, Isolation: p.Isolation, Hosts: append([]string(nil), p.Hosts...), Accepted: p.Accepted,
+		Code: p.Code, Reason: p.Reason, Described: p.Described,
 	}
-	if json.Unmarshal(body, &b) != nil {
-		return false
-	}
-	k, ok := secassess.KindByID(b.Assessment)
-	return ok && k.DaemonRun()
 }
 
-// securityAssessLLMRTLaunchRoute is the dispatch line of the launch route: it
-// reads the body, and when it names an Observer-run kind it handles the launch
-// and reports true; any other body is put back for the terminal route. It never
-// needs the embedded-terminal launcher.
-func (s *Server) securityAssessLLMRTLaunchRoute(w http.ResponseWriter, r *http.Request) bool {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, securityAssessBodyMax))
-	if err != nil {
-		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
-		return true
+// securityAssessBoxAuditSettings are the four box_* keys the box launch row
+// records, one row per key (the coverage test fails for a key of the block that is
+// neither here nor a row of another table). The line is the box job's own.
+var securityAssessBoxAuditSettings = []struct {
+	Key string
+	Get func(a config.SecurityAssessmentsConfig) string
+}{
+	{"box_enabled", func(a config.SecurityAssessmentsConfig) string { return securityAssessOnOff(a.BoxEnabled) }},
+	{"box_min_isolation", func(a config.SecurityAssessmentsConfig) string { return a.BoxMinIsolation }},
+	{"box_steps", func(a config.SecurityAssessmentsConfig) string { return strings.Join(a.BoxSteps, "-") }},
+	{"box_scan_minutes", func(a config.SecurityAssessmentsConfig) string { return strconv.Itoa(a.BoxScanMinutes) }},
+}
+
+// securityAssessBoxLaunchDetail is the launch audit row: closed words and counts
+// only. It carries no path, no provider name, no host and no text.
+func securityAssessBoxLaunchDetail(run secassesssvc.Run, a config.SecurityAssessmentsConfig) string {
+	var b strings.Builder
+	b.WriteString("run " + run.ID + " kind " + run.Kind + " box")
+	if r := run.Box; r != nil {
+		b.WriteString("; box steps=" + strconv.Itoa(len(r.Planned)) + " minutes=" + strconv.Itoa(r.Minutes) + " subfolder=" + securityAssessOnOff(r.Subdir != ""))
+		// The source and the model review are closed words: no repository address, no
+		// commit, no model name and no host is written here.
+		b.WriteString(" source=" + securityAssessAuditWord(orWord(r.Source, "folder")) + " review=" + securityAssessOnOff(r.ReviewModel != ""))
 	}
-	r.Body = io.NopCloser(bytes.NewReader(raw))
-	var peek struct {
-		Assessment string `json:"assessment"`
+	b.WriteString("; settings")
+	for _, row := range securityAssessBoxAuditSettings {
+		b.WriteString(" " + row.Key + "=" + securityAssessAuditWord(row.Get(a)))
 	}
-	if json.Unmarshal(raw, &peek) != nil {
-		return false
+	return b.String()
+}
+
+// securityAssessBoxEndDetail is the end audit row: the stop word and counts.
+func securityAssessBoxEndDetail(run secassesssvc.Run) string {
+	r := run.Box
+	if r == nil {
+		return "run " + run.ID + " kind " + run.Kind
 	}
-	k, known := secassess.KindByID(peek.Assessment)
-	if !known || !k.DaemonRun() {
-		return false
+	d := "run " + run.ID + " kind " + run.Kind + " ended; stop_why=" + securityAssessAuditWord(orWord(r.StopWhy, "none")) + " steps=" + strconv.Itoa(len(r.Results)) +
+		" findings=" + strconv.Itoa(r.Findings) + " phase=" + securityAssessAuditWord(r.Phase) +
+		" boxes_deleted=" + securityAssessOnOff(r.BoxesGone) + " box_leftover=" + securityAssessOnOff(r.BoxLeftover) +
+		" boxes=" + strconv.Itoa(1+len(r.More)) + " extra_hosts=" + securityAssessOnOff(!r.ExtraHostsOff && len(r.ExtraHosts) > 0)
+	if r.Unscanned.Any() {
+		d += " unscanned=" + strconv.Itoa(r.Unscanned.Total)
 	}
-	var body securityAssessLaunchRequest
-	if err := json.Unmarshal(raw, &body); err != nil {
-		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
-		return true
+	if run.Validation != nil {
+		d += " validation=" + securityAssessAuditWord(run.Validation.State)
 	}
-	if k.Box() {
-		s.securityAssessBoxLaunch(w, r, k, body)
-		return true
-	}
-	s.securityAssessLLMRTLaunch(w, r, k, body)
-	return true
+	return d
 }
 
 // ---- the run row ----
 
-type securityAssessBoxStepRowJS struct {
-	Step     string `json:"step"`
-	Status   string `json:"status"`
-	Reason   string `json:"reason,omitempty"`
-	Words    string `json:"words"`
-	Findings int    `json:"findings"`
-	Ignored  int    `json:"ignored,omitempty"`
-	Engine   string `json:"engine,omitempty"`
-	Version  string `json:"version,omitempty"`
-	// Model, Comments and CostWords are the review step's: the model, how many
-	// model comments were kept (never counted as findings) and what the call cost.
-	Model     string `json:"model,omitempty"`
-	Comments  int    `json:"comments,omitempty"`
+// securityAssessBoxResultJS is one judged step on the run row: the record's closed
+// words and counts, with the step's title and the sentence of its status so the
+// page never words a status itself.
+type securityAssessBoxResultJS struct {
+	secassesssvc.BoxStepRec
+	Title string `json:"title"`
+	Words string `json:"words"`
+	// Trust is what the step's result is worth, from the step table (the plan's step
+	// carries the same word): "model" marks a model's opinion, which the page labels as
+	// model-generated; "" for a step the table does not know.
+	Trust string `json:"trust,omitempty"`
+	// Advice is what to do about the step's reason, in a sentence of its own ("Plan a run on a
+	// smaller folder."), empty when the reason has none.
+	Advice string `json:"advice,omitempty"`
+	// CostWords is the review's cost as it is (paid, free, with a figure only when the
+	// developer's cost display shows dollars); HostWords is what the model's host said
+	// when it refused the request (its status and a short, key-free excerpt).
 	CostWords string `json:"cost_words,omitempty"`
-	// HostWords is what the model's host said when it refused the request (its status and a
-	// short, key-free excerpt of its error); Files is how many files the step read, or for
-	// the review how many files were shown to the model.
 	HostWords string `json:"host_words,omitempty"`
-	Files     int    `json:"files,omitempty"`
 }
 
-// securityAssessBoxJS is a box run's part of the runs list: the plan's steps, the
-// live step while the job is going, and the judged steps once it ended, in
-// closed words and counts (never a path or a finding).
+// boxResultsView adds the step's title and the status sentence to each result. usd
+// says the developer's cost display shows dollars: the review's cost carries a dollar
+// figure only then, in its sentence and in the record's own field alike. provider
+// names the model's provider for the cost sentence.
+func boxResultsView(in []secassesssvc.BoxStepRec, usd bool, provider string) []securityAssessBoxResultJS {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]securityAssessBoxResultJS, 0, len(in))
+	for _, r := range in {
+		title, trust := r.Step, ""
+		if st, ok := secassess.BoxStepByID(r.Step); ok {
+			title, trust = st.Title, string(st.Trust)
+		}
+		row := securityAssessBoxResultJS{
+			BoxStepRec: r, Title: title, Trust: trust, Advice: secassess.BoxStatusAdvice(secassess.BoxStatus(r.Status), r.Reason),
+			Words: secassess.BoxStatusWordsCopied(secassess.BoxStatus(r.Status), r.Reason, r.Findings, r.Files, r.FilesGiven, r.Copied),
+		}
+		if r.Step == string(secassess.BoxReview) {
+			row.Words = secassess.BoxStatusWordsCount(secassess.BoxStatus(r.Status), r.Reason, r.Comments)
+			row.HostWords = secassess.BoxReviewHostWords(r.HostHTTP, r.HostMessage)
+			if c := r.Cost; c != nil {
+				row.CostWords = secassess.BoxReviewCostWords(provider, *c, usd)
+				if !usd {
+					// The record keeps the figure; the page is not handed a dollar figure
+					// the developer's display does not show.
+					q := *c
+					q.USD, q.Priced = 0, false
+					row.Cost = &q
+				}
+			}
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+// securityAssessBoxJS is a box run's part of the runs list: closed words and
+// counts, the posture the sandbox reported, and the live step count while the job
+// is going.
 type securityAssessBoxJS struct {
-	Phase     string   `json:"phase"`
-	Planned   []string `json:"planned"`
-	Done      int      `json:"done"`
-	Current   string   `json:"current,omitempty"`
-	Live      bool     `json:"live"`
-	Source    string   `json:"source"`
-	Repo      string   `json:"repo,omitempty"`
-	Commit    string   `json:"commit,omitempty"`
-	Tier      string   `json:"tier"`
-	Isolation string   `json:"isolation,omitempty"`
-	Files     int      `json:"files"`
-	Bytes     int64    `json:"bytes"`
-	Excluded  int      `json:"excluded"`
-	// Scanned is the most files any scanning step read: the true count of a run whose steps
-	// ran on this machine, where Files (the upload into a box) is 0.
-	Scanned   int                          `json:"scanned,omitempty"`
-	Results   []securityAssessBoxStepRowJS `json:"results"`
-	StopWhy   string                       `json:"stop_why,omitempty"`
-	StopWords string                       `json:"stop_words,omitempty"`
-	// BoxesGone says every box the run made is confirmed deleted.
-	BoxesGone bool       `json:"boxes_gone"`
-	StartedAt time.Time  `json:"started_at"`
-	EndedAt   *time.Time `json:"ended_at,omitempty"`
+	Phase    string   `json:"phase"`
+	Provider string   `json:"provider,omitempty"`
+	Planned  []string `json:"planned"`
+	// Source is "folder" or "repository"; Repo and Commit name the repository.
+	Source string `json:"source,omitempty"`
+	Repo   string `json:"repo,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	// ReviewModel is the review step's model ("provider:model"; "" for a run without
+	// one).
+	ReviewModel string `json:"review_model,omitempty"`
+	Done        int    `json:"done"`
+	Current     string `json:"current,omitempty"`
+	// Live says Done is the job's own count, read while it is going.
+	Live     bool   `json:"live"`
+	Subdir   string `json:"subdir,omitempty"`
+	Files    int    `json:"files"`
+	Bytes    int64  `json:"bytes"`
+	Excluded int    `json:"excluded"`
+	// Scanned is the most files any step that scans read: the true count of a run
+	// whose steps ran on this machine, where Files (the copy into a box) is 0.
+	Scanned int                         `json:"scanned,omitempty"`
+	Minutes int                         `json:"minutes,omitempty"`
+	Posture *secassess.BoxPostureRecord `json:"posture,omitempty"`
+	// More are the readings of the run, fetch and review boxes (Posture is the scan
+	// box's), each naming its box.
+	More []secassess.BoxPostureRecord `json:"more,omitempty"`
+	// ExtraHosts are the extra hosts the run's boxes were allowed to reach and
+	// ExtraHostsOff says they were switched off for the run.
+	ExtraHosts    []secassess.BoxExtraHost    `json:"extra_hosts,omitempty"`
+	ExtraHostsOff bool                        `json:"extra_hosts_off,omitempty"`
+	Results       []securityAssessBoxResultJS `json:"results,omitempty"`
+	StopWhy       string                      `json:"stop_why,omitempty"`
+	StopWords     string                      `json:"stop_words,omitempty"`
+	// Unscanned is set when files of a fetched repository were not unpacked: the
+	// assessment is incomplete. Words is the sentence, Files the first names (spelled
+	// out) each with its reason in words, Note says when the list holds fewer than
+	// Total.
+	Unscanned *securityAssessBoxUnscannedJS `json:"unscanned,omitempty"`
+	// BoxesGone says every box the run made is confirmed deleted; BoxLeftover says a
+	// box could not be confirmed deleted (it is in the leftover list of Terminals >
+	// Settings > Hosted sandboxes).
+	BoxesGone      bool       `json:"boxes_gone"`
+	BoxLeftover    bool       `json:"box_leftover"`
+	Findings       int        `json:"findings"`
+	Unwritable     int        `json:"unwritable,omitempty"`
+	CheckpointLost bool       `json:"checkpoint_lost,omitempty"`
+	StartedAt      time.Time  `json:"started_at"`
+	EndedAt        *time.Time `json:"ended_at,omitempty"`
+}
+
+// securityAssessBoxUnscannedJS is the incomplete-assessment part of a box run's row.
+type securityAssessBoxUnscannedJS struct {
+	Total int                                `json:"total"`
+	Words string                             `json:"words"`
+	Note  string                             `json:"note,omitempty"`
+	Files []securityAssessBoxUnscannedFileJS `json:"files"`
+}
+
+// securityAssessBoxUnscannedFileJS is one file that was not unpacked: its name,
+// spelled out, and why in words.
+type securityAssessBoxUnscannedFileJS struct {
+	Name string `json:"name"`
+	Why  string `json:"why"`
+}
+
+// boxUnscannedOf is the core's value for what the daemon reported (the names are
+// spelled out there; the core spells them out again, which changes nothing).
+func boxUnscannedOf(u dashapi.BoxUnscanned) secassess.BoxUnscanned {
+	files := make([]secassess.BoxUnscannedFile, 0, len(u.Files))
+	for _, f := range u.Files {
+		files = append(files, secassess.BoxUnscannedFile{Name: f.Name, Why: f.Why})
+	}
+	return secassess.NewBoxUnscanned(u.Total, files)
+}
+
+// boxUnscannedView is the run row's words for a run with files that were not
+// unpacked; nil for a run with none. The names are spelled out here too (a record
+// from any source is shown the same way).
+func boxUnscannedView(u *secassess.BoxUnscanned) *securityAssessBoxUnscannedJS {
+	if !u.Any() {
+		return nil
+	}
+	v := &securityAssessBoxUnscannedJS{Total: u.Total, Words: secassess.BoxUnscannedWords(*u), Note: secassess.BoxUnscannedListNote(*u), Files: []securityAssessBoxUnscannedFileJS{}}
+	for _, f := range u.Files {
+		name, _ := secassess.BoxEscapePath(f.Name)
+		v.Files = append(v.Files, securityAssessBoxUnscannedFileJS{Name: name, Why: secassess.BoxUnscannedWhy(f.Why)})
+	}
+	return v
 }
 
 // securityAssessBoxView is the box part of a run's row, nil for a run that is not
-// a box job. reg supplies the live count while the job is going.
+// a box job. reg is the registry (its live count wins while the job is going); usd
+// says the developer's cost display shows dollars.
 func securityAssessBoxView(r secassesssvc.Run, reg *secassesssvc.Runners, usd bool) *securityAssessBoxJS {
-	bx := r.Box
-	if bx == nil {
+	b := r.Box
+	if b == nil {
 		return nil
 	}
 	js := &securityAssessBoxJS{
-		Phase: bx.Phase, Planned: append([]string{}, bx.Planned...), Done: bx.Done, Current: bx.Current, Source: bx.Source, Repo: secassess.CleanText(bx.Repo, 200), Commit: bx.Commit,
-		Tier: boxTierWords(bx.Sealed), Isolation: bx.Isolation, Files: bx.Files, Bytes: bx.Bytes, Excluded: bx.Excluded, Results: []securityAssessBoxStepRowJS{},
-		StopWhy: bx.StopWhy, BoxesGone: bx.BoxesGone, StartedAt: bx.StartedAt,
+		Phase: b.Phase, Provider: b.Provider, Planned: append([]string{}, b.Planned...), Done: b.Done, Current: b.Current, Subdir: b.Subdir,
+		Source: b.Source, Repo: secassess.CleanText(b.Repo, 200), Commit: b.Commit, ReviewModel: b.ReviewModel,
+		Files: b.Files, Bytes: b.Bytes, Excluded: b.Excluded, Minutes: b.Minutes, Posture: b.Posture, More: slices.Clone(b.More),
+		ExtraHostsOff: b.ExtraHostsOff, Results: boxResultsView(b.Results, usd, boxProviderTitle(b.ReviewModel)), StopWhy: b.StopWhy,
+		StopWords: secassess.BoxStopWords(b.StopWhy), BoxesGone: b.BoxesGone, BoxLeftover: b.BoxLeftover, Findings: b.Findings,
+		Unwritable: b.Unwritable, CheckpointLost: b.CheckpointLost, StartedAt: b.StartedAt, Unscanned: boxUnscannedView(b.Unscanned),
 	}
-	if bx.StopWhy != "" {
-		js.StopWords = secassess.BoxReasonWords(bx.StopWhy)
+	for _, h := range b.ExtraHosts {
+		if e, ok := secassess.BoxExtraHostOf(h); ok {
+			js.ExtraHosts = append(js.ExtraHosts, e)
+		}
 	}
-	if !bx.EndedAt.IsZero() {
-		t := bx.EndedAt
+	for _, x := range b.Results {
+		if x.Step != string(secassess.BoxReview) {
+			js.Scanned = max(js.Scanned, x.Files)
+		}
+	}
+	if !b.EndedAt.IsZero() {
+		t := b.EndedAt
 		js.EndedAt = &t
 	}
-	scanned := 0
-	for _, x := range bx.Results {
-		row := securityAssessBoxStepRowJS{
-			Step: x.Step, Status: x.Status, Reason: x.Reason, Words: secassess.BoxStatusWordsCount(secassess.BoxStatus(x.Status), x.Reason, x.Findings),
-			Findings: x.Findings, Ignored: x.Ignored, Engine: x.Engine, Version: x.Version, Files: x.Files,
-		}
-		if x.Step != string(secassess.BoxReview) {
-			scanned = max(scanned, x.Files)
-		}
-		if x.Step == string(secassess.BoxReview) {
-			row.Model, row.Comments = x.Model, x.Comments
-			row.HostWords = secassess.BoxReviewHostWords(x.HostHTTP, x.HostMessage)
-			row.Words = secassess.BoxStatusWordsCount(secassess.BoxStatus(x.Status), x.Reason, x.Comments)
-			if x.Cost != nil {
-				row.CostWords = secassess.BoxReviewCostWords(boxProviderTitle(bx.ReviewModel), *x.Cost, usd)
-			}
-		}
-		js.Results = append(js.Results, row)
-	}
-	js.Scanned = scanned
 	if done, planned, live := reg.Progress(r.ID); live {
 		js.Done, js.Live = done, true
-		_ = planned
+		if planned > len(js.Planned) {
+			js.Planned = append(js.Planned, make([]string, planned-len(js.Planned))...)
+		}
 	}
 	return js
 }
 
-// boxProviderTitle is the title of the provider a "provider:model" names ("the
-// provider" when it names none the table knows).
-func boxProviderTitle(model string) string {
-	if c, bad := secassess.BoxParseReviewModel(model); bad == "" {
-		return c.Provider.Title
-	}
-	return "the provider"
-}
-
-// ---- stop, delete-data ----
+// ---- stop and delete-data ----
 
 // securityAssessBoxDeleteData removes the result files of a box run from its run
-// folder. A run that is going is refused.
+// folder (the side data goes through the shared path). A run that is going is
+// refused: its files do not exist yet and Stop is the way to end it. It reports
+// whether the route goes on.
 func (s *Server) securityAssessBoxDeleteData(w http.ResponseWriter, ctx context.Context, run secassesssvc.Run) bool {
-	if s.llmrtLiveDeps().RunLive(run) {
+	if run.Box == nil {
+		return true
+	}
+	if s.boxLiveDeps().RunLive(run) {
 		writeJSONStatus(w, http.StatusConflict, map[string]string{"error": "the run is still going: stop it first", "code": codeRunStillRunning})
 		return false
 	}
@@ -962,71 +986,16 @@ func (s *Server) securityAssessBoxDeleteData(w http.ResponseWriter, ctx context.
 	return true
 }
 
-// ---- the profile offer ----
-
-type securityAssessBoxProfilesJS struct {
-	Results []dashapi.BoxProfileResult `json:"profiles"`
-}
-
-// handleSecurityAssessBoxProfiles serves POST /api/security/assessments/box-profiles:
-// it creates the scan and run profiles that do not exist on the node. It is a
-// person's action: the route is under R-165 (an agent's request for it is denied
-// in enforce mode), and the answer says what was made, what was there and what
-// could not be made (a plan limit, for one) in a sentence.
-func (s *Server) handleSecurityAssessBoxProfiles(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !requireJSONConfirm(w, r) {
-		return
-	}
-	seam := s.boxSeam()
-	if seam == nil || seam.OfferProfiles == nil {
-		writeSecurityAssessRefusal(w, http.StatusServiceUnavailable, "", codeBoxUnavailable, boxUnavailableWords)
-		return
-	}
-	var body struct {
-		// Review names a provider whose review profile is to be made (it links the
-		// model key, bound to the provider's host); empty makes the scan, run and fetch
-		// profiles.
-		Review string `json:"review"`
-	}
-	if r.ContentLength != 0 {
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-			http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-	}
-	if body.Review != "" {
-		p, known := secassess.BoxReviewProviderByID(body.Review)
-		if !known || p.Free || seam.OfferReviewProfile == nil {
-			writeSecurityAssessRefusal(w, http.StatusBadRequest, "B14", secassess.BoxRefusalReviewBadModel, "That is not a provider a review box can call.")
-			return
-		}
-		res, err := seam.OfferReviewProfile(r.Context(), p.ID)
-		if err != nil {
-			writeJSONStatus(w, http.StatusConflict, map[string]any{"error": secassess.CleanText(err.Error(), 300), "code": codeBoxUnavailable, "profiles": []dashapi.BoxProfileResult{res}})
-			return
-		}
-		writeJSON(w, securityAssessBoxProfilesJS{Results: []dashapi.BoxProfileResult{res}})
-		return
-	}
-	res, err := seam.OfferProfiles(r.Context())
-	if err != nil {
-		writeJSONStatus(w, http.StatusConflict, map[string]any{"error": secassess.CleanText(err.Error(), 300), "code": codeBoxUnavailable, "profiles": res})
-		return
-	}
-	writeJSON(w, securityAssessBoxProfilesJS{Results: res})
-}
-
 // ---- the restart pass ----
 
 // SecAssessBoxRestart is the daemon's restart pass for the box assessment: a run
-// whose record says its job is running and whose owner process is gone has its
-// boxes deleted (cleanup), is marked interrupted and gets its result from the
-// checkpoint. A run another live process owns is left alone. It reports how many
-// runs it finished.
+// whose record says its job is running and whose owner process is gone (the daemon
+// stopped, crashed or lost power) has its boxes deleted, is marked interrupted,
+// and gets its result from the checkpoint. A run another live process owns is
+// left alone. A run never reads "running" after its daemon died. It reports how
+// many runs it finished. cleanup deletes a run's boxes (the same function the job
+// uses); startToken names a process's start so an owner is told from a recycled
+// process id.
 func SecAssessBoxRestart(ctx context.Context, st *store.Store, runs *secassesssvc.Store, cfg config.Config, now time.Time, startToken func(pid int) (string, bool), cleanup func(ctx context.Context, runID string) error) int {
 	if st == nil || runs == nil {
 		return 0
@@ -1042,45 +1011,16 @@ func SecAssessBoxRestart(ctx context.Context, st *store.Store, runs *secassesssv
 	return secassesssvc.RestartBox(ctx, d, func(r secassesssvc.Run) string { return index[r.ProjectRootHash].Root }, now)
 }
 
-// securityAssessKnownMax is the most findings of a project read to find the ones a local
-// scan already holds (five pages of the store's largest page); a project with more leaves
-// the rest out of the comparison, so at worst a finding is imported twice, never dropped.
-const securityAssessKnownMax = 5000
-
-// securityAssessKnown reads the dependency and infrastructure findings a scan on this
-// machine already holds for a box run's project: those a developer decided on (suppressed,
-// accepted or marked false positive) and those still open, so an import does not bring
-// back what was dealt with. A fixed or no-longer-seen finding is not held: the box seeing
-// it again is news. Findings a SARIF import made carry no dependency or infrastructure
-// category, so an earlier import of the same run never counts. Other kinds get none.
-func (s *Server) securityAssessKnown(ctx context.Context, run secassesssvc.Run) []secassess.BoxKnown {
-	if secassess.ID(run.Kind) != secassess.BoxAssessment || run.ProjectRootHash == "" {
-		return nil
+// securityAssessBodyKind reads a held launch body for the assessment it names and
+// returns the kind when Observer runs it itself (the LLM red team or the box
+// assessment). A body that does not decode, or names no kind, is none.
+func securityAssessBodyKind(body []byte) (secassess.Kind, bool) {
+	var b struct {
+		Assessment string `json:"assessment"`
 	}
-	st := store.New(s.db())
-	var out []secassess.BoxKnown
-	for off := 0; off < securityAssessKnownMax; off += 1000 {
-		page, err := st.ListSecFindings(ctx, store.SecFindingFilter{
-			ProjectRootHash: run.ProjectRootHash, Categories: []string{string(policy.FindingVulnerableDependency), string(policy.FindingIaC)},
-			Limit: 1000, Offset: off,
-		})
-		if err != nil {
-			// Without the comparison the import adds the findings; it never drops one.
-			return nil
-		}
-		for _, f := range page {
-			if f.Status == policy.FindingStatusFixedVerified || f.Status == policy.FindingStatusNotReproduced {
-				continue
-			}
-			k := secassess.BoxKnown{RuleID: f.Rule.ID, Path: f.Location.RelPath, Line: f.Location.StartLine, Step: secassess.BoxIaC}
-			if f.Category == policy.FindingVulnerableDependency {
-				k.Step, k.Line = secassess.BoxSCA, 0
-			}
-			out = append(out, k)
-		}
-		if len(page) < 1000 {
-			break
-		}
+	if json.Unmarshal(body, &b) != nil {
+		return secassess.Kind{}, false
 	}
-	return out
+	k, ok := secassess.KindByID(b.Assessment)
+	return k, ok && k.DaemonRun()
 }

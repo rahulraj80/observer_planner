@@ -60,13 +60,15 @@ func sandholdUsePost(t *testing.T, caller sandholdCaller, path, fp string) (int,
 	return sandholdConnectCall(t, caller, http.MethodPost, path, `{"fingerprint":"`+fp+`"}`, true)
 }
 
-func sandholdAgentCaller(context.Context, netip.AddrPort, netip.AddrPort) (string, string) {
+// sandholdUseAgentCaller names every request an AI agent's (the profiles
+// routes test has its own, sandholdAgentCaller).
+func sandholdUseAgentCaller(context.Context, netip.AddrPort, netip.AddrPort) (string, string) {
 	return dashapi.InitiatorAgent, "sess-1"
 }
 
 func sandholdUseSettings(t *testing.T, cfgPath string) (config.TerminalSandboxConfig, bool) {
 	t.Helper()
-	st, err := sandholdUseLoad(cfgPath)
+	st, err := sandholdUseLoad(context.Background(), cfgPath, sandholdUseIOFor(cfgPath, "cli"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +103,7 @@ func TestSandholdUseFreshInstall(t *testing.T) {
 		t.Fatalf("no confirm token: %d %s", code, raw)
 	}
 	// An agent's process: refused, nothing written.
-	if code, m, raw := sandholdUsePost(t, sandholdAgentCaller, "/api/terminal/sandbox/sandhold/use", v.Fingerprint); code != http.StatusForbidden || m["code"] != "agent_initiated" {
+	if code, m, raw := sandholdUsePost(t, sandholdUseAgentCaller, "/api/terminal/sandbox/sandhold/use", v.Fingerprint); code != http.StatusForbidden || m["code"] != "agent_initiated" {
 		t.Fatalf("agent: %d %s", code, raw)
 	}
 	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
@@ -142,22 +144,33 @@ func TestSandholdUseFreshInstall(t *testing.T) {
 		t.Fatalf("second use: %d %s", code, raw)
 	}
 
-	// Stop using SandHold: allowed for any caller (it only takes it away),
-	// bound to its own list.
+	// Stop using SandHold: the person's too (it turns sandboxed launches
+	// back off), bound to its own list.
 	u := sandholdUsePlace(t)
 	if code, m, raw := sandholdUsePost(t, nil, "/api/terminal/sandbox/sandhold/use/undo", u.Fingerprint+"x"); code != http.StatusConflict || m["code"] != "stale" {
 		t.Fatalf("undo with the wrong list: %d %s", code, raw)
 	}
-	if code, _, raw := sandholdUsePost(t, sandholdAgentCaller, "/api/terminal/sandbox/sandhold/use/undo", u.UndoFingerprint); code != http.StatusOK {
+	if code, m, raw := sandholdUsePost(t, sandholdUseAgentCaller, "/api/terminal/sandbox/sandhold/use/undo", u.UndoFingerprint); code != http.StatusForbidden || m["code"] != "agent_initiated" {
+		t.Fatalf("an agent's undo: %d %s", code, raw)
+	}
+	if sb, selected := sandholdUseSettings(t, cfgPath); !selected || !sb.Enabled {
+		t.Fatalf("an agent's refused undo changed the settings: selected %v %+v", selected, sb)
+	}
+	// Nothing turned the AI apps' sandboxes on here, so the undo does not
+	// speak of them.
+	if strings.Contains(u.Undo[0].Label, "AI apps") {
+		t.Fatalf("undo label %q", u.Undo[0].Label)
+	}
+	if code, _, raw := sandholdUsePost(t, nil, "/api/terminal/sandbox/sandhold/use/undo", u.UndoFingerprint); code != http.StatusOK {
 		t.Fatalf("undo: %d %s", code, raw)
 	}
 	sb, selected = sandholdUseSettings(t, cfgPath)
 	if selected || sb.Enabled || sb.DefaultOn || len(sb.Backends) != 0 {
 		t.Fatalf("after undo: selected %v %+v", selected, sb)
 	}
-	text, _ = os.ReadFile(cfgPath)
-	if strings.Contains(string(text), "sandhold") || strings.Contains(string(text), "[components]") {
-		t.Fatalf("undo left SandHold in the config:\n%s", text)
+	// Use SandHold created the file, so Stop using SandHold removes it.
+	if text, err := os.ReadFile(cfgPath); !os.IsNotExist(err) {
+		t.Fatalf("undo left the file Use SandHold created (%v):\n%s", err, text)
 	}
 	if rec, err := sandholdUseLoadRecord(obs); err != nil || rec != nil {
 		t.Fatalf("undo kept the record: %+v %v", rec, err)
@@ -216,8 +229,8 @@ func TestSandholdUseKeepsTheFile(t *testing.T) {
 		t.Fatalf("undo: %d %s", code, raw)
 	}
 	text, _ = os.ReadFile(cfgPath)
-	if !strings.Contains(string(text), `backends = ["bwrap", "oci"]`) || !strings.Contains(string(text), "# my order: bwrap first, then containers") || strings.Contains(string(text), "sandhold") {
-		t.Fatalf("undo did not put the operator's list back:\n%s", text)
+	if string(text) != sandholdUseHandWritten {
+		t.Fatalf("undo did not give the operator's file back byte for byte:\n%s", text)
 	}
 	if rec, _ := sandholdUseLoadRecord(obs); rec != nil {
 		t.Fatalf("undo kept the record: %+v", rec)
@@ -258,13 +271,15 @@ func TestSandholdUseUndoLeavesWhatThePersonChanged(t *testing.T) {
 }
 
 // TestSandholdUseUndoPutsARemovalBack: a component the person had removed
-// goes back on the remove list.
+// goes back on the remove list. Here the AI apps' sandboxes are on, so the
+// undo says they go off with SandHold: they run only on SandHold (the one
+// row that holds app boxes), though their own component stays selected.
 func TestSandholdUseUndoPutsARemovalBack(t *testing.T) {
 	cfgPath, _, _ := sandholdUseEnv(t)
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(cfgPath, []byte("[components]\nremove = [\""+sandholdComponent+"\"]\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("[components]\nadd = [\"terminals.sandbox\", \""+sandholdUseAppsComponent+"\"]\nremove = [\""+sandholdComponent+"\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	v := sandholdUsePlace(t)
@@ -275,16 +290,17 @@ func TestSandholdUseUndoPutsARemovalBack(t *testing.T) {
 		t.Fatal("the component is not on after Use SandHold")
 	}
 	u := sandholdUsePlace(t)
+	if len(u.Undo) == 0 || u.Undo[0].Setting != sandholdUseKeyComponent || !strings.Contains(u.Undo[0].Label, "sandboxes for your AI apps, which run on SandHold, go off too") {
+		t.Fatalf("undo list %+v", u.Undo)
+	}
 	if code, _, raw := sandholdUsePost(t, nil, "/api/terminal/sandbox/sandhold/use/undo", u.UndoFingerprint); code != http.StatusOK {
 		t.Fatalf("undo: %d %s", code, raw)
 	}
-	st, err := sandholdUseLoad(cfgPath)
+	st, err := sandholdUseLoad(context.Background(), cfgPath, sandholdUseIOFor(cfgPath, "cli"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// apps.sandbox requires the component, so the removal cascades to it
-	// (componentsvc) and the undo's label says so.
-	if st.selected || !slices.Equal(st.cfg.Components.Remove, []string{"apps.sandbox", sandholdComponent}) || len(st.cfg.Components.Add) != 0 {
+	if st.selected || !slices.Equal(st.cfg.Components.Remove, []string{sandholdComponent}) || !slices.Contains(st.cfg.Components.Add, sandholdUseAppsComponent) {
 		t.Fatalf("after undo: %+v", st.cfg.Components)
 	}
 }
@@ -350,7 +366,17 @@ func TestSandholdUseNextKnowsTheConnection(t *testing.T) {
 	if !strings.Contains(b.String(), "Next: connect this machine") {
 		t.Fatalf("not connected: %q", b.String())
 	}
-	if err := sandholdSaveConnection(dir, sandhold.Connection{URL: "https://node.example", Org: "org_1"}); err != nil {
+	// A key connection names the node's org too; only an org connection is
+	// "through your organization".
+	if err := sandholdSaveConnection(dir, sandhold.Connection{URL: "https://node.example", Org: "acme"}); err != nil {
+		t.Fatal(err)
+	}
+	b.Reset()
+	sandholdUseNext(&b, dir)
+	if s := b.String(); !strings.Contains(s, "already connected to SandHold node https://node.example. Next: open New Terminal.") {
+		t.Fatalf("connected with a key: %q", s)
+	}
+	if err := sandholdSaveConnection(dir, sandhold.Connection{URL: "https://node.example", Org: "org_1", OrgIssuer: "https://org.example"}); err != nil {
 		t.Fatal(err)
 	}
 	b.Reset()

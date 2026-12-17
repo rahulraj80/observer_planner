@@ -38,8 +38,12 @@ type IdentityBoundDoc string
 
 // The identity-bound documents, in clearing order.
 const (
-	IdentityDocAnnouncements  IdentityBoundDoc = "announcements"
-	IdentityDocDisplayPolicy  IdentityBoundDoc = "display_policy"
+	IdentityDocAnnouncements IdentityBoundDoc = "announcements"
+	IdentityDocDisplayPolicy IdentityBoundDoc = "display_policy"
+	// IdentityDocSandholdPolicy is the org's SandHold node address and token
+	// service (node fork migration F003): a departed org's node must not
+	// stay offered as "Connect through your org".
+	IdentityDocSandholdPolicy IdentityBoundDoc = "sandhold_policy"
 	IdentityDocAgentConfig    IdentityBoundDoc = "agent_config_policy"
 	IdentityDocRoutingPolicy  IdentityBoundDoc = "routing_policy"
 	IdentityDocAccessGrants   IdentityBoundDoc = "access_grants"
@@ -86,6 +90,9 @@ var identityBoundDocs = []identityBoundDoc{
 	// The org's developer cost-display choice (migration 148) is the org's: a
 	// node that left it shows dollars again, like any solo install.
 	{IdentityDocDisplayPolicy, []string{"org_display_policy"}, execClear(`DELETE FROM org_display_policy`)},
+	// The org's SandHold settings (fork migration F003): a node that left
+	// the org stops offering its node.
+	{IdentityDocSandholdPolicy, []string{"org_sandhold_policy"}, execClear(`DELETE FROM org_sandhold_policy`)},
 	// The org AI tool policy (agent migration 157) and its applied state: a
 	// departed org's policy must not keep locking the developer's settings.
 	{IdentityDocAgentConfig, []string{"org_agent_config_policy", "agent_config_org_state"}, func(ctx context.Context, s *Store, _ *Enrolment) error {

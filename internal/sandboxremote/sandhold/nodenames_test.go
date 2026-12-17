@@ -8,15 +8,18 @@ import (
 	"testing"
 )
 
-// nodenames_test.go: the default node under its new name and its old one
-// (sandhold.superbased.app and sandhold-sb.dynv6.net, SandHold 2026-12-14)
-// is one node; any other node is itself only.
+// nodenames_test.go: the default node under its name and a former one (an
+// alias these tests install; production has none since 2026-12-16) is one
+// node; any other node is itself only.
 
 const (
 	newDefault = "https://sandhold.superbased.app:48000"
-	oldDefault = "https://sandhold-sb.dynv6.net:48000"
+	oldDefault = "https://sandhold-old.example:48000"
 	otherNode  = "https://node.example:48000"
 )
+
+// The alias the tests use; production's list is empty.
+func init() { DefaultNodeAliases = []string{oldDefault} }
 
 func TestDefaultNodeNames(t *testing.T) {
 	if DefaultNode != newDefault {
@@ -31,7 +34,7 @@ func TestDefaultNodeNames(t *testing.T) {
 		{"new name", newDefault, true, []string{newDefault, oldDefault}},
 		{"new name, other case and a slash", "HTTPS://Sandhold.SuperBased.app:48000/", true, []string{newDefault, oldDefault}},
 		{"old name", oldDefault, true, []string{oldDefault, newDefault}},
-		{"old name, no scheme", "sandhold-sb.dynv6.net:48000", true, []string{oldDefault, newDefault}},
+		{"old name, no scheme", "sandhold-old.example:48000", true, []string{oldDefault, newDefault}},
 		{"unrelated node", otherNode, false, []string{otherNode}},
 		{"the new host on another port", "https://sandhold.superbased.app", false, []string{"https://sandhold.superbased.app"}},
 		{"empty", "", false, []string{""}},

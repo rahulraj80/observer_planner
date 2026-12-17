@@ -13,13 +13,13 @@ import (
 // The build reports terminals.sandbox.sandhold as compiled out (L1) wherever
 // its own omit tag or an ancestor's removes it, as every other L1
 // component's omit file does: no sandhold driver registers, so the sandhold
-// backend row reads not_in_build, `observer sandbox connect` and
-// `disconnect` are absent, and internal/sandboxremote/sandhold is not
-// linked.
+// backend row reads not_in_build, `observer sandbox connect`, `disconnect`,
+// `whoami` and `targets` are absent, and internal/sandboxremote/sandhold is
+// not linked.
 func init() { components.MarkOmitted("terminals.sandbox.sandhold") }
 
-// sandholdDashboardRoutes is absent with the row: the Terminals >
-// Sandboxes tab reads the 404 as "not in this build".
+// sandholdDashboardRoutes is absent with the row: the SandHold card reads
+// the 404 as "not in this build".
 func sandholdDashboardRoutes(string, func(context.Context, netip.AddrPort, netip.AddrPort) (string, string)) []dashapi.ExtraRoute {
 	return nil
 }

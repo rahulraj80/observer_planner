@@ -31,6 +31,7 @@ func coreCLITwinRoutes(env cliTwinEnv) []dashapi.ExtraRoute {
 		env.route("GET /api/mcp-audit/top-paths", "mcp-audit top-paths", settings, env.mcpAuditTopPathsHandler),
 		env.route("POST /api/mcp-audit/purge", "mcp-audit purge", settings, env.mcpAuditPurgeHandler),
 		env.route("GET /api/handoffs", "handoff list", sessions, env.handoffListHandler),
+		env.route("GET /api/eval/scorers", "eval scorers", dashapi.Section("app-evals"), evalScorersHandler),
 	}
 }
 
@@ -294,4 +295,16 @@ func (env cliTwinEnv) handoffListHandler(w http.ResponseWriter, r *http.Request)
 		})
 	}
 	cliTwinOK(w, map[string]any{"handoffs": out, "linked": linked})
+}
+
+// ---- eval scorers ---------------------------------------------------------------
+
+// evalScorersHandler is `eval scorers` (and its `obs eval scorers` alias):
+// obsEvalScorerNames, empty in a build without observability.
+func evalScorersHandler(w http.ResponseWriter, _ *http.Request) {
+	names := obsEvalScorerNames()
+	if names == nil {
+		names = []string{}
+	}
+	cliTwinOK(w, map[string]any{"scorers": names})
 }

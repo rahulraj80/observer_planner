@@ -22,7 +22,7 @@ func TestRunImportLeavesOutWhatALocalScanAlreadyHolds(t *testing.T) {
 			{RuleID: "GHSA-2", Path: "go.mod", Level: "error", Message: "m"},
 		}},
 	}
-	sarif, _ := secassess.BoxSARIF(steps)
+	sarif, _, _ := secassess.BoxSARIF(steps, nil)
 	var got []byte
 	seam := func(_ context.Context, _ string, data []byte) (Counts, error) {
 		got = data
@@ -34,7 +34,7 @@ func TestRunImportLeavesOutWhatALocalScanAlreadyHolds(t *testing.T) {
 		root := t.TempDir()
 		writeResult(t, root, "findings.sarif", string(sarif))
 		got = nil
-		rec, err := RunImport(context.Background(), ImportInput{ProjectRoot: root, Run: r, Selected: true, Seam: seam, Now: now, Known: known})
+		rec, err := RunImport(context.Background(), ImportInput{ProjectRoot: root, Run: r, Selected: true, Seam: seam, SeamUncapped: seam, Now: now, Known: known})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,7 +54,7 @@ func TestRunImportLeavesOutWhatALocalScanAlreadyHolds(t *testing.T) {
 	}
 
 	// Only scanner findings, all held: nothing reaches the import, and it is still an import.
-	only, _ := secassess.BoxSARIF(steps[1:])
+	only, _, _ := secassess.BoxSARIF(steps[1:], nil)
 	rec = run1(t, only, []secassess.BoxKnown{
 		{Step: secassess.BoxSCA, RuleID: "GHSA-1", Path: "requirements.txt"}, {Step: secassess.BoxSCA, RuleID: "GHSA-2", Path: "go.mod"},
 	}, run)

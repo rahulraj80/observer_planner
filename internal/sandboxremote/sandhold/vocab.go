@@ -1,6 +1,7 @@
 package sandhold
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -307,4 +308,26 @@ func (o Offer) Line() string {
 		b.WriteString(" (default)")
 	}
 	return PlainLine(b.String())
+}
+
+// AllowListOffered reports whether the node offered this key a limited
+// network (an enforced allow list) at isolation class (the gateway model
+// route needs one: internal/sandboxroute row G4). known is false when the
+// offers say nothing for class ("" asks for the node's default, which the
+// node places on a target that enforces an allow list when the create
+// carries a credential, or refuses).
+func AllowListOffered(offers []Offer, class vocab.IsoClass) (offered, known bool) {
+	if class == "" {
+		return false, false
+	}
+	for _, o := range offers {
+		if o.Class != class {
+			continue
+		}
+		known = true
+		if slices.Contains(o.Networks, NetworkLimited) {
+			return true, true
+		}
+	}
+	return false, known
 }

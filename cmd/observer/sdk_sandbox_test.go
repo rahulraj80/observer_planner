@@ -1,4 +1,4 @@
-//go:build !sbo_omit_apps_sandbox && !sbo_omit_terminals_sandbox_sandhold && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
+//go:build !sbo_omit_apps_sandbox && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
 
 package main
 
@@ -8,239 +8,823 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
+	"github.com/marmutapp/superbased-observer/internal/config"
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
-	"github.com/marmutapp/superbased-observer/internal/sandboxexec"
 	"github.com/marmutapp/superbased-observer/internal/sandboxremote"
-	"github.com/marmutapp/superbased-observer/internal/sandboxremote/sandhold"
-	vocab "github.com/marmutapp/superbased-observer/internal/sandboxvocab"
+	"github.com/marmutapp/superbased-observer/internal/sandboxselect"
 	"github.com/marmutapp/superbased-observer/internal/sdkapptoken"
 	"github.com/marmutapp/superbased-observer/internal/sdksandbox"
 )
 
-// sdkFakeKey is the fake node's API key: it must never appear in an answer
-// the app gets.
-const sdkFakeKey = "shk_test_SECRET_key_0123456789"
+// sdkTestSecret is the node key the fake connection holds: no answer may
+// carry it.
+const sdkTestSecret = "node_key_feedfacefeedface" //nolint:gosec // G101: a test value
 
-// sdkFakeNode is a Go fake SandHold node: sandboxes, files, the streamed
-// exec and profiles, in memory.
-type sdkFakeNode struct {
-	t   *testing.T
-	srv *httptest.Server
+// sdkTestTarget is the node every test's boxes are built on.
+var sdkTestTarget = sdkTarget{Backend: sandboxremote.VendorSandHold, Endpoint: "https://node.example.com", Name: "SandHold", Region: sandboxremote.RegionSandHoldNode}
 
-	mu        sync.Mutex
-	seq       int
-	boxes     map[string]map[string]any
-	files     map[string][]byte
-	deleted   []string
-	execs     int
-	isolation string // what a create gets ("" = what it asked, else vault)
-	profiles  map[string]sandhold.ProfileSetup
-	// derived is a profile's network from a node with secret hosts: its
-	// own hosts plus its bound secrets'. A create from it gets a limited
-	// network with that allow list, plus extraAllow (a node that lets a
-	// box reach more than the profile holds).
-	derived    map[string]*sandhold.ProfileNetwork
-	extraAllow []string
+// sdkFakeClient is the in-memory vendor with the timeout API.
+type sdkFakeClient struct {
+	*fakeBoxClient
+	extendErr error
+	extended  []int
+	// exec answers a run: stdout, stderr written to the spec's Stderr, the
+	// exit code; nil is "hello" and 0.
+	exec func(spec sandboxremote.ExecSpec) (string, string, int)
+	// gate, when set, holds every create until it is closed or the
+	// create's context ends; entered is told each time one waits.
+	gate    chan struct{}
+	entered chan struct{}
+	// deleteErr fails every delete with it.
+	deleteErr atomic.Pointer[error]
+	// deleteHang holds every delete until its context ends; deleting and
+	// deletingMax count the deletes held at once.
+	deleteHang  atomic.Bool
+	deleting    atomic.Int64
+	deletingMax atomic.Int64
+	// rechecked is the host list each box was handed to read its network
+	// against (sandboxremote.NetworkRechecker); wider makes that read find
+	// more, so the extension ends the box (ErrNetworkWider).
+	rechecked map[string][]string
+	wider     atomic.Bool
 }
 
-func newSDKFakeNode(t *testing.T) *sdkFakeNode {
-	n := &sdkFakeNode{t: t, boxes: map[string]map[string]any{}, files: map[string][]byte{}, profiles: map[string]sandhold.ProfileSetup{}, derived: map[string]*sandhold.ProfileNetwork{}}
-	n.srv = httptest.NewServer(http.HandlerFunc(n.serve))
-	t.Cleanup(n.srv.Close)
-	return n
-}
-
-func (n *sdkFakeNode) serve(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("X-API-Key") != sdkFakeKey {
-		sandholdWriteJSON(w, 401, map[string]string{"error": "unauthorized"})
-		return
+// RecheckNetwork notes the host list the box's network is read against.
+func (c *sdkFakeClient) RecheckNetwork(id string, hosts []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.rechecked == nil {
+		c.rechecked = map[string][]string{}
 	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	p := r.URL.Path
-	switch {
-	case r.Method == http.MethodPost && p == "/v1/sandboxes":
-		var req sandhold.CreateRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		n.seq++
-		id := fmt.Sprintf("sbx-%d", n.seq)
-		iso := req.Isolation
-		if iso == "" {
-			iso = sandhold.TierVault
-			if prof, ok := n.profiles[req.Template]; ok && prof.Isolation != "" {
-				iso = prof.Isolation
+	c.rechecked[id] = append([]string(nil), hosts...)
+}
+
+func (c *sdkFakeClient) Create(ctx context.Context, spec sandboxremote.BoxSpec) (sandboxremote.BoxInfo, error) {
+	if c.gate != nil {
+		if c.entered != nil {
+			c.entered <- struct{}{}
+		}
+		select {
+		case <-c.gate:
+		case <-ctx.Done():
+			return sandboxremote.BoxInfo{}, ctx.Err()
+		}
+	}
+	return c.fakeBoxClient.Create(ctx, spec)
+}
+
+func (c *sdkFakeClient) Delete(ctx context.Context, id string) error {
+	if c.deleteHang.Load() {
+		c.record("delete")
+		n := c.deleting.Add(1)
+		defer c.deleting.Add(-1)
+		for {
+			m := c.deletingMax.Load()
+			if n <= m || c.deletingMax.CompareAndSwap(m, n) {
+				break
 			}
 		}
-		if n.isolation != "" {
-			iso = n.isolation
-		}
-		net := sandhold.NetworkNone
-		if req.Network != nil && req.Network.Open {
-			net = sandhold.NetworkOpen
-		}
-		sb := map[string]any{
-			"id": id, "state": "Running", "isolation": iso, "network": net, "metadata": req.Metadata,
-			"expiresAt": time.Now().Add(time.Duration(req.TimeoutSeconds) * time.Second).UTC().Format(time.RFC3339),
-		}
-		if d := n.derived[req.Template]; d != nil && req.Network == nil {
-			sb["network"] = sandhold.NetworkLimited
-			sb["allow"] = append(append([]string{}, d.Allow...), n.extraAllow...)
-			sb["allowFromSecrets"] = d.FromSecrets
-		}
-		n.boxes[id] = sb
-		sandholdWriteJSON(w, 201, sb)
-	case r.Method == http.MethodGet && p == "/v1/sandboxes":
-		want := r.URL.Query().Get("metadata")
-		var out []map[string]any
-		for _, b := range n.boxes {
-			md, _ := b["metadata"].(map[string]string)
-			for k, v := range md {
-				if k+"="+v == want {
-					out = append(out, b)
-				}
-			}
-		}
-		sandholdWriteJSON(w, 200, map[string]any{"sandboxes": out})
-	case strings.HasPrefix(p, "/v1/profiles/"):
-		name := strings.TrimPrefix(p, "/v1/profiles/")
-		prof, ok := n.profiles[name]
-		if !ok {
-			sandholdWriteJSON(w, 404, map[string]string{"error": "profile_not_found", "message": "no such profile"})
-			return
-		}
-		sandholdWriteJSON(w, 200, sandhold.Profile{Name: name, Setup: prof, Network: n.derived[name]})
-	case strings.HasPrefix(p, "/v1/sandboxes/"):
-		rest := strings.TrimPrefix(p, "/v1/sandboxes/")
-		id, sub, _ := strings.Cut(rest, "/")
-		b, ok := n.boxes[id]
-		if !ok {
-			sandholdWriteJSON(w, 404, map[string]string{"error": "not_found", "message": "no such sandbox"})
-			return
-		}
-		switch {
-		case sub == "" && r.Method == http.MethodGet:
-			sandholdWriteJSON(w, 200, b)
-		case sub == "" && r.Method == http.MethodDelete:
-			delete(n.boxes, id)
-			n.deleted = append(n.deleted, id)
-			w.WriteHeader(204)
-		case sub == "files" && r.Method == http.MethodPut:
-			data, _ := io.ReadAll(r.Body)
-			n.files[id+":"+r.URL.Query().Get("path")] = data
-			w.WriteHeader(204)
-		case sub == "files" && r.Method == http.MethodGet:
-			data, ok := n.files[id+":"+r.URL.Query().Get("path")]
-			if !ok {
-				sandholdWriteJSON(w, 404, map[string]string{"error": "not_found", "message": "file not found"})
-				return
-			}
-			_, _ = w.Write(data)
-		case sub == "exec" && r.Method == http.MethodPost:
-			n.execs++
-			var body struct {
-				Command string `json:"command"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			n.mu.Unlock()
-			n.exec(w, r, id, body.Command)
-			n.mu.Lock()
-		default:
-			w.WriteHeader(404)
-		}
-	default:
-		w.WriteHeader(404)
+		<-ctx.Done()
+		return ctx.Err()
 	}
+	if err := c.deleteErr.Load(); err != nil {
+		c.record("delete")
+		return *err
+	}
+	return c.fakeBoxClient.Delete(ctx, id)
 }
 
-// exec answers the streamed exec: no tar (files go one PUT each), the
-// runtime file's code echoed, sleep waits, anything else echoes the command.
-func (n *sdkFakeNode) exec(w http.ResponseWriter, r *http.Request, id, cmd string) {
-	w.Header().Set("Content-Type", "text/event-stream")
-	ev := func(name string, v any) {
-		b, _ := json.Marshal(v)
-		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
-		w.(http.Flusher).Flush()
+func (c *sdkFakeClient) Extend(_ context.Context, id string, seconds int) (time.Time, error) {
+	c.record("extend")
+	if c.extendErr != nil {
+		return time.Time{}, c.extendErr
 	}
-	switch {
-	case strings.Contains(cmd, "command -v tar"):
-		ev("exit", map[string]int{"exitCode": 1})
-	case strings.Contains(cmd, "/workspace/.sbo-run/main.py"):
-		n.mu.Lock()
-		code := n.files[id+":/workspace/.sbo-run/main.py"]
-		n.mu.Unlock()
-		ev("stdout", map[string]string{"text": "ran: " + string(code) + "\n"})
-		ev("stderr", map[string]string{"text": "warn\n"})
-		ev("exit", map[string]int{"exitCode": 0})
-	case strings.Contains(cmd, "'sleep'"):
-		w.WriteHeader(200)
-		w.(http.Flusher).Flush()
-		<-r.Context().Done()
-	case strings.Contains(cmd, "'big'"):
-		ev("stdout", map[string]string{"text": strings.Repeat("x", 5000)})
-		ev("exit", map[string]int{"exitCode": 0})
-	case strings.Contains(cmd, "'fail'"):
-		ev("stderr", map[string]string{"text": "boom\n"})
-		ev("exit", map[string]int{"exitCode": 3})
-	default:
-		ev("stdout", map[string]string{"text": cmd + "\n"})
-		ev("exit", map[string]int{"exitCode": 0})
+	c.mu.Lock()
+	_, listed := c.rechecked[id]
+	if b := c.boxes[id]; listed && b != nil && c.wider.Load() {
+		// As the wire client does: the box is deleted and the extension
+		// refused.
+		b.deleted = true
+		c.mu.Unlock()
+		return time.Time{}, fmt.Errorf("%w (%w): the sandbox can reach every host; the sandbox was ended", sandboxremote.ErrRefused, sandboxremote.ErrNetworkWider)
 	}
+	c.mu.Unlock()
+	if _, err := c.box(id); err != nil {
+		return time.Time{}, err
+	}
+	c.mu.Lock()
+	c.extended = append(c.extended, seconds)
+	c.mu.Unlock()
+	// The node does not say the deadline: the planned one stands.
+	return time.Time{}, nil
 }
 
-func (n *sdkFakeNode) count() (boxes, deleted, execs int) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	return len(n.boxes), len(n.deleted), n.execs
-}
-
-// sdkEnv is a facility over a fake node, with its routes on a mux.
-type sdkEnv struct {
+// sdkTestEnv is a facility over a temp observer dir and a fake node.
+type sdkTestEnv struct {
 	t      *testing.T
-	node   *sdkFakeNode
 	s      *sdkSandbox
+	client *sdkFakeClient
+	dir    string
+	cfg    config.Config
+	on     bool
+	floors sandboxselect.Floors
 	mux    *http.ServeMux
-	via    string
-	bodies []string
+	// connects counts the connections opened (a node call needs one).
+	connects atomic.Int64
 }
 
-func newSDKEnv(t *testing.T, via string) *sdkEnv {
+func newSDKTestEnv(t *testing.T) *sdkTestEnv {
 	t.Helper()
-	dir := t.TempDir()
-	prevActive := sdkSandboxActive
-	sdkSandboxActive = func(string) bool { return true }
-	t.Cleanup(func() { sdkSandboxActive = prevActive })
-	e := &sdkEnv{t: t, node: newSDKFakeNode(t), via: via}
-	e.s = newSDKSandbox(filepath.Join(dir, "config.toml"), dir, nil)
-	e.s.connect = func(context.Context) (sdkConn, error) {
-		box, err := sandhold.NewBox(e.node.srv.URL, sdkFakeKey)
-		if err != nil {
-			return sdkConn{}, err
+	e := &sdkTestEnv{t: t, dir: t.TempDir(), cfg: config.Default(), on: true, floors: sandboxselect.Floors{AllowRemote: true}}
+	// App boxes follow the machine's sandbox switch, as terminals do.
+	e.cfg.Terminal.Sandbox.Enabled = true
+	e.client = &sdkFakeClient{fakeBoxClient: newFakeBoxClient()}
+	e.client.execs = func(_ *fakeBox, spec sandboxremote.ExecSpec) (sandboxremote.Process, error) {
+		out, errOut, code := "hello\n", "", 0
+		if e.client.exec != nil {
+			out, errOut, code = e.client.exec(spec)
 		}
-		return sdkConn{client: box, via: e.via, endpoint: e.node.srv.URL, secrets: []string{sdkFakeKey}}, nil
+		if errOut != "" && spec.Stderr != nil {
+			_, _ = io.WriteString(spec.Stderr, errOut)
+		}
+		return newFakeProcess(out, code), nil
 	}
-	e.s.floors = func() (vocab.IsoClass, []string, bool) { return "", nil, false }
+	e.s = newSDKSandbox("", e.dir, nil)
+	e.s.pid = 4242
+	e.s.load = func() (config.Config, bool) { return e.cfg, e.on }
+	e.s.floors = func() sandboxselect.Floors { return e.floors }
+	e.s.connect = func(tg sdkTarget) (sdkConn, error) {
+		e.connects.Add(1)
+		v, _ := sandboxremote.VendorFor(tg.Backend)
+		return sdkConn{sdkTarget: tg, vendor: v, client: e.client, secrets: []string{sdkTestSecret}}, nil
+	}
+	saveResolve := sdkResolve
+	sdkResolve = func(config.Config) (sdkTarget, *sdksandbox.Refusal) { return sdkTestTarget, nil }
+	t.Cleanup(func() { sdkResolve = saveResolve })
+	t.Cleanup(func() { e.s.bg.Wait() })
 	e.mux = http.NewServeMux()
-	for _, r := range e.s.sdkRoutes() {
-		e.mux.HandleFunc(r.Pattern, r.Handler)
+	for _, r := range e.s.appRoutes() {
+		e.mux.Handle(r.Pattern, r.Handler)
 	}
 	return e
 }
 
-// call sends one request to the facility and decodes the JSON answer.
-func (e *sdkEnv) call(method, path, token string, body any, hdr ...string) (int, map[string]any) {
+// mint mints a token for name with profiles, consenting on the test node.
+func (e *sdkTestEnv) mint(name string, profiles ...string) (string, sdkapptoken.App) {
 	e.t.Helper()
+	tg := sdkTestTarget
+	tok, app, err := sdkMint(e.dir, sdkapptoken.MintRequest{Name: name, Profiles: profiles, By: sdkapptoken.MintedByCLI}, &tg, time.Now())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return tok, app
+}
+
+// do sends an app request with tok and returns the status and the body.
+func (e *sdkTestEnv) do(method, path, tok string, body any) (int, map[string]any) {
+	e.t.Helper()
+	rec := e.raw(method, path, tok, body, nil)
+	out := map[string]any{}
+	if strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			e.t.Fatalf("%s %s: %v: %s", method, path, err, rec.Body.String())
+		}
+	}
+	if strings.Contains(rec.Body.String(), sdkTestSecret) {
+		e.t.Fatalf("%s %s: the node key is in the answer", method, path)
+	}
+	return rec.Code, out
+}
+
+// raw sends a request with extra headers.
+func (e *sdkTestEnv) raw(method, path, tok string, body any, hdr map[string]string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		rd = bytes.NewReader(b)
+	}
+	req := httptest.NewRequest(method, path, rd)
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	e.mux.ServeHTTP(rec, req)
+	return rec
+}
+
+// createBox creates a box and returns its id.
+func (e *sdkTestEnv) createBox(tok string, body map[string]any) string {
+	e.t.Helper()
+	code, out := e.do("POST", "/api/sdk/sandbox/boxes", tok, body)
+	if code != http.StatusCreated {
+		e.t.Fatalf("create: %d %v", code, out)
+	}
+	return out["box"].(map[string]any)["id"].(string)
+}
+
+// apps reads the app store.
+func (e *sdkTestEnv) apps() sdkAppsFile {
+	e.t.Helper()
+	f, err := sdkReadApps(e.dir)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return f
+}
+
+func wantRefusal(t *testing.T, what string, code int, out map[string]any, status int, errCode string) {
+	t.Helper()
+	if code != status || out["error"] != errCode {
+		t.Fatalf("%s: got %d %v, want %d %s", what, code, out, status, errCode)
+	}
+	if m, _ := out["message"].(string); m == "" {
+		t.Fatalf("%s: no message", what)
+	}
+}
+
+// TestSDKSandboxGates: off, no token, a bad token, a revoked token, a
+// browser and a token in the URL are refused before any node call.
+func TestSDKSandboxGates(t *testing.T) {
+	e := newSDKTestEnv(t)
+	tok, app := e.mint("gates")
+
+	e.on = false
+	code, out := e.do("GET", "/api/sdk/sandbox/status", tok, nil)
+	wantRefusal(t, "off", code, out, 404, sdksandbox.CodeSandboxOff)
+	e.on = true
+
+	code, out = e.do("GET", "/api/sdk/sandbox/status", "", nil)
+	if code != 401 {
+		t.Errorf("no token: %d %v", code, out)
+	}
+	code, out = e.do("GET", "/api/sdk/sandbox/status", "sbat1_"+strings.Repeat("0", 48), nil)
+	if code != 401 {
+		t.Errorf("unknown token: %d %v", code, out)
+	}
+
+	rec := e.raw("GET", "/api/sdk/sandbox/status", tok, nil, map[string]string{"Origin": "http://127.0.0.1:8820"})
+	if rec.Code != 403 || !strings.Contains(rec.Body.String(), sdksandbox.CodeBrowserRefused) {
+		t.Errorf("browser: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = e.raw("GET", "/api/sdk/sandbox/status", tok, nil, map[string]string{"Sec-Fetch-Site": "same-origin"})
+	if rec.Code != 403 {
+		t.Errorf("browser fetch marks: %d", rec.Code)
+	}
+	rec = e.raw("GET", "/api/sdk/sandbox/status?token="+tok, tok, nil, nil)
+	if rec.Code != 400 || strings.Contains(rec.Body.String(), tok) {
+		t.Errorf("token in URL: %d %s", rec.Code, rec.Body.String())
+	}
+
+	if err := sdkRevoke(e.dir, app.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	code, out = e.do("GET", "/api/sdk/sandbox/status", tok, nil)
+	if code != 401 && code != 403 {
+		t.Errorf("revoked: %d %v", code, out)
+	}
+	if e.connects.Load() != 0 || len(e.client.calls) != 0 {
+		t.Errorf("a refused request reached the node: %d connects, %v", e.connects.Load(), e.client.calls)
+	}
+}
+
+// TestSDKSandboxStatus is the contract's status case.
+func TestSDKSandboxStatus(t *testing.T) {
+	e := newSDKTestEnv(t)
+	tok, app := e.mint("status-app")
+	code, out := e.do("GET", "/api/sdk/sandbox/status", tok, nil)
+	if code != 200 {
+		t.Fatalf("status: %d %v", code, out)
+	}
+	if out["app_id"] != app.ID || out["name"] != "status-app" || out["status"] != "active" || out["backend"] != sandboxremote.VendorSandHold {
+		t.Errorf("status: %v", out)
+	}
+	life := out["lifetime"].(map[string]any)
+	if life["default_seconds"] != float64(900) || life["max_seconds"] != float64(86400) {
+		t.Errorf("lifetime: %v", life)
+	}
+	if out["api_version"] != float64(sdksandbox.APIVersion) {
+		t.Errorf("api_version: %v", out["api_version"])
+	}
+	if e.connects.Load() != 0 {
+		t.Errorf("status called the node")
+	}
+}
+
+// TestSDKSandboxNoBackend and consent: a backend that cannot be resolved
+// is no_backend, and a node the person did not agree to is
+// consent_required, both before the node is called.
+func TestSDKSandboxNoBackendAndConsent(t *testing.T) {
+	e := newSDKTestEnv(t)
+	tok, app := e.mint("consent-app")
+
+	sdkResolve = func(config.Config) (sdkTarget, *sdksandbox.Refusal) {
+		return sdkTarget{}, sdksandbox.Refuse(503, sdksandbox.CodeNoBackend, "No sandbox backend that can hold app boxes is on.")
+	}
+	code, out := e.do("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{})
+	wantRefusal(t, "no backend", code, out, 503, sdksandbox.CodeNoBackend)
+
+	other := sdkTarget{Backend: sandboxremote.VendorSandHold, Endpoint: "https://other.example.com", Name: "SandHold"}
+	sdkResolve = func(config.Config) (sdkTarget, *sdksandbox.Refusal) { return other, nil }
+	code, out = e.do("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{})
+	wantRefusal(t, "another node", code, out, 409, sdksandbox.CodeConsentRequired)
+	if !strings.Contains(out["message"].(string), app.ID) {
+		t.Errorf("the consent refusal does not say how: %v", out["message"])
+	}
+	if e.connects.Load() != 0 {
+		t.Errorf("a refused create reached the node")
+	}
+	if err := sdkRecordConsent(e.dir, app.ID, other, sdkapptoken.MintedByCLI, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	e.createBox(tok, map[string]any{})
+}
+
+// TestSDKSandboxBoxLifecycle: create with every option, the files, the
+// runs (whole and streamed), the read, the delete, and the run list.
+func TestSDKSandboxBoxLifecycle(t *testing.T) {
+	e := newSDKTestEnv(t)
+	tok, app := e.mint("life", "python", sdkapptoken.DefaultProfileKey)
+
+	code, out := e.do("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{"profile": "gpu"})
+	wantRefusal(t, "profile not allowed", code, out, 403, sdksandbox.CodeProfileNotAllowed)
+
+	code, out = e.do("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{"profile": "python", "network": "internet", "ttl_seconds": 300, "run_id": "job-1"})
+	if code != 201 {
+		t.Fatalf("create: %d %v", code, out)
+	}
+	box := out["box"].(map[string]any)
+	id := box["id"].(string)
+	if box["profile"] != "python" || box["run_id"] != "job-1" || box["expires_at"] == "" || box["max_expires_at"] == "" {
+		t.Errorf("box: %v", box)
+	}
+	fb, _ := e.client.box(id)
+	if fb.spec.TimeoutSeconds != 300 || fb.spec.Template != "python" || fb.spec.Labels[sdksandbox.LabelApp] != app.ID {
+		t.Errorf("spec: %+v", fb.spec)
+	}
+
+	code, out = e.do("PUT", "/api/sdk/sandbox/boxes/"+id+"/files", tok, map[string]any{"files": []map[string]any{
+		{"path": "main.py", "content": "print(1)"},
+		{"path": "data/x.bin", "content_b64": base64.StdEncoding.EncodeToString([]byte{0, 1, 2})},
+	}})
+	if code != 200 || out["written"] != float64(2) {
+		t.Fatalf("write: %d %v", code, out)
+	}
+	if string(fb.files["/workspace/main.py"]) != "print(1)" || !bytes.Equal(fb.files["/workspace/data/x.bin"], []byte{0, 1, 2}) {
+		t.Errorf("files: %v", fb.files)
+	}
+	code, out = e.do("PUT", "/api/sdk/sandbox/boxes/"+id+"/files", tok, map[string]any{"files": []map[string]any{{"path": "../etc/passwd", "content": "x"}}})
+	if code != 400 {
+		t.Errorf("a path out of the workspace: %d %v", code, out)
+	}
+
+	code, out = e.do("GET", "/api/sdk/sandbox/boxes/"+id+"/files?path=data/x.bin", tok, nil)
+	if _, has := out["truncated"]; code != 200 || out["content_b64"] != base64.StdEncoding.EncodeToString([]byte{0, 1, 2}) || out["size"] != float64(3) || has {
+		t.Errorf("read: %d %v", code, out)
+	}
+	// M5: a file over the max is refused whole, never cut.
+	code, out = e.do("GET", "/api/sdk/sandbox/boxes/"+id+"/files?path=data/x.bin&max=2", tok, nil)
+	wantRefusal(t, "a file over the max", code, out, 413, sdksandbox.CodeTooLarge)
+	code, out = e.do("GET", "/api/sdk/sandbox/boxes/"+id+"/files?path=nope.txt", tok, nil)
+	wantRefusal(t, "missing file", code, out, 404, sdksandbox.CodeNotFound)
+
+	e.client.exec = func(spec sandboxremote.ExecSpec) (string, string, int) {
+		return "out:" + strings.Join(spec.Argv, " ") + "\n", "warn " + sdkTestSecret + "\n", 0
+	}
+	code, out = e.do("POST", "/api/sdk/sandbox/boxes/"+id+"/exec", tok, map[string]any{"argv": []string{"ls", "-l"}, "env": map[string]string{"A": "1"}})
+	if code != 200 {
+		t.Fatalf("exec argv: %d %v", code, out)
+	}
+	res := out["result"].(map[string]any)
+	if res["outcome"] != "ok" || res["stdout"] != "out:ls -l\n" || res["exec_id"] == "" {
+		t.Errorf("exec argv: %v", res)
+	}
+
+	// Code goes to the runtime's file and runs with its interpreter.
+	e.client.exec = func(spec sandboxremote.ExecSpec) (string, string, int) { return strings.Join(spec.Argv, " "), "", 3 }
+	code, out = e.do("POST", "/api/sdk/sandbox/boxes/"+id+"/exec", tok, map[string]any{"code": "print(2)", "runtime": "python"})
+	res = out["result"].(map[string]any)
+	if code != 200 || res["outcome"] != "error" || res["exit_code"] != float64(3) || !strings.Contains(res["stdout"].(string), "/workspace/") {
+		t.Errorf("exec code: %d %v", code, res)
+	}
+
+	// Streamed: stdout and stderr events, then exit.
+	e.client.exec = func(sandboxremote.ExecSpec) (string, string, int) { return "a\n", "b\n", 0 }
+	rec := e.raw("POST", "/api/sdk/sandbox/boxes/"+id+"/exec", tok, map[string]any{"argv": []string{"true"}, "stream": true}, nil)
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "application/x-ndjson" {
+		t.Fatalf("stream: %d %s", rec.Code, rec.Body.String())
+	}
+	var types []string
+	sc := bufio.NewScanner(rec.Body)
+	for sc.Scan() {
+		var ev sdksandbox.Event
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			t.Fatal(err)
+		}
+		types = append(types, ev.Type)
+		if ev.Type == sdksandbox.EventExit && (ev.Result == nil || ev.Result.Outcome != "ok" || ev.Result.Stdout != "") {
+			t.Errorf("exit event: %+v", ev.Result)
+		}
+	}
+	if len(types) < 3 || types[len(types)-1] != sdksandbox.EventExit {
+		t.Errorf("stream events: %v", types)
+	}
+
+	code, out = e.do("DELETE", "/api/sdk/sandbox/boxes/"+id, tok, nil)
+	if code != 200 || out["deleted"] != true {
+		t.Fatalf("delete: %d %v", code, out)
+	}
+	if _, err := e.client.box(id); !errors.Is(err, sandboxremote.ErrNotFound) {
+		t.Errorf("the box was not deleted on the node")
+	}
+	code, out = e.do("POST", "/api/sdk/sandbox/boxes/"+id+"/exec", tok, map[string]any{"argv": []string{"true"}})
+	wantRefusal(t, "a deleted box", code, out, 404, sdksandbox.CodeNotFound)
+
+	f := e.apps()
+	if len(f.Runs) != 1 || f.Runs[0].EndReason != sdkEndStopped || f.Runs[0].Execs != 3 || f.Runs[0].BoxID != id {
+		t.Errorf("runs: %+v", f.Runs)
+	}
+	if recs := hostedLoadRecords(e.dir); len(recs) != 0 {
+		t.Errorf("a teardown record is left after the delete: %+v", recs)
+	}
+}
+
+// TestSDKSandboxOtherAppsBox: an app never reaches another app's box.
+func TestSDKSandboxOtherAppsBox(t *testing.T) {
+	e := newSDKTestEnv(t)
+	tokA, _ := e.mint("a")
+	tokB, _ := e.mint("b")
+	id := e.createBox(tokA, map[string]any{})
+	for _, c := range []struct{ method, path string }{
+		{"DELETE", "/api/sdk/sandbox/boxes/" + id},
+		{"GET", "/api/sdk/sandbox/boxes/" + id + "/files?path=x"},
+		{"POST", "/api/sdk/sandbox/boxes/" + id + "/extend"},
+	} {
+		var body any
+		if c.method == "POST" {
+			body = map[string]any{}
+		}
+		code, out := e.do(c.method, c.path, tokB, body)
+		wantRefusal(t, c.method+" "+c.path, code, out, 404, sdksandbox.CodeNotFound)
+	}
+}
+
+// TestSDKSandboxExtend: an extension moves the deadline, never past the
+// box's whole life; at the cap it is lifetime_cap.
+func TestSDKSandboxExtend(t *testing.T) {
+	e := newSDKTestEnv(t)
+	e.cfg.Terminal.Sandbox.Apps.TimeoutSeconds = 120
+	e.cfg.Terminal.Sandbox.Apps.MaxLifetimeSeconds = 300
+	tok, _ := e.mint("ext")
+	id := e.createBox(tok, map[string]any{"ttl_seconds": 60})
+
+	// Later, so the extension moves the deadline.
+	base := time.Now()
+	e.s.now = func() time.Time { return base.Add(50 * time.Second) }
+	code, out := e.do("POST", "/api/sdk/sandbox/boxes/"+id+"/extend", tok, map[string]any{})
+	if code != 200 {
+		t.Fatalf("extend: %d %v", code, out)
+	}
+	if len(e.client.extended) != 1 || e.client.extended[0] > 120 || e.client.extended[0] < 60 {
+		t.Errorf("extended by %v", e.client.extended)
+	}
+	exp, _ := time.Parse(time.RFC3339, out["box"].(map[string]any)["expires_at"].(string))
+	maxExp, _ := time.Parse(time.RFC3339, out["box"].(map[string]any)["max_expires_at"].(string))
+	if exp.After(maxExp) {
+		t.Errorf("extended past the whole life: %v > %v", exp, maxExp)
+	}
+
+	// Near the end of the whole life: the extension stops at the cap, then
+	// the next is refused.
+	e.s.now = func() time.Time { return base.Add(250 * time.Second) }
+	e.s.mu.Lock()
+	b := e.s.boxes[id]
+	b.Deadline = base.Add(290 * time.Second)
+	e.s.mu.Unlock()
+	if code, out = e.do("POST", "/api/sdk/sandbox/boxes/"+id+"/extend", tok, map[string]any{"ttl_seconds": 120}); code != 200 {
+		t.Fatalf("extend to the cap: %d %v", code, out)
+	}
+	e.s.mu.Lock()
+	atCap := !e.s.boxes[id].Deadline.Before(e.s.boxes[id].MaxDeadline)
+	e.s.mu.Unlock()
+	if !atCap {
+		t.Errorf("the extension did not reach the cap")
+	}
+	code, out = e.do("POST", "/api/sdk/sandbox/boxes/"+id+"/extend", tok, map[string]any{})
+	wantRefusal(t, "at the cap", code, out, 409, sdksandbox.CodeLifetimeCap)
+
+	// A backend without the timeout API cannot extend.
+	e2 := newSDKTestEnv(t)
+	plain := newFakeBoxClient()
+	e2.s.connect = func(tg sdkTarget) (sdkConn, error) {
+		v, _ := sandboxremote.VendorFor(tg.Backend)
+		return sdkConn{sdkTarget: tg, vendor: v, client: plain}, nil
+	}
+	tok2, _ := e2.mint("noext")
+	id2 := e2.createBox(tok2, map[string]any{})
+	code, out = e2.do("POST", "/api/sdk/sandbox/boxes/"+id2+"/extend", tok2, map[string]any{})
+	wantRefusal(t, "no extender", code, out, 409, sdksandbox.CodeLifetimeCap)
+}
+
+// TestSDKSandboxQuota: boxes at once, runs a minute and the day's
+// box-minutes, and the hosted daily cap.
+func TestSDKSandboxQuota(t *testing.T) {
+	e := newSDKTestEnv(t)
+	e.cfg.Terminal.Sandbox.Apps.BoxesAtOnce = 1
+	e.cfg.Terminal.Sandbox.Apps.RunsPerMinute = 2
+	tok, _ := e.mint("quota")
+	id := e.createBox(tok, map[string]any{})
+	code, out := e.do("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{})
+	wantRefusal(t, "boxes at once", code, out, 429, sdksandbox.CodeQuotaExceeded)
+
+	for i := 0; i < 2; i++ {
+		if code, out = e.do("POST", "/api/sdk/sandbox/boxes/"+id+"/exec", tok, map[string]any{"argv": []string{"true"}}); code != 200 {
+			t.Fatalf("run %d: %d %v", i, code, out)
+		}
+	}
+	code, out = e.do("POST", "/api/sdk/sandbox/boxes/"+id+"/exec", tok, map[string]any{"argv": []string{"true"}})
+	wantRefusal(t, "runs a minute", code, out, 429, sdksandbox.CodeQuotaExceeded)
+	// Streamed, the refusal is an error event.
+	rec := e.raw("POST", "/api/sdk/sandbox/boxes/"+id+"/exec", tok, map[string]any{"argv": []string{"true"}, "stream": true}, nil)
+	if !strings.Contains(rec.Body.String(), `"type":"error"`) || !strings.Contains(rec.Body.String(), sdksandbox.CodeQuotaExceeded) {
+		t.Errorf("streamed refusal: %s", rec.Body.String())
+	}
+
+	// The day's box-minutes.
+	e3 := newSDKTestEnv(t)
+	e3.cfg.Terminal.Sandbox.Apps.BoxMinutesPerDay = 20
+	tok3, _ := e3.mint("day")
+	id3 := e3.createBox(tok3, map[string]any{})
+	if code, out = e3.do("DELETE", "/api/sdk/sandbox/boxes/"+id3, tok3, nil); code != 200 {
+		t.Fatal(code, out)
+	}
+	if err := sdkUpdateApps(e3.dir, func(f *sdkAppsFile) error {
+		for id := range f.Minutes {
+			f.book(id, time.Now(), 20)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, out = e3.do("POST", "/api/sdk/sandbox/boxes", tok3, map[string]any{})
+	wantRefusal(t, "box-minutes a day", code, out, 429, sdksandbox.CodeQuotaExceeded)
+
+	// The hosted daily cap counts every box on the backend.
+	e4 := newSDKTestEnv(t)
+	e4.cfg.Terminal.Sandbox.Hosted.DailyBoxMinutes = 10
+	e4.cfg.Terminal.Sandbox.Hosted.LimitsSet.DailyBoxMinutes = true
+	tok4, _ := e4.mint("hosted-cap")
+	code, out = e4.do("POST", "/api/sdk/sandbox/boxes", tok4, map[string]any{})
+	// A 15-minute box does not fit a 10-minute day: refused, never booked
+	// past the cap.
+	wantRefusal(t, "hosted daily cap", code, out, 429, sdksandbox.CodeQuotaExceeded)
+	if e4.connects.Load() != 0 && len(e4.client.calls) != 0 {
+		t.Errorf("a box past the hosted cap reached the node: %v", e4.client.calls)
+	}
+}
+
+// TestSDKSandboxOneShot: run creates a box, writes the files, runs the
+// code and deletes the box, even when the run fails.
+func TestSDKSandboxOneShot(t *testing.T) {
+	e := newSDKTestEnv(t)
+	tok, _ := e.mint("oneshot")
+	e.client.exec = func(spec sandboxremote.ExecSpec) (string, string, int) { return "42\n", "", 1 }
+	code, out := e.do("POST", "/api/sdk/sandbox/run", tok, map[string]any{
+		"code": "print(42)", "runtime": "python", "files": []map[string]any{{"path": "in.txt", "content": "x"}},
+	})
+	if code != 200 {
+		t.Fatalf("run: %d %v", code, out)
+	}
+	res := out["result"].(map[string]any)
+	if res["stdout"] != "42\n" || res["outcome"] != "error" || res["exit_code"] != float64(1) {
+		t.Errorf("result: %v", res)
+	}
+	f := e.apps()
+	if len(f.Runs) != 1 || f.Runs[0].EndReason != sdkEndOneShot {
+		t.Errorf("runs: %+v", f.Runs)
+	}
+	for _, b := range e.client.boxes {
+		if !b.deleted || string(b.files["/workspace/in.txt"]) != "x" {
+			t.Errorf("box %s: deleted %v files %v", b.id, b.deleted, b.files)
+		}
+	}
+}
+
+// TestSDKSandboxCreateFailures: a failed create books nothing and leaves
+// no record; a lost create keeps its record for the leftovers list.
+func TestSDKSandboxCreateFailures(t *testing.T) {
+	e := newSDKTestEnv(t)
+	tok, _ := e.mint("fail")
+	e.client.createErr = errors.New("node said no for " + sdkTestSecret)
+	code, out := e.do("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{})
+	wantRefusal(t, "create failed", code, out, 502, sdksandbox.CodeBackendError)
+	if recs := hostedLoadRecords(e.dir); len(recs) != 0 {
+		t.Errorf("a failed create left a record: %+v", recs)
+	}
+	f := e.apps()
+	if len(f.Runs) != 1 || f.Runs[0].EndReason != sdkEndFailed || f.Runs[0].Minutes != 0 {
+		t.Errorf("runs: %+v", f.Runs)
+	}
+
+	// M1: a lost create is resolved off the request: the box made under
+	// its label is deleted, the record removed and the minutes returned.
+	e.client.createErr = nil
+	e.client.loseCreate = true
+	code, _ = e.do("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{})
+	if code == 201 {
+		t.Fatal("a lost create answered a box")
+	}
+	e.s.bg.Wait()
+	if recs := hostedLoadRecords(e.dir); len(recs) != 0 {
+		t.Fatalf("a resolved lost create left a record: %+v", recs)
+	}
+	for _, b := range e.client.boxes {
+		if !b.deleted {
+			t.Errorf("the lost create's box %s was not deleted", b.id)
+		}
+	}
+	f = e.apps()
+	if r := f.Runs[len(f.Runs)-1]; r.EndReason != sdkEndLost || r.EndedAt.IsZero() || r.Minutes > 1 {
+		t.Errorf("the lost run: %+v", r)
+	}
+	if m := f.minutesOn(f.Runs[0].App, sandboxremote.DayOf(time.Now())); m > 1 {
+		t.Errorf("the lost create's minutes were not returned: %d", m)
+	}
+	e.s.mu.Lock()
+	open := e.s.openLocked(f.Runs[0].App)
+	e.s.mu.Unlock()
+	if open != 0 {
+		t.Errorf("a resolved create still counts as open: %d", open)
+	}
+
+	// A lost create whose label cannot be listed keeps its record, shown
+	// in the leftovers list, and the next sweep resolves it.
+	e.client.loseCreate = true
+	e.client.listErr = errors.New("list down")
+	code, _ = e.do("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{})
+	if code == 201 {
+		t.Fatal("a lost create answered a box")
+	}
+	e.s.bg.Wait()
+	recs := hostedLoadRecords(e.dir)
+	if len(recs) != 1 || recs[0].State != sandboxremote.StateCreateLost {
+		t.Fatalf("an unresolved lost create's record: %+v", recs)
+	}
+	if list := hostedLeftoverList(e.dir); len(list) != 1 {
+		t.Errorf("an unresolved lost create is not a leftover: %+v", list)
+	}
+	e.client.listErr = nil
+	if n := e.s.sweepLeftovers(context.Background()); n != 1 {
+		t.Errorf("the sweep cleared %d", n)
+	}
+	if recs := hostedLoadRecords(e.dir); len(recs) != 0 {
+		t.Errorf("records left: %+v", recs)
+	}
+}
+
+// TestSDKSandboxSweepLeftovers (M2, S2): an app's box is live in the
+// hosted leftovers list while the daemon that made it beats; a second
+// daemon on the same directory leaves it alone; once the first stops, the
+// next one's sweep deletes the box and ends its run as lost, and never
+// sweeps its own boxes.
+func TestSDKSandboxSweepLeftovers(t *testing.T) {
+	e := newSDKTestEnv(t)
+	tok, _ := e.mint("sweep")
+	id := e.createBox(tok, map[string]any{})
+	recs := hostedLoadRecords(e.dir)
+	if len(recs) != 1 || recs[0].Extra[sdkInstanceKey] != e.s.instance {
+		t.Fatalf("the box's record: %+v", recs)
+	}
+	if list := hostedLeftoverList(e.dir); len(list) != 0 {
+		t.Errorf("a live app box is listed as a leftover: %+v", list)
+	}
+	if err := hostedDeleteRun(context.Background(), e.dir, recs[0].RunID, false, io.Discard); err == nil || !strings.Contains(err.Error(), "--force") {
+		t.Errorf("a non-forced delete of a live app box: %v", err)
+	}
+
+	// A second daemon on the same machine.
+	next := newSDKTestEnv(t)
+	next.dir, next.client = e.dir, e.client
+	next.s = newSDKSandbox("", e.dir, nil)
+	next.s.pid = 4243
+	t.Cleanup(next.s.bg.Wait)
+	next.s.load, next.s.floors = e.s.load, e.s.floors
+	next.s.connect = e.s.connect
+	next.mux = http.NewServeMux()
+	for _, r := range next.s.appRoutes() {
+		next.mux.Handle(r.Pattern, r.Handler)
+	}
+	if next.s.instance == e.s.instance {
+		t.Fatal("two starts share an instance mark")
+	}
+	if n := next.s.sweepLeftovers(context.Background()); n != 0 {
+		t.Fatalf("a second daemon swept the first one's live box (%d)", n)
+	}
+	if _, err := e.client.box(id); err != nil {
+		t.Fatal("the first daemon's live box was deleted")
+	}
+
+	// The first daemon stops: its box is a leftover until swept.
+	e.s.unbeat()
+	if list := hostedLeftoverList(e.dir); len(list) != 1 {
+		t.Errorf("the stopped daemon's box is not a leftover: %+v", list)
+	}
+	if n := next.s.sweepLeftovers(context.Background()); n != 1 {
+		t.Fatalf("swept %d", n)
+	}
+	if _, err := e.client.box(id); !errors.Is(err, sandboxremote.ErrNotFound) {
+		t.Error("the left box was not deleted")
+	}
+	f := e.apps()
+	if f.Runs[0].EndReason != sdkEndLost || f.Runs[0].EndedAt.IsZero() {
+		t.Errorf("run: %+v", f.Runs[0])
+	}
+	if recs := hostedLoadRecords(e.dir); len(recs) != 0 {
+		t.Errorf("records left: %+v", recs)
+	}
+	// Its own boxes are never swept.
+	id2 := next.createBox(tok, map[string]any{})
+	if n := next.s.sweepLeftovers(context.Background()); n != 0 {
+		t.Errorf("swept its own box (%d)", n)
+	}
+	if _, err := e.client.box(id2); err != nil {
+		t.Error("its own box was deleted")
+	}
+}
+
+// TestSDKSandboxRevokeDeletesBoxes: a revoke from the dashboard deletes the
+// app's open boxes; one from the CLI is noticed at the next request.
+func TestSDKSandboxRevokeDeletesBoxes(t *testing.T) {
+	e := newSDKTestEnv(t)
+	tok, app := e.mint("rev")
+	id := e.createBox(tok, map[string]any{})
+	if err := sdkRevoke(e.dir, app.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	tok2, _ := e.mint("other")
+	e.do("GET", "/api/sdk/sandbox/status", tok2, nil)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := e.client.box(id); errors.Is(err, sandboxremote.ErrNotFound) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the revoked app's box was not deleted")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestSDKSandboxIsolation: the org floors are judged on the row; a remote
+// row the org forbids is refused.
+func TestSDKSandboxIsolation(t *testing.T) {
+	e := newSDKTestEnv(t)
+	tok, _ := e.mint("iso")
+	e.floors = sandboxselect.Floors{AllowRemote: false}
+	code, out := e.do("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{})
+	wantRefusal(t, "remote forbidden", code, out, 403, sdksandbox.CodeIsolationRefused)
+	e.floors = sandboxselect.Floors{AllowRemote: true}
+	code, out = e.do("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{"min_isolation": "hw_vm"})
+	wantRefusal(t, "a class the node does not offer", code, out, 409, sdksandbox.CodeIsolationRefused)
+	if len(e.client.calls) != 0 {
+		t.Errorf("a refused create reached the node: %v", e.client.calls)
+	}
+}
+
+// sdkDash sends a dashboard request with the confirm token.
+func (e *sdkTestEnv) sdkDash(method, path string, body any) *httptest.ResponseRecorder {
+	e.t.Helper()
+	tokRec := e.raw("GET", "/api/sdk/apps", "", nil, nil)
+	var confirm string
+	for _, c := range tokRec.Result().Cookies() {
+		if c.Name == hostedConfirmCookie {
+			confirm = c.Value
+		}
+	}
+	if confirm == "" {
+		e.t.Fatalf("no confirm cookie: %d %s", tokRec.Code, tokRec.Body.String())
+	}
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -248,472 +832,223 @@ func (e *sdkEnv) call(method, path, token string, body any, hdr ...string) (int,
 	}
 	req := httptest.NewRequest(method, path, rd)
 	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	for i := 0; i+1 < len(hdr); i += 2 {
-		req.Header.Set(hdr[i], hdr[i+1])
-	}
+	req.Header.Set(hostedConfirmHeader, confirm)
+	req.AddCookie(&http.Cookie{Name: hostedConfirmCookie, Value: confirm})
 	rec := httptest.NewRecorder()
 	e.mux.ServeHTTP(rec, req)
-	raw := rec.Body.String()
-	e.bodies = append(e.bodies, raw)
-	var out map[string]any
-	_ = json.Unmarshal([]byte(raw), &out)
-	return rec.Code, out
+	return rec
 }
 
-// approvedApp asks for a token, approves it and allows the default profile.
-func (e *sdkEnv) approvedApp(profiles ...string) (string, string) {
-	e.t.Helper()
-	code, out := e.call("POST", "/api/sdk/app-token", "", map[string]any{"name": "test-bot"})
-	if code != 202 {
-		e.t.Fatalf("token: %d %v", code, out)
+// TestSDKSandboxDashboard: list, mint (consent required, token shown
+// once), revoke and consent; an agent's process is refused; off is off.
+func TestSDKSandboxDashboard(t *testing.T) {
+	e := newSDKTestEnv(t)
+	rec := e.sdkDash("POST", "/api/sdk/apps/mint", map[string]any{"name": "dash"})
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), sdksandbox.CodeConsentRequired) {
+		t.Errorf("mint without consent: %d %s", rec.Code, rec.Body.String())
 	}
-	tok, id := out["token"].(string), out["app_id"].(string)
-	if ref := e.s.decide(context.Background(), id, sdkapptoken.EventApprove); ref != nil {
-		e.t.Fatalf("approve: %v", ref)
+	rec = e.sdkDash("POST", "/api/sdk/apps/mint", map[string]any{"name": "dash", "profiles": []string{"python"}, "consent": true})
+	if rec.Code != 201 {
+		t.Fatalf("mint: %d %s", rec.Code, rec.Body.String())
 	}
-	for _, p := range append([]string{""}, profiles...) {
-		if ref := e.s.allow(context.Background(), id, p, false); ref != nil {
-			e.t.Fatalf("allow: %v", ref)
-		}
+	var minted map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &minted)
+	tok, _ := minted["token"].(string)
+	id, _ := minted["app_id"].(string)
+	if !sdkapptoken.LooksLikeToken(tok) || minted["env"] != sdkapptoken.EnvName {
+		t.Fatalf("mint: %v", minted)
 	}
-	return tok, id
-}
-
-// assertNoSecret: no answer carried the key (SDKSBX-1).
-func (e *sdkEnv) assertNoSecret() {
-	e.t.Helper()
-	for _, b := range e.bodies {
-		if strings.Contains(b, sdkFakeKey) {
-			e.t.Fatalf("an answer carried the SandHold key: %s", b)
-		}
-	}
-}
-
-func errCode(out map[string]any) string { s, _ := out["error"].(string); return s }
-
-func TestSDKSandboxTokenLifecycle(t *testing.T) {
-	e := newSDKEnv(t, "org")
-	code, out := e.call("POST", "/api/sdk/app-token", "", map[string]any{"name": "bot"})
-	if code != 202 || !strings.HasPrefix(out["token"].(string), sdkapptoken.Prefix) || out["status"] != "pending" {
-		t.Fatalf("%d %v", code, out)
-	}
-	tok, id := out["token"].(string), out["app_id"].(string)
-	if code, out := e.call("GET", "/api/sdk/sandbox/status", tok, nil); code != 403 || errCode(out) != sdkapptoken.CodeAppPending {
-		t.Fatalf("pending: %d %v", code, out)
-	}
-	if code, out := e.call("GET", "/api/sdk/sandbox/status", "", nil); code != 401 || errCode(out) != sdkapptoken.CodeUnauthorized {
-		t.Fatalf("no token: %d %v", code, out)
-	}
-	if ref := e.s.decide(context.Background(), id, sdkapptoken.EventApprove); ref != nil {
-		t.Fatal(ref)
-	}
-	if code, out := e.call("GET", "/api/sdk/sandbox/status", tok, nil); code != 200 || out["status"] != "approved" {
-		t.Fatalf("approved: %d %v", code, out)
-	}
-	// The store keeps only the token's hash.
-	raw, _ := os.ReadFile(sdkAppsPath(e.s.observerDir))
-	if strings.Contains(string(raw), tok) || !strings.Contains(string(raw), sdkapptoken.Hash(tok)) {
-		t.Fatal("the app store must hold the hash, never the token")
-	}
-	// The dashboard list never shows the token or its hash.
-	code, out = e.call("GET", "/api/sdk/apps", "", nil)
-	b, _ := json.Marshal(out)
-	if code != 200 || strings.Contains(string(b), tok) || strings.Contains(string(b), sdkapptoken.Hash(tok)) {
-		t.Fatalf("list: %d %s", code, b)
-	}
-	if ref := e.s.decide(context.Background(), id, sdkapptoken.EventRevoke); ref != nil {
-		t.Fatal(ref)
-	}
-	if code, out := e.call("GET", "/api/sdk/sandbox/status", tok, nil); code != 403 || errCode(out) != sdkapptoken.CodeAppRevoked {
-		t.Fatalf("revoked: %d %v", code, out)
-	}
-}
-
-// TestSDKSandboxScopeAndBrowser: 403 without sdk:sandbox; a browser's marks
-// are refused even with a good token.
-func TestSDKSandboxScopeAndBrowser(t *testing.T) {
-	e := newSDKEnv(t, "org")
-	tok, id := e.approvedApp()
-	if code, out := e.call("GET", "/api/sdk/sandbox/status", tok, nil, "Origin", "http://127.0.0.1:8081"); code != 403 || errCode(out) != sdksandbox.CodeBrowserRefused {
-		t.Fatalf("origin: %d %v", code, out)
-	}
-	if code, out := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{}, "Sec-Fetch-Site", "same-origin"); code != 403 || errCode(out) != sdksandbox.CodeBrowserRefused {
-		t.Fatalf("sec-fetch: %d %v", code, out)
-	}
-	// Node's fetch sends Sec-Fetch-Mode: cors on every request: not a browser.
-	if code, out := e.call("GET", "/api/sdk/sandbox/status", tok, nil, "Sec-Fetch-Mode", "cors"); code != 200 {
-		t.Fatalf("node fetch: %d %v", code, out)
-	}
-	if code, _ := e.call("POST", "/api/sdk/app-token", "", map[string]any{"name": "x"}, "Referer", "http://evil.example/"); code != 403 {
-		t.Fatalf("a web page asking for a token: %d", code)
-	}
-	if err := e.s.update(func(f *sdkAppsFile) error { f.find(id).Scopes = nil; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if code, out := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{}); code != 403 || errCode(out) != sdkapptoken.CodeInsufficientScope {
-		t.Fatalf("scope: %d %v", code, out)
-	}
-	if boxes, _, _ := e.node.count(); boxes != 0 {
-		t.Fatal("nothing may be created")
-	}
-}
-
-// TestSDKSandboxBoxLifecycle: create, files, streamed exec, read, delete,
-// with the labels on the box, the record and the ledger, and no key in any
-// answer.
-func TestSDKSandboxBoxLifecycle(t *testing.T) {
-	e := newSDKEnv(t, "org")
-	tok, id := e.approvedApp()
-	code, out := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{"run_id": "run-7", "ttl_seconds": 300})
-	if code != 201 {
-		t.Fatalf("create: %d %v", code, out)
-	}
-	box := out["box"].(map[string]any)
-	bid := box["id"].(string)
-	if box["network"] != "none" || box["backend"] != "sandhold" {
-		t.Fatalf("box %v", box)
-	}
-	e.node.mu.Lock()
-	md := e.node.boxes[bid]["metadata"].(map[string]string)
-	e.node.mu.Unlock()
-	if md[sdksandbox.LabelApp] != id || md[sdksandbox.LabelSDKRun] != "run-7" || !sdksandbox.IsSDKRun(md[sandboxremote.LabelKey]) {
-		t.Fatalf("labels %v", md)
-	}
-	recs := hostedLoadRecords(e.s.observerDir)
-	if len(recs) != 1 || recs[0].VendorID != bid || recs[0].Extra[hostedHelperPIDKey] == "" {
-		t.Fatalf("records %+v", recs)
-	}
-	if code, out := e.call("PUT", "/api/sdk/sandbox/boxes/"+bid+"/files", tok, map[string]any{"files": []map[string]any{
-		{"path": "data/in.txt", "content": "hello"}, {"path": "b.bin", "content_b64": base64.StdEncoding.EncodeToString([]byte{1, 2})},
-	}}); code != 200 {
-		t.Fatalf("write: %d %v", code, out)
-	}
-	if code, out := e.call("PUT", "/api/sdk/sandbox/boxes/"+bid+"/files", tok, map[string]any{"files": []map[string]any{{"path": "../etc/x", "content": "x"}}}); code != 400 {
-		t.Fatalf("escape: %d %v", code, out)
-	}
-	code, out = e.call("GET", "/api/sdk/sandbox/boxes/"+bid+"/files?path=data/in.txt", tok, nil)
-	if got, _ := base64.StdEncoding.DecodeString(out["content_b64"].(string)); code != 200 || string(got) != "hello" {
-		t.Fatalf("read: %d %v", code, out)
-	}
-	// A streamed run of code: NDJSON stdout, stderr, then exit.
-	req := httptest.NewRequest("POST", "/api/sdk/sandbox/boxes/"+bid+"/exec", strings.NewReader(`{"code":"print(1)","stream":true}`))
-	req.Header.Set("Authorization", "Bearer "+tok)
-	rec := httptest.NewRecorder()
-	e.mux.ServeHTTP(rec, req)
-	var types []string
-	var exit *sdksandbox.ExecResult
-	sc := bufio.NewScanner(strings.NewReader(rec.Body.String()))
-	for sc.Scan() {
-		var ev sdksandbox.Event
-		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
-			t.Fatalf("line %q", sc.Text())
-		}
-		types = append(types, ev.Type)
-		if ev.Type == "exit" {
-			exit = ev.Result
-		}
-	}
-	e.bodies = append(e.bodies, rec.Body.String())
-	if rec.Header().Get("Content-Type") != "application/x-ndjson" || exit == nil || exit.ExitCode != 0 || exit.Outcome != "ok" || !strings.Contains(strings.Join(types, ","), "stdout") {
-		t.Fatalf("stream %v %+v\n%s", types, exit, rec.Body.String())
-	}
-	// Another box is not this app's: 404.
-	if code, _ := e.call("DELETE", "/api/sdk/sandbox/boxes/sbx-999", tok, nil); code != 404 {
-		t.Fatalf("someone else's box: %d", code)
-	}
-	if code, out := e.call("DELETE", "/api/sdk/sandbox/boxes/"+bid, tok, nil); code != 200 {
-		t.Fatalf("delete: %d %v", code, out)
-	}
-	if boxes, deleted, _ := e.node.count(); boxes != 0 || deleted != 1 {
-		t.Fatalf("node boxes %d deleted %d", boxes, deleted)
-	}
-	if recs := hostedLoadRecords(e.s.observerDir); len(recs) != 0 {
-		t.Fatalf("the record must go with the box: %+v", recs)
-	}
-	e.assertNoSecret()
-}
-
-// TestSDKSandboxLimitsClamp: the app's limits are clamped to the bounds and
-// to what the recorder grants; output past output_bytes is cut.
-func TestSDKSandboxLimitsClamp(t *testing.T) {
-	e := newSDKEnv(t, "org")
-	tok, _ := e.approvedApp()
-	_, out := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{})
-	bid := out["box"].(map[string]any)["id"].(string)
-	code, out := e.call("POST", "/api/sdk/sandbox/boxes/"+bid+"/exec", tok, map[string]any{"argv": []string{"big"}, "limits": map[string]int64{"wall_ms": 1 << 40, "output_bytes": 100}})
+	code, _ := e.do("GET", "/api/sdk/sandbox/status", tok, nil)
 	if code != 200 {
-		t.Fatalf("%d %v", code, out)
-	}
-	res := out["result"].(map[string]any)
-	granted := res["granted"].(map[string]any)
-	if int64(granted["wall_ms"].(float64)) != sdksandbox.MaxWallMS || int64(granted["output_bytes"].(float64)) != 100 {
-		t.Fatalf("granted %v", granted)
-	}
-	if len(res["stdout"].(string)) != 100 || res["stdout_truncated"] != true {
-		t.Fatalf("stdout %d truncated %v", len(res["stdout"].(string)), res["stdout_truncated"])
-	}
-	code, out = e.call("POST", "/api/sdk/sandbox/boxes/"+bid+"/exec", tok, map[string]any{"argv": []string{"sleep"}, "limits": map[string]int64{"wall_ms": 300}})
-	if res := out["result"].(map[string]any); code != 200 || res["outcome"] != "timeout" {
-		t.Fatalf("wall: %d %v", code, out)
-	}
-	code, out = e.call("POST", "/api/sdk/sandbox/boxes/"+bid+"/exec", tok, map[string]any{"argv": []string{"fail"}})
-	if res := out["result"].(map[string]any); code != 200 || res["outcome"] != "error" || res["exit_code"].(float64) != 3 {
-		t.Fatalf("exit 3: %d %v", code, out)
-	}
-	if code, out := e.call("POST", "/api/sdk/sandbox/boxes/"+bid+"/exec", tok, map[string]any{"argv": []string{"ls"}, "limits": map[string]int64{"cpu_ms": 5}}); code != 400 {
-		t.Fatalf("unknown limit: %d %v", code, out)
-	}
-}
-
-// sdkRefusingRecorder refuses every run (a run cap reached).
-type sdkRefusingRecorder struct{ begun int }
-
-func (r *sdkRefusingRecorder) Begin(context.Context, string, string, string, string, map[string]int64) (map[string]int64, string, error) {
-	r.begun++
-	return nil, "run_limit_exceeded", nil
-}
-
-func (r *sdkRefusingRecorder) Finish(context.Context, string, string, map[string]int64, string) error {
-	return nil
-}
-
-// TestSDKSandboxLedgerRefusal: a ledger refusal runs nothing; a ledger
-// failure fails closed.
-func TestSDKSandboxLedgerRefusal(t *testing.T) {
-	e := newSDKEnv(t, "org")
-	tok, _ := e.approvedApp()
-	_, out := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{})
-	bid := out["box"].(map[string]any)["id"].(string)
-	_, _, before := e.node.count()
-	rec := &sdkRefusingRecorder{}
-	e.s.recorder = rec
-	code, out := e.call("POST", "/api/sdk/sandbox/boxes/"+bid+"/exec", tok, map[string]any{"argv": []string{"ls"}})
-	if code != 429 || errCode(out) != sdksandbox.CodeExecRefused || rec.begun != 1 {
-		t.Fatalf("%d %v", code, out)
-	}
-	if _, _, after := e.node.count(); after != before {
-		t.Fatal("a refused run must not reach the node")
-	}
-	e.s.recorder = sandboxexec.NopRecorder{}
-}
-
-// TestSDKSandboxFloorRefusalDeletesBox: the node gives a weaker box than the
-// floor: the create is refused and the box deleted; the org floor counts.
-func TestSDKSandboxFloorRefusalDeletesBox(t *testing.T) {
-	e := newSDKEnv(t, "org")
-	tok, _ := e.approvedApp()
-	e.node.isolation = sandhold.TierShared
-	code, out := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{"min_isolation": "hw_vm"})
-	if code != 409 || errCode(out) != sdksandbox.CodeIsolationRefused {
-		t.Fatalf("%d %v", code, out)
-	}
-	if boxes, deleted, _ := e.node.count(); boxes != 0 || deleted != 1 {
-		t.Fatalf("the weaker box must be deleted: boxes %d deleted %d", boxes, deleted)
-	}
-	if recs := hostedLoadRecords(e.s.observerDir); len(recs) != 0 {
-		t.Fatalf("no record may stay: %+v", recs)
-	}
-	// The org floor alone asks for it too.
-	e.s.floors = func() (vocab.IsoClass, []string, bool) { return vocab.ClassUserspaceKernel, nil, false }
-	if code, _ := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{}); code != 409 {
-		t.Fatalf("org floor: %d", code)
-	}
-	e.s.floors = func() (vocab.IsoClass, []string, bool) { return "", []string{"bwrap"}, false }
-	if code, out := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{}); code != 403 || !strings.Contains(out["message"].(string), "organization") {
-		t.Fatalf("allowed backends: %d %v", code, out)
-	}
-}
-
-// TestSDKSandboxAskAndConsent: the first box on a profile asks; a key
-// connection needs the data-leaves consent; an org connection does not.
-func TestSDKSandboxAskAndConsent(t *testing.T) {
-	e := newSDKEnv(t, "org")
-	tok, id := e.approvedApp()
-	e.node.profiles["py-data"] = sandhold.ProfileSetup{Isolation: sandhold.TierSealed}
-	code, out := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{"profile": "py-data"})
-	if code != 409 || errCode(out) != sdksandbox.CodeApprovalRequired {
-		t.Fatalf("ask: %d %v", code, out)
-	}
-	_, list := e.call("GET", "/api/sdk/apps", "", nil)
-	if asks := list["apps"].([]any)[0].(map[string]any)["asks"].([]any); len(asks) != 1 || asks[0] != "py-data" {
-		t.Fatalf("asks %v", asks)
-	}
-	if ref := e.s.allow(context.Background(), id, "py-data", false); ref != nil {
-		t.Fatal(ref)
-	}
-	if code, out := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{"profile": "py-data"}); code != 201 {
-		t.Fatalf("allowed: %d %v", code, out)
+		t.Errorf("the minted token does not work: %d", code)
 	}
 
-	// A key connection: the app approved while on the org path has no
-	// consent, so its box waits for it.
-	e.via = "key"
-	code, out = e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{})
-	if code != 409 || errCode(out) != sdksandbox.CodeConsentRequired || !strings.Contains(out["message"].(string), "leave this machine") {
-		t.Fatalf("consent: %d %v", code, out)
+	rec = e.raw("GET", "/api/sdk/apps", "", nil, nil)
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), tok) || strings.Contains(rec.Body.String(), sdkapptoken.Hash(tok)) {
+		t.Fatalf("list: %d (a token or its hash in the list?)", rec.Code)
 	}
-	if ref := e.s.allow(context.Background(), id, "", true); ref != nil {
-		t.Fatal(ref)
+	var list struct {
+		Apps []sdkAppView `json:"apps"`
 	}
-	if code, out := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{}); code != 201 {
-		t.Fatalf("after consent: %d %v", code, out)
-	}
-	e.assertNoSecret()
-}
-
-// TestSDKSandboxProfileSecretsNetwork (owner, 2026-12-02): a box from a
-// profile with linked secrets gets the profile's derived network (its own
-// hosts plus its bound secrets'), even when the app asked none, and says
-// internet; a box the node lets reach a host beyond it is deleted.
-func TestSDKSandboxProfileSecretsNetwork(t *testing.T) {
-	e := newSDKEnv(t, "org")
-	tok, id := e.approvedApp()
-	e.node.profiles["gh-bot"] = sandhold.ProfileSetup{Isolation: sandhold.TierSealed, Secrets: []string{"GH_TOKEN"}}
-	e.node.derived["gh-bot"] = &sandhold.ProfileNetwork{Mode: sandhold.NetworkLimited, Allow: []string{"api.github.com"}, FromSecrets: map[string][]string{"GH_TOKEN": {"api.github.com"}}}
-	if ref := e.s.allow(context.Background(), id, "gh-bot", false); ref != nil {
-		t.Fatal(ref)
-	}
-	code, out := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{"profile": "gh-bot", "network": "none"})
-	if code != 201 {
-		t.Fatalf("create from a profile with secrets: %d %v", code, out)
-	}
-	box := out["box"].(map[string]any)
-	if box["network"] != "internet" || box["profile"] != "gh-bot" {
-		t.Fatalf("box %v", box)
-	}
-	e.node.mu.Lock()
-	got := e.node.boxes[box["id"].(string)]
-	e.node.mu.Unlock()
-	if got["network"] != sandhold.NetworkLimited {
-		t.Fatalf("the node must apply the profile's network: %v", got)
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	if len(list.Apps) != 1 || list.Apps[0].ID != id || list.Apps[0].MintedBy != sdkapptoken.MintedByDashboard || list.Apps[0].ConsentNeeded {
+		t.Errorf("list: %+v", list.Apps)
 	}
 
-	// The node lets the box reach a host the profile does not hold: the
-	// box is deleted before the app sees it.
-	e.node.extraAllow = []string{"evil.example"}
-	code, out = e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{"profile": "gh-bot"})
-	if code < 400 || !strings.Contains(fmt.Sprint(out["message"]), "evil.example") {
-		t.Fatalf("beyond the derived network: %d %v", code, out)
+	// Another node: consent needed, then recorded.
+	other := sdkTarget{Backend: sandboxremote.VendorSandHold, Endpoint: "https://other.example.com", Name: "SandHold"}
+	sdkResolve = func(config.Config) (sdkTarget, *sdksandbox.Refusal) { return other, nil }
+	rec = e.raw("GET", "/api/sdk/apps", "", nil, nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	if !list.Apps[0].ConsentNeeded {
+		t.Error("consent not flagged for another node")
 	}
-	if _, deleted, _ := e.node.count(); deleted != 1 {
-		t.Fatalf("the wider box must be deleted: deleted %d", deleted)
+	if rec = e.sdkDash("POST", "/api/sdk/apps/"+id+"/consent", map[string]any{"consent": true}); rec.Code != 200 {
+		t.Fatalf("consent: %d %s", rec.Code, rec.Body.String())
 	}
-	e.assertNoSecret()
-}
+	f := e.apps()
+	if !other.consented(f.find(id).Consent) {
+		t.Error("consent not recorded")
+	}
 
-// TestSDKSandboxQuota: boxes at once and runs per minute refuse in plain
-// sentences.
-func TestSDKSandboxQuota(t *testing.T) {
-	e := newSDKEnv(t, "org")
-	tok, id := e.approvedApp()
-	if err := e.s.update(func(f *sdkAppsFile) error {
-		f.find(id).Quota = sdksandbox.Quota{BoxesAtOnce: 1, RunsPerMinute: 2, BoxMinutesPerDay: 60}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	_, out := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{})
-	bid := out["box"].(map[string]any)["id"].(string)
-	code, out := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{})
-	if code != 429 || errCode(out) != sdksandbox.CodeQuotaExceeded || !strings.HasSuffix(out["message"].(string), ".") {
-		t.Fatalf("boxes at once: %d %v", code, out)
-	}
-	for i := 0; i < 2; i++ {
-		if code, _ := e.call("POST", "/api/sdk/sandbox/boxes/"+bid+"/exec", tok, map[string]any{"argv": []string{"ls"}}); code != 200 {
-			t.Fatalf("run %d: %d", i, code)
-		}
-	}
-	if code, out := e.call("POST", "/api/sdk/sandbox/boxes/"+bid+"/exec", tok, map[string]any{"argv": []string{"ls"}}); code != 429 || !strings.Contains(out["message"].(string), "last minute") {
-		t.Fatalf("runs per minute: %d %v", code, out)
-	}
-}
-
-// TestSDKSandboxRunCodeOneShot: runCode makes a box, writes the files, runs
-// the code and deletes the box.
-func TestSDKSandboxRunCodeOneShot(t *testing.T) {
-	e := newSDKEnv(t, "org")
-	tok, _ := e.approvedApp()
-	code, out := e.call("POST", "/api/sdk/sandbox/run", tok, map[string]any{"code": "print(42)", "files": []map[string]any{{"path": "in.csv", "content": "a,b"}}})
-	if code != 200 {
-		t.Fatalf("%d %v", code, out)
-	}
-	res := out["result"].(map[string]any)
-	if res["outcome"] != "ok" || !strings.Contains(res["stdout"].(string), "print(42)") || res["stderr"] != "warn\n" {
-		t.Fatalf("result %v", res)
-	}
-	if boxes, deleted, _ := e.node.count(); boxes != 0 || deleted != 1 {
-		t.Fatalf("the one-shot box must be deleted: boxes %d deleted %d", boxes, deleted)
-	}
-	e.assertNoSecret()
-}
-
-// TestSDKSandboxLabelSweep: a box a previous daemon left is listed as a
-// leftover and deleted by the next start's sweep, found by its label when
-// its id was never recorded.
-func TestSDKSandboxLabelSweep(t *testing.T) {
-	e := newSDKEnv(t, "org")
-	tok, _ := e.approvedApp()
-	_, out := e.call("POST", "/api/sdk/sandbox/boxes", tok, map[string]any{})
-	bid := out["box"].(map[string]any)["id"].(string)
-	// A lost create: a record without the box id, and a box on the node that
-	// carries only its run label.
-	recs := hostedLoadRecords(e.s.observerDir)
-	lost := recs[0]
-	lost.RunID, lost.Label, lost.VendorID, lost.State = lost.RunID+"9", lost.Label+"9", "", sandboxremote.StateCreateLost
-	if err := hostedSaveRecord(e.s.observerDir, lost); err != nil {
-		t.Fatal(err)
-	}
-	conn, _ := e.s.connect(context.Background())
-	if _, err := conn.client.Create(context.Background(), sandboxremote.BoxSpec{RunID: lost.RunID, Labels: map[string]string{sandboxremote.LabelKey: lost.RunID}, TimeoutSeconds: 60, Tier: vocab.TierNone}); err != nil {
-		t.Fatal(err)
-	}
-	_ = bid
-
-	// This daemon's boxes are live, not leftovers.
-	if n := e.s.sweepLeftovers(context.Background()); n != 0 {
-		t.Fatalf("the live daemon's boxes were swept: %d", n)
-	}
-	next := newSDKSandbox(e.s.cfgPath, e.s.observerDir, nil)
-	next.pid = e.s.pid + 1
-	next.connect = e.s.connect
-	if n := next.sweepLeftovers(context.Background()); n != 2 {
-		t.Fatalf("swept %d, want 2 (one by id, one by label)", n)
-	}
-	if boxes, _, _ := e.node.count(); boxes != 0 {
-		t.Fatalf("%d boxes left on the node", boxes)
-	}
-	if recs := hostedLoadRecords(e.s.observerDir); len(recs) != 0 {
-		t.Fatalf("records left: %+v", recs)
-	}
-}
-
-// TestSDKSandboxRoutesOffAndAgentRefused: the routes answer 404 while the
-// component is off; an approve an agent's process sent is refused.
-func TestSDKSandboxRoutesOffAndAgentRefused(t *testing.T) {
-	e := newSDKEnv(t, "org")
+	// An AI agent's process is refused for every write.
 	e.s.caller = func(context.Context, netip.AddrPort, netip.AddrPort) (string, string) {
-		return dashapi.InitiatorAgent, ""
+		return dashapi.InitiatorAgent, "s1"
 	}
-	e.mux = http.NewServeMux()
-	for _, r := range e.s.sdkRoutes() {
-		e.mux.HandleFunc(r.Pattern, r.Handler)
+	for _, p := range []string{"/api/sdk/apps/mint", "/api/sdk/apps/" + id + "/revoke", "/api/sdk/apps/" + id + "/consent"} {
+		rec = e.sdkDash("POST", p, map[string]any{"name": "x", "consent": true})
+		if rec.Code != 403 || !strings.Contains(rec.Body.String(), "agent_initiated") {
+			t.Errorf("agent %s: %d %s", p, rec.Code, rec.Body.String())
+		}
 	}
-	_, out := e.call("POST", "/api/sdk/app-token", "", map[string]any{"name": "bot"})
-	id := out["app_id"].(string)
-	req := httptest.NewRequest("POST", "/api/sdk/apps/"+id+"/approve", strings.NewReader("{}"))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(hostedConfirmHeader, strings.Repeat("a", 64))
-	req.AddCookie(&http.Cookie{Name: hostedConfirmCookie, Value: strings.Repeat("a", 64)})
-	rec := httptest.NewRecorder()
-	e.mux.ServeHTTP(rec, req)
-	if rec.Code != 403 || !strings.Contains(rec.Body.String(), "agent_initiated") {
-		t.Fatalf("agent approve: %d %s", rec.Code, rec.Body.String())
+	e.s.caller = nil
+
+	// No confirm token: refused.
+	rec = e.raw("POST", "/api/sdk/apps/"+id+"/revoke", "", map[string]any{}, nil)
+	if rec.Code != 403 {
+		t.Errorf("revoke without the confirm token: %d", rec.Code)
 	}
-	sdkSandboxActive = func(string) bool { return false }
-	if code, out := e.call("POST", "/api/sdk/app-token", "", map[string]any{"name": "bot"}); code != 404 || errCode(out) != sdksandbox.CodeUnavailable {
-		t.Fatalf("off: %d %v", code, out)
+	if rec = e.sdkDash("POST", "/api/sdk/apps/"+id+"/revoke", nil); rec.Code != 200 {
+		t.Fatalf("revoke: %d %s", rec.Code, rec.Body.String())
+	}
+	if code, _ = e.do("GET", "/api/sdk/sandbox/status", tok, nil); code == 200 {
+		t.Error("a revoked token still works")
+	}
+	if rec = e.sdkDash("POST", "/api/sdk/apps/"+id+"/revoke", nil); rec.Code != 409 {
+		t.Errorf("revoke twice: %d", rec.Code)
+	}
+
+	e.on = false
+	if rec = e.raw("GET", "/api/sdk/apps", "", nil, nil); rec.Code != 404 {
+		t.Errorf("off: %d", rec.Code)
+	}
+}
+
+// sdkRunCLI runs `observer apps sandbox <args>` over the test env.
+func sdkRunCLI(t *testing.T, e *sdkTestEnv, stdin string, args ...string) (string, string, error) {
+	t.Helper()
+	saveLoad, saveDir, saveNow := sdkSandboxCmdLoad, sdkCmdDir, sdkCmdNow
+	sdkSandboxCmdLoad = func(string) (config.Config, bool) { return e.cfg, e.on }
+	sdkCmdDir = func() (string, error) { return e.dir, nil }
+	sdkCmdNow = time.Now
+	t.Cleanup(func() { sdkSandboxCmdLoad, sdkCmdDir, sdkCmdNow = saveLoad, saveDir, saveNow })
+	cmd := newAppsSandboxCmd()
+	var out, errOut bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetIn(strings.NewReader(stdin))
+	cmd.SetArgs(args)
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	err := cmd.Execute()
+	return out.String(), errOut.String(), err
+}
+
+// TestSDKSandboxCLI: mint (consent text, a default-no question, the token
+// once on stdout), list, consent, revoke and runs; off refuses the mint.
+func TestSDKSandboxCLI(t *testing.T) {
+	e := newSDKTestEnv(t)
+	saveInteractive := appsInteractive
+	t.Cleanup(func() { appsInteractive = saveInteractive })
+	appsInteractive = func(*cobra.Command) bool { return false }
+
+	if _, _, err := sdkRunCLI(t, e, "", "token", "mint", "cli-app"); err == nil || !strings.Contains(err.Error(), "--yes") {
+		t.Errorf("mint without --yes off a terminal: %v", err)
+	}
+	appsInteractive = func(*cobra.Command) bool { return true }
+	if _, _, err := sdkRunCLI(t, e, "\n", "token", "mint", "cli-app"); err == nil {
+		t.Error("the question's default minted")
+	}
+	out, errOut, err := sdkRunCLI(t, e, "y\n", "token", "mint", "cli-app", "--profile", "python")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := strings.TrimSpace(out)
+	if !sdkapptoken.LooksLikeToken(tok) || strings.Contains(errOut, tok) || !strings.Contains(errOut, "leave this machine") {
+		t.Fatalf("mint: out %q err %q", out, errOut)
+	}
+	if code, _ := e.do("GET", "/api/sdk/sandbox/status", tok, nil); code != 200 {
+		t.Errorf("the CLI's token does not work: %d", code)
+	}
+
+	out, _, err = sdkRunCLI(t, e, "", "token", "list", "--json")
+	if err != nil || strings.Contains(out, tok) || strings.Contains(out, sdkapptoken.Hash(tok)) {
+		t.Fatalf("list: %v %s", err, out)
+	}
+	var list struct{ Apps []sdkAppView }
+	_ = json.Unmarshal([]byte(out), &list)
+	if len(list.Apps) != 1 || list.Apps[0].Name != "cli-app" || list.Apps[0].MintedBy != sdkapptoken.MintedByCLI {
+		t.Fatalf("list: %+v", list.Apps)
+	}
+	id := list.Apps[0].ID
+	if out, _, err = sdkRunCLI(t, e, "", "token", "list"); err != nil || !strings.Contains(out, id) {
+		t.Errorf("list table: %v %s", err, out)
+	}
+
+	if _, _, err = sdkRunCLI(t, e, "", "token", "consent", id, "--yes"); err != nil {
+		t.Errorf("consent: %v", err)
+	}
+
+	box := e.createBox(tok, map[string]any{"profile": "python"})
+	out, _, err = sdkRunCLI(t, e, "", "runs", "--json")
+	if err != nil || !strings.Contains(out, box) {
+		t.Errorf("runs: %v %s", err, out)
+	}
+	if out, _, err = sdkRunCLI(t, e, "", "runs", "--app", id); err != nil || !strings.Contains(out, "cli-app") {
+		t.Errorf("runs table: %v %s", err, out)
+	}
+
+	if _, _, err = sdkRunCLI(t, e, "", "token", "revoke", "nope"); err == nil {
+		t.Error("revoke of a bad id")
+	}
+	if _, _, err = sdkRunCLI(t, e, "", "token", "revoke", id); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if code, _ := e.do("GET", "/api/sdk/sandbox/status", tok, nil); code == 200 {
+		t.Error("the revoked token works")
+	}
+
+	if out, _, err = sdkRunCLI(t, e, "", "status", "--json"); err != nil || !strings.Contains(out, `"on":true`) {
+		t.Errorf("status: %v %s", err, out)
+	}
+	e.on = false
+	if _, _, err = sdkRunCLI(t, e, "", "token", "mint", "x", "--yes"); err == nil {
+		t.Error("mint while off")
+	}
+	if out, _, err = sdkRunCLI(t, e, "", "status"); err != nil || !strings.Contains(out, "off") {
+		t.Errorf("status off: %v %s", err, out)
+	}
+}
+
+// TestSDKSandboxStoreFile: the app store is owner-only and never holds a
+// token.
+func TestSDKSandboxStoreFile(t *testing.T) {
+	e := newSDKTestEnv(t)
+	tok, _ := e.mint("file")
+	b, err := os.ReadFile(sdkAppsPath(e.dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), tok) || !strings.Contains(string(b), sdkapptoken.Hash(tok)) {
+		t.Errorf("the store holds the token, or not its hash")
+	}
+	if fi, err := os.Stat(sdkAppsPath(e.dir)); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		t.Errorf("the store is %v", fi.Mode().Perm())
+	}
+}
+
+// TestSDKSandboxTrimRuns keeps open runs and the newest ended ones.
+func TestSDKSandboxTrimRuns(t *testing.T) {
+	now := time.Now()
+	var runs []sdkRunRecord
+	for i := 0; i < 5; i++ {
+		r := sdkRunRecord{RunLabel: string(rune('a' + i))}
+		if i != 0 {
+			r.EndedAt = now
+		}
+		runs = append(runs, r)
+	}
+	got := sdkTrimRuns(runs, 3)
+	if len(got) != 3 || got[0].RunLabel != "a" || got[2].RunLabel != "e" {
+		t.Errorf("trim: %+v", got)
 	}
 }

@@ -17,7 +17,10 @@ import (
 // claims false; reintroducing one fails here. Since 2026-11-15 the
 // content-free baseline usage telemetry is on by default, so "no usage
 // statistics" and "does not collect usage data" are banned too: telemetry is
-// described as four levels with baseline on (claims register C-060).
+// described as four levels with baseline on (claims register C-060). Since
+// v1.49.1 (fork merge round 2, M4) the home page's "Nothing leaves until you
+// say so" is banned as well: default-on telemetry leaves before anyone says
+// so; the true claim is about session content.
 //
 // Scope: files people read as product copy. Dated records (CHANGELOG
 // entries, plans, handovers, audits, notes), tests, generated bundles and
@@ -25,7 +28,7 @@ import (
 // privacyClaimAllow with its reason.
 func TestNoAbsolutePrivacyClaims(t *testing.T) {
 	root := repoRoot(t)
-	claim := regexp.MustCompile(`(?i)\b(no|zero)[ -]telemetry\b|telemetry[ -]free|sends? no telemetry|no data leaves|nothing (you build here )?(ever )?leaves your (machine|laptop)|never leaves your (machine|laptop|computer)|100% local|zero outbound|no usage statistics|(does|do) not collect usage data|collects? no usage data|sends us nothing|nothing phones home|zero telemetry|nothing is sent anywhere|make no network calls - everything is local|no outbound channel|network calls by default \| none|anonymous (usage |baseline[- ])?telemetry|opt-in (usage |baseline )?telemetry|base usage opt-in|telemetry (is |stays )?(off|disabled) by default|no accounts?\. no cloud`)
+	claim := regexp.MustCompile(`(?i)\b(no|zero)[ -]telemetry\b|telemetry[ -]free|sends? no telemetry|no data leaves|nothing (you build here )?(ever )?leaves your (machine|laptop)|never leaves your (machine|laptop|computer)|100% local|zero outbound|no usage statistics|(does|do) not collect usage data|collects? no usage data|sends us nothing|nothing phones home|zero telemetry|nothing is sent anywhere|make no network calls - everything is local|no outbound channel|network calls by default \| none|anonymous (usage |baseline[- ])?telemetry|opt-in (usage |baseline )?telemetry|base usage opt-in|telemetry (is |stays )?(off|disabled) by default|no accounts?\. no cloud|nothing leaves until you say so`)
 	surfaces := []string{
 		"README.md", "PRIVACY.md", "SECURITY.md", "docs", "npm", "pypi", "vscode",
 		"web/src", "webcloud/src", "scripts/install.sh", "scripts/install.ps1",
@@ -101,7 +104,6 @@ var privacyClaimAllow = []struct{ path, line, why string }{
 	{"webcloud/src/components/AuthShell.tsx", "TRUST_ROW", "the code comment describing that same scoped portal promise"},
 	{"browser-extension/manifest.json", "", "the browser extension itself sends nothing; it only talks to the local observer"},
 	{"docs/website-design-guide.md", "Never claim", "the copy rule itself quotes the banned phrasings"},
-	{"docs/website-design-guide.md", "Never write", "the copy rule itself quotes the banned phrasings"},
 	{"docs/website-design-guide.md", `"telemetry-free"`, "the copy rule itself quotes the banned phrasings"},
 	{"docs/website-design-guide.md", "collects no usage data.", "the copy rule itself quotes the banned phrasing (2026-11-15)"},
 	{"docs/website/claims-register.md", "| vocabulary | Banned:", "upstream's claims register row C-007 quotes the banned phrasings to ban them"},
@@ -114,7 +116,6 @@ var privacyClaimAllow = []struct{ path, line, why string }{
 	{"docs/product-", "Telemetry wording superseded (15 Nov 2026)", "the banner quotes the retired phrasings so nobody reuses them"},
 	{"", "work never leaves", "scoped to the user's work (prompts, code, files), which is true; usage telemetry is content-free"},
 	{"", "history never leaves your machine", "scoped to the captured session history, which stays local"},
-	{"vscode/walkthroughs/01-welcome.md", "session content never leaves your machine without your consent", "upstream's sentence, scoped to session content, which is true; usage telemetry is content-free"},
 	{"cmd/observer/telemetry.go", "no telemetry endpoint configured", "an error message, not a claim"},
 	{"docs/kiro-crew-adapter.md", "Crew ships anonymous telemetry", "describes Kiro Crew's own telemetry"},
 	{"web/src/components/projectdetail/DeliveryTab.tsx", "Nothing is sent anywhere until you con", "scoped to the code-host connection"},
@@ -122,6 +123,11 @@ var privacyClaimAllow = []struct{ path, line, why string }{
 	{"marketing/video/storyboards/2026-07-11-explainer-local-by-default-v1.md", "(was \"No telemetry\" until 2026-11-15)", "records the retired chip text"},
 	{"marketing/video/storyboards/2026-07-11-explainer-local-by-default-v1.md", "**CUT** — over-claim", "the forbidden-claims row quotes what was cut"},
 	{"marketing/INFOGRAPHIC-STYLE.md", "history never leaves your machine", "example headline scoped to session history"},
+	// Upstream 1.43 copy (merged 2026-11-25), each scoped to one feature.
+	{"docs/dependency-scanning.md", "Local only: nothing is sent anywhere", "scoped to the licence check, which runs locally"},
+	{"sdk/python/instrumentation", "anonymous usage telemetry", "describes CrewAI's own telemetry, not superbased's"},
+	{"sdk/quickstart-machine", "Nothing is sent anywhere. A machine enrolled", "scoped to app traces on the local destination"},
+	{"web/src/lib/help.ts", "A download that is refused", "scoped to the threat-model download buttons, which save a file locally"},
 }
 
 func privacyClaimAllowed(rel, line string) bool {

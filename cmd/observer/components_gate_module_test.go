@@ -202,11 +202,12 @@ func TestModuleLoopFailsInvisible(t *testing.T) {
 	if loopAllowed(all, "typo-test-loop") {
 		t.Error("a module loop whose component id is unknown must not start")
 	}
+	// Remove terminals.sandbox with every row that requires it (the driver
+	// rows and apps.sandbox): a remove list that leaves a dependent active
+	// does not take terminals.sandbox out.
 	remove := []string{"terminals.sandbox"}
 	for _, c := range components.ForBinary(components.BinaryNode) {
-		// A sandbox row, or one that requires one (apps.sandbox requires
-		// the SandHold row), goes with it, as the CLI's removal cascades.
-		if strings.HasPrefix(c.ID, "terminals.sandbox.") || slices.ContainsFunc(c.Requires, func(r string) bool { return strings.HasPrefix(r, "terminals.sandbox") }) {
+		if strings.HasPrefix(c.ID, "terminals.sandbox.") || slices.Contains(c.Requires, "terminals.sandbox") {
 			remove = append(remove, c.ID)
 		}
 	}

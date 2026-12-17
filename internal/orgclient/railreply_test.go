@@ -131,6 +131,13 @@ func TestRailsTreatAnOlderServersPageAsNotSupported(t *testing.T) {
 			}
 			return err
 		}},
+		{sandholdPolicyRail, func() error {
+			changed, err := c.FetchOrgSandholdPolicy(ctx)
+			if changed {
+				t.Error("sandhold policy changed on a page")
+			}
+			return err
+		}},
 		{announcementRail, func() error {
 			changed, err := c.FetchOrgAnnouncement(ctx)
 			if changed {

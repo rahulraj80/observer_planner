@@ -112,32 +112,49 @@ func TestRealSpawnerEchoes(t *testing.T) {
 	}
 }
 
-// A Close sends SIGTERM and, after the Spec's KillGrace, SIGKILL. A child
-// whose stop path outlasts the default two seconds (a hosted helper
-// deleting a Kata box) finishes and exits with its own code when its Spec
-// gives it the time; without it the backstop kills it (-1).
-func TestKillWaitsTheSpecsKillGraceBeforeSIGKILL(t *testing.T) {
-	// The stop path takes 2.5 s: longer than the default backstop.
-	script := "trap '' HUP; trap 'sleep 2.5; exit 7' TERM; while :; do sleep 0.1; done"
-	for _, tc := range []struct {
-		name  string
-		grace time.Duration
-		want  int
-	}{
-		{"default grace kills the stop path", 0, -1},
-		{"a longer grace lets it finish", 10 * time.Second, 7},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			p, err := NewOSSpawner().Spawn(Spec{Kind: SpecShell, ShellArgv: []string{"/bin/sh", "-c", script}, KillGrace: tc.grace})
-			if err != nil {
-				t.Fatalf("real spawn: %v", err)
-			}
-			time.Sleep(300 * time.Millisecond) // the traps are set
-			_ = p.Kill()
-			code, _ := p.Wait()
-			if code != tc.want {
-				t.Fatalf("exit code %d, want %d", code, tc.want)
-			}
-		})
+// TestKillGraceLetsASlowTeardownFinish reproduces the hosted helper's case:
+// a launcher that, on the terminal's close (SIGTERM), needs 3 s of work
+// before it exits (a hosted sandbox's pulls and box delete). Under the
+// default 2 s grace the SIGKILL cuts it off and the work never finishes;
+// under a Spec's longer KillGrace it finishes. MaxKillGrace caps the grace.
+func TestKillGraceLetsASlowTeardownFinish(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the kill grace")
+	}
+	run := func(t *testing.T, grace time.Duration) bool {
+		t.Helper()
+		done := filepath.Join(t.TempDir(), "teardown-done")
+		// Like the hosted helper, it handles the hangup of the closed PTY
+		// and the SIGTERM alike, once.
+		script := "end() { [ -n \"$x\" ] && return; x=1; sleep 3; echo ok > " + done + "; exit 0; }; trap end TERM HUP; echo ready; while :; do sleep 0.1; done"
+		p, err := NewOSSpawner().Spawn(Spec{BinPath: "/bin/sh", Subcommand: "-c", ArgvMode: ArgvModeFresh, ExtraArgs: []string{script}, KillGrace: grace})
+		if err != nil {
+			t.Fatalf("spawn: %v", err)
+		}
+		buf := make([]byte, 64)
+		if n, _ := p.Read(buf); !strings.Contains(string(buf[:n]), "ready") {
+			t.Fatalf("the child did not start: %q", buf[:n])
+		}
+		exited := make(chan struct{})
+		go func() { _, _ = p.Wait(); close(exited) }()
+		_ = p.Kill()
+		select {
+		case <-exited:
+		case <-time.After(8 * time.Second):
+			t.Fatal("the child outlived its kill grace")
+		}
+		_, err = os.Stat(done)
+		return err == nil
+	}
+	if run(t, 0) {
+		t.Fatal("a 3 s teardown finished under the default 2 s grace; the reproduction is wrong")
+	}
+	if !run(t, 5*time.Second) {
+		t.Fatal("a 3 s teardown was cut off under a 5 s kill grace")
+	}
+	for _, tc := range []struct{ in, want time.Duration }{{0, DefaultKillGrace}, {-1, DefaultKillGrace}, {time.Minute, time.Minute}, {time.Hour, MaxKillGrace}} {
+		if got := (Spec{KillGrace: tc.in}).killGrace(); got != tc.want {
+			t.Errorf("killGrace(%v) = %v, want %v", tc.in, got, tc.want)
+		}
 	}
 }

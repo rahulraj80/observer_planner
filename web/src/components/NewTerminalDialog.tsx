@@ -20,6 +20,7 @@ import { projectPolicyView, type ProjectPolicyReply } from "@/lib/projectPolicyL
 import {
   ISOLATION_AUTO,
   ISOLATION_NONE,
+  consentChoosable,
   defaultIsolationChoice,
   firstBetaChoice,
   isolationOptions,
@@ -43,6 +44,7 @@ import {
   type HostedWorkspaceReply,
   boxOnlyLaunch,
   isolationPickerProps,
+  isolationTierOptions,
   sandboxLaunchFields,
   sandboxStartBlock,
   sshSystemDisabledReason,
@@ -51,7 +53,7 @@ import { placeLink } from "@/lib/settingsPlaces";
 import { cloneWhereLaunchValue, hostedConsentRefusalOf, isHostedConsentRefusal } from "@/lib/hostedClone";
 import { HostedCloneRemoteExtras } from "@/components/sandboxHosted/HostedCloneRemoteExtras";
 import { SandholdProfilePicker } from "@/components/SandholdProfilePicker";
-import { consentChoosable, SANDHOLD_BACKEND } from "@/lib/sandboxIsolation";
+import { SANDHOLD_BACKEND } from "@/lib/sandholdProfiles";
 import { HostedUploadConsent } from "@/components/sandboxHosted/HostedUploadConsent";
 import { DashboardInstallRecord } from "@/components/DashboardInstallRecord";
 import type {
@@ -94,6 +96,7 @@ import {
   type PreflightState,
 } from "@/lib/toolInstall";
 import { installPrereqRemedyFor } from "@/lib/installPrereq";
+import { boxOnlyStrip } from "@/lib/boxOnlyStrip";
 import { RuntimeRemedy } from "@/components/RuntimeRemedy";
 import { HostedKeyLineControls } from "@/components/sandboxHosted/HostedKeyLineControls";
 import {
@@ -675,6 +678,9 @@ export function NewTerminalDialog({
   // consent a Start refused for its hosted consent waits on (a clone's, or
   // an upload's whose scope changed: HostedUploadConsent).
   const [cloneWherePick, setCloneWherePick] = useState("");
+  // The isolation class asked of a row whose node offers several
+  // (SandHold's tiers); "" takes the node's default at the floor.
+  const [isolationTierPick, setIsolationTierPick] = useState("");
   // The SandHold profile for this launch (null until the picker read the
   // node's list and its default; decision 2026-12-01).
   const [sandholdProfile, setSandholdProfile] = useState<string | null>(null);
@@ -1115,7 +1121,7 @@ export function NewTerminalDialog({
   // sentence, the notes (rendered for EVERY verdict now), and the tone.
   // A GUI row is named by its label ("Zed"), never its launch id (T-333).
   const availabilityName = useMemo(() => guiAvailabilityName(tool, guiLaunchables), [tool, guiLaunchables]);
-  const strip = useMemo(() => preflightStripCopy(availabilityName, preflight), [availabilityName, preflight]);
+  const toolStrip = useMemo(() => preflightStripCopy(availabilityName, preflight), [availabilityName, preflight]);
   // Notes beyond the visible cap, revealed by the "+N more" expander (DI-17:
   // the old hard slice(0,4) dropped the rest without saying so).
   const [notesExpanded, setNotesExpanded] = useState(false);
@@ -1320,6 +1326,13 @@ export function NewTerminalDialog({
   useEffect(() => {
     setCloneConsentHeld(false);
   }, [chosenRowID, workspaceSource, workspaceRemote, effectiveRoot]);
+  // The node isolation picker: shown only for a row whose node offers
+  // several isolations; a pick is for one row and is dropped when the row
+  // changes or no longer offers it.
+  const tierOptions = useMemo(() => (sandboxCheckboxDisabled ? [] : isolationTierOptions(chosenRow)), [chosenRow, sandboxCheckboxDisabled]);
+  useEffect(() => {
+    if (isolationTierPick && !tierOptions.some((o) => o.value === isolationTierPick)) setIsolationTierPick("");
+  }, [tierOptions, isolationTierPick]);
   const hostedKey = useMemo(
     () => (sandboxCheckboxDisabled ? null : hostedKeyBlock(tool, sandboxProbe, sandboxOn, isolationPicker.value)),
     [tool, sandboxProbe, sandboxOn, isolationPicker.value, sandboxCheckboxDisabled],
@@ -1389,6 +1402,10 @@ export function NewTerminalDialog({
   // not hold Start and no installer runs here (fresh-machine run 2026-12-02).
   const boxOnly = !sandboxManaged && boxOnlyLaunch(sandboxOn, sandboxCheckboxDisabled, chosenRow);
   const launchBlockedByVerdict = hostLaunchBlocked(boxOnly);
+  // In a hosted box this machine's install is not needed: the strip says so
+  // instead of offering an installer (2026-12-15 demo: "aider is not
+  // installed. Install it with ..." read as a blocker for a SandHold run).
+  const strip = boxOnlyStrip(toolStrip, boxOnly, availabilityName);
   // The chosen hosted row waits on the person's agreement to what a run
   // sends (consent_required): the agreement shows under the picker with
   // Agree, and Start waits for it.
@@ -1515,7 +1532,8 @@ export function NewTerminalDialog({
     const act = continueAction({
       mode: continueMode,
       allowed: selectedToolAllowed && freshEnabled !== false,
-      otherBlock: sshMode || gui || remoteBlocked || sandboxBlocksStart || preflightState === "error",
+      otherBlock: sshMode || gui || remoteBlocked || sandboxBlocksStart,
+      preflightError: preflightState === "error",
       installed: installedNow,
       verdictBlocks: launchBlockedByVerdict,
       canInstall: !!preflight?.can_install,
@@ -1645,6 +1663,7 @@ export function NewTerminalDialog({
             branchApplies: sandboxBranch !== null,
             workspaceCloneWhere: workspaceSource === "clone-remote" ? cloneWhereLaunchValue(chosenRow?.clone_where, cloneWherePick) : undefined,
             signInSeed,
+            sandboxIsolation: tierOptions.length ? isolationTierPick : undefined,
             sandboxProfile: chosenRow?.id === SANDHOLD_BACKEND ? (sandholdProfile ?? "") : undefined,
           });
       // Task mode posts the task's fields plus the agent choice to the
@@ -2565,6 +2584,31 @@ export function NewTerminalDialog({
             onNavigate={onClose}
           />
         </Suspense>
+      )}
+
+      {!sandboxManaged && sandboxOn && tierOptions.length > 0 && (
+        <div className="mb-3 mt-2 rounded-2 border border-line-2 bg-bg-2 p-2">
+          <label htmlFor="new-terminal-sandbox-tier" className="mb-1 block text-[11px] font-medium text-fg-2">
+            Node isolation
+          </label>
+          <select
+            id="new-terminal-sandbox-tier"
+            data-testid="new-terminal-sandbox-tier"
+            value={isolationTierPick}
+            onChange={(e) => setIsolationTierPick(e.target.value)}
+            className="w-full rounded-2 border bg-bg-0 px-2 py-1.5 text-[12px] text-fg-1"
+          >
+            {/* Native <option> - title= stays, same convention as the workspace picker. */}
+            {tierOptions.map((o) => (
+              <option key={o.value || "default"} value={o.value} title={o.title}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-[10.5px] leading-relaxed text-fg-3">
+            The node offers several isolations. A choice below the Minimum isolation set under Sandbox isolation, or one the node no longer offers, refuses the launch rather than running with less.
+          </p>
+        </div>
       )}
 
       {!sandboxManaged && sandboxOn && !sandboxCheckboxDisabled && (

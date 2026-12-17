@@ -68,7 +68,7 @@ func Load(dir string) (*Sources, error) {
 			strings.Contains(n, ".test.") || strings.HasPrefix(n, "devmock") || strings.HasSuffix(n, ".d.ts") {
 			return nil
 		}
-		b, err := os.ReadFile(p)
+		b, err := os.ReadFile(p) //nolint:gosec // G122: the parity tests' read-only scan of the repo's own web sources
 		if err != nil {
 			return err
 		}

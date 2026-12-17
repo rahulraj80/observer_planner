@@ -20,7 +20,11 @@ export type SandholdUseView = {
   undo: SandholdUseChange[];
   undo_fingerprint?: string;
   kept?: string[];
+  /** Why each kept setting is left alone (changed again since, or held by the organization). */
+  kept_why?: Record<string, string>;
   refused?: string;
+  /** What applies once the organization's settings are laid over the file, when that differs. */
+  effective?: string;
   note?: string;
 };
 
@@ -64,10 +68,15 @@ export type SandholdAccount = {
   offer?: string;
   lines: string[];
   problem?: string;
+  /** The org delivered its SandHold node: the click connects through the
+   *  org (its short-lived tokens), with no account and no Terms. */
+  org?: boolean;
+  org_node_name?: string;
 };
 
-/** The account half of a click: the node and the versions shown. */
-export type AccountReq = { node: string; terms: string; dpa: string };
+/** The account half of a click: the node and the versions shown (org: the
+ *  org path was shown). */
+export type AccountReq = { node: string; terms: string; dpa: string; org?: boolean };
 
 /** canRegister reports an account the click can make in one step. */
 export function canRegister(a: SandholdAccount | null | undefined): boolean {
@@ -75,11 +84,13 @@ export function canRegister(a: SandholdAccount | null | undefined): boolean {
 }
 
 /**
- * accountReq is what a click sends about the account: the one-step sign-up
- * (the versions shown), the browser sign-in next (no versions), or nothing.
+ * accountReq is what a click sends about the account: the org path (the org
+ * delivered its node), the one-step sign-up (the versions shown), the browser
+ * sign-in next (no versions), or nothing.
  */
 export function accountReq(a: SandholdAccount | null | undefined): AccountReq | undefined {
   if (!a || !a.needed || !a.node) return undefined;
+  if (a.org) return { node: a.node, terms: "", dpa: "", org: true };
   if (canRegister(a)) return { node: a.node, terms: a.terms.version, dpa: a.dpa.version };
   if (a.browser) return { node: a.node, terms: "", dpa: "" };
   return undefined;
@@ -108,7 +119,7 @@ export function useBody(fingerprint: string, account?: AccountReq): string {
  * which says nothing leaves this machine only when nothing does.
  */
 export function useFootnote(mode: UseMode, a: SandholdAccount | null | undefined): string {
-  if (mode === "use" && a?.needed && (canRegister(a) || a.browser)) {
+  if (mode === "use" && a?.needed && (a.org || canRegister(a) || a.browser)) {
     return "Allowing an agent and a folder stays New Terminal's own step.";
   }
   return USE_FOOTNOTES[mode];
@@ -122,9 +133,22 @@ export function offerUse(v: SandholdUseView | null | undefined): boolean {
   return !!v && !v.in_use && !v.refused && (v.changes ?? []).length > 0;
 }
 
-/** offerUndo reports whether the card offers Stop using SandHold. */
+/**
+ * offerUndo reports whether the card offers Stop using SandHold: Use SandHold
+ * changed something here that can still be put back. It does not depend on
+ * in_use (round 2, S3): a person who changed one setting again since is no
+ * longer "in use" but can still put the rest back.
+ */
 export function offerUndo(v: SandholdUseView | null | undefined): boolean {
   return !!v && v.can_undo && (v.undo ?? []).length > 0;
+}
+
+/** keptLines are the settings Stop using SandHold leaves alone, each with why. */
+export function keptLines(v: SandholdUseView): string[] {
+  return (v.kept ?? []).map((k) => {
+    const why = v.kept_why?.[k];
+    return why ? `${k} (${why})` : k;
+  });
 }
 
 /** changeLine is one change as the card lists it. */
@@ -149,8 +173,8 @@ export const USE_DONE_CONNECTED = "SandHold is in use and this machine is connec
 
 /** The line under the list: what the change does not do. */
 export const USE_FOOTNOTES: Record<UseMode, string> = {
-  use: "Nothing leaves this machine: connecting to a node is the next step. Allowing an agent and a folder stays New Terminal's own step.",
-  undo: "Settings you changed again since are left as they are.",
+  use: "Making these changes sends nothing off this machine: connecting to a node is the next step, and a run uploads your workspace files only after you agree once. Allowing an agent and a folder stays New Terminal's own step.",
+  undo: "Settings you changed again since, and any your organization holds, are left as they are.",
 };
 
 /**

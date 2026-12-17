@@ -27,12 +27,9 @@ import (
 // in between comes back as ErrProfileChanged ("reload it"), never a silent
 // overwrite. A profile carries the names of org secrets, never a value.
 
-// ProfileSize is a profile's sandbox size in the node's quantities.
-type ProfileSize struct {
-	CPU    string `json:"cpu,omitempty"`
-	Memory string `json:"memory,omitempty"`
-	Disk   string `json:"disk,omitempty"`
-}
+// ProfileSize is a profile's sandbox size in the node's quantities, the
+// same words a create's answer gives (Size).
+type ProfileSize = Size
 
 // ProfileSetup is what a profile sets up (the node's Setup).
 type ProfileSetup struct {
@@ -411,7 +408,12 @@ func (c *Client) DuplicateProfile(ctx context.Context, from, to string) (Profile
 // than p's, a size other than p's, or a package of p's not installed. It
 // says only what the node reported (a node that reports no size or
 // packages is held to the isolation and network alone).
-func CheckProfileGot(p ProfileSetup, sb Sandbox) error {
+func CheckProfileGot(p ProfileSetup, sb Sandbox) error { return checkProfileGot(p, sb, true) }
+
+// checkProfileGot is CheckProfileGot; network false leaves the network to
+// the caller (a create that asked a host list of its own is held to that
+// list instead).
+func checkProfileGot(p ProfileSetup, sb Sandbox, network bool) error {
 	if p.Isolation != "" {
 		want, okWant := ClassForTier(p.Isolation)
 		got, okGot := ClassForTier(sb.Isolation)
@@ -422,18 +424,10 @@ func CheckProfileGot(p ProfileSetup, sb Sandbox) error {
 			return fmt.Errorf("the node gave sandbox %s %s isolation, below the profile's %s", sb.ID, TierTitle(sb.Isolation), TierTitle(p.Isolation))
 		}
 	}
-	allowed := []string{NetworkNone}
-	switch {
-	case p.Network != nil && p.Network.Open:
-		allowed = append(allowed, NetworkLimited, NetworkOpen)
-	case p.Network != nil && len(p.Network.Allow) > 0, len(p.Secrets) > 0:
-		// A bound secret's hosts join the allow list (2026-12-02), so a
-		// profile with secrets and no hosts of its own is limited too;
-		// CheckDerivedGot holds the list to the profile's derived one.
-		allowed = append(allowed, NetworkLimited)
-	}
-	if !slices.ContainsFunc(allowed, func(w string) bool { return strings.EqualFold(w, sb.Network) }) {
-		return fmt.Errorf("the node gave sandbox %s network %q, more open than the profile's (%s)", sb.ID, sb.Network, strings.Join(allowed, " or "))
+	if network {
+		if err := checkProfileNetworkGot(p, sb); err != nil {
+			return err
+		}
 	}
 	if z := p.Size; z != nil && sb.Size != nil {
 		for _, x := range [][3]string{{"CPU", z.CPU, sb.Size.CPU}, {"memory", z.Memory, sb.Size.Memory}, {"disk", z.Disk, sb.Size.Disk}} {
@@ -452,6 +446,26 @@ func CheckProfileGot(p ProfileSetup, sb Sandbox) error {
 	return nil
 }
 
+// checkProfileNetworkGot refuses a network word more open than the
+// profile's: none for a profile with no network and no linked secret,
+// limited for a host list or linked secrets, any word for an open one.
+func checkProfileNetworkGot(p ProfileSetup, sb Sandbox) error {
+	allowed := []string{NetworkNone}
+	switch {
+	case p.Network != nil && p.Network.Open:
+		allowed = append(allowed, NetworkLimited, NetworkOpen)
+	case p.Network != nil && len(p.Network.Allow) > 0, len(p.Secrets) > 0:
+		// A bound secret's hosts join the allow list (2026-12-02), so a
+		// profile with secrets and no hosts of its own is limited too;
+		// CheckDerivedGot holds the list to the profile's derived one.
+		allowed = append(allowed, NetworkLimited)
+	}
+	if !slices.ContainsFunc(allowed, func(w string) bool { return strings.EqualFold(w, sb.Network) }) {
+		return fmt.Errorf("the node gave sandbox %s network %q, more open than the profile's (%s)", sb.ID, sb.Network, strings.Join(allowed, " or "))
+	}
+	return nil
+}
+
 // CheckDerivedGot refuses a sandbox whose allow list (on a create's answer
 // from a node with secret hosts) holds a host the profile's derived
 // network does not: its own hosts plus its bound secrets'. A node that
@@ -460,10 +474,8 @@ func CheckDerivedGot(n *ProfileNetwork, sb Sandbox) error {
 	if n == nil || sb.Allow == nil || n.Mode == NetworkOpen || n.Open {
 		return nil
 	}
-	for _, h := range sb.Allow {
-		if !slices.Contains(n.Allow, h) {
-			return fmt.Errorf("the node let sandbox %s reach %s, which the profile's network (%s) does not hold", sb.ID, PlainLine(h), strings.Join(n.Allow, ", "))
-		}
+	if extra := ExtraHosts(sb.Allow, n.Allow); len(extra) > 0 {
+		return fmt.Errorf("the node let sandbox %s reach %s, which the profile's network (%s) does not hold", sb.ID, PlainLine(strings.Join(extra, ", ")), strings.Join(n.Allow, ", "))
 	}
 	return nil
 }

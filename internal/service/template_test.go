@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/marmutapp/superbased-observer/internal/testsupport/publictree"
 )
 
 // updateCriticalKeys are the [Service] directives that decide what systemd
@@ -61,6 +63,7 @@ func serviceSection(t *testing.T, unit string) map[string]string {
 // the template is rendered for a systemd new enough for every row (the
 // template's own documented floor).
 func TestRenderUnitAgreesWithReferenceTemplate(t *testing.T) {
+	publictree.Skip(t, "deploy/supervisor/observer.service")
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("runtime.Caller failed")
@@ -144,6 +147,7 @@ var referenceUnitExceptions = map[string]string{
 // directive added to one and not the other fails here until it is added to
 // the other or given a reason.
 func TestRenderUnitMatchesReferenceUnit(t *testing.T) {
+	publictree.Skip(t, "deploy/supervisor/observer.service")
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("runtime.Caller failed")

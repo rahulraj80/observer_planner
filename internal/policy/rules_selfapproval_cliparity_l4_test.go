@@ -28,7 +28,11 @@ func TestSelfApprovalCLIParityL4(t *testing.T) {
 		sh("guard repair-anchors --apply", `observer guard repair-anchors --apply`, "R-165", DecisionDeny),
 		sh("guard dedup-events --apply", `observer guard dedup-events --apply --keep-hashes`, "R-165", DecisionDeny),
 		sh("guard relink-gaps --apply", `observer guard relink-gaps --apply`, "R-165", DecisionDeny),
-		sh("guard relink-gaps --apply=false still matches (deny-biased)", `observer guard relink-gaps --apply=false`, "R-165", DecisionDeny),
+		// Round 9: --apply is read the way pflag reads it, so --apply=false
+		// only reports, and --config takes an --apply after it as its value.
+		sh("guard relink-gaps --apply=false only reports", `observer guard relink-gaps --apply=false`, "", 0),
+		sh("guard relink-gaps --config --apply only reports", `observer guard relink-gaps --config --apply`, "", 0),
+		sh("guard relink-gaps --config c --apply applies", `observer guard relink-gaps --config c --apply`, "R-165", DecisionDeny),
 		sh("guard repair-anchors through npx", `npx -y @superbased/observer guard repair-anchors --apply --radius 0`, "R-165", DecisionDeny),
 		sh("guard repair-anchors dry run is a read", `observer guard repair-anchors --radius 0`, "", 0),
 		sh("guard dedup-events dry run is a read", `observer guard dedup-events`, "", 0),
@@ -96,90 +100,4 @@ func TestCLIParityL4AdviceNamesTheDashboard(t *testing.T) {
 			t.Errorf("%s: no advice row names %q any more", tc.rule, tc.cli)
 		}
 	}
-}
-
-// TestSelfApprovalT18TelemetryAndRescan pins the T18.3 rows of R-165: the CLI
-// verbs whose dashboard twins refuse an AI agent (usage telemetry changes)
-// and `guard rescan`, which persists new verdicts, are the developer's.
-// Reads stay allowed.
-func TestSelfApprovalT18TelemetryAndRescan(t *testing.T) {
-	t.Parallel()
-	cases := []coreRuleCase{
-		sh("guard rescan", `observer guard rescan`, "R-165", DecisionDeny),
-		sh("guard rescan through npx", `npx -y @superbased/observer guard rescan`, "R-165", DecisionDeny),
-		sh("telemetry enable", `observer telemetry enable`, "R-165", DecisionDeny),
-		sh("telemetry disable", `observer telemetry disable`, "R-165", DecisionDeny),
-		sh("telemetry consent off", `observer telemetry consent off`, "R-165", DecisionDeny),
-		sh("telemetry register", `observer telemetry register --code abc`, "R-165", DecisionDeny),
-		sh("telemetry reset-id", `observer telemetry reset-id --yes`, "R-165", DecisionDeny),
-		sh("telemetry delete", `observer telemetry delete --yes`, "R-165", DecisionDeny),
-		sh("telemetry link join", `observer telemetry link join ABCD-1234`, "R-165", DecisionDeny),
-		sh("telemetry nudge-scan --apply", `observer telemetry nudge-scan --apply`, "R-165", DecisionDeny),
-		sh("telemetry nudge-scan report is a read", `observer telemetry nudge-scan --days 7`, "", 0),
-		sh("telemetry show is a read", `observer telemetry show`, "", 0),
-		sh("telemetry data is a read", `observer telemetry data`, "", 0),
-		sh("aggregate enable", `observer aggregate enable --yes`, "R-165", DecisionDeny),
-		sh("aggregate submit", `observer aggregate submit --month 2026-11`, "R-165", DecisionDeny),
-		sh("aggregate submit dry run is a rehearsal", `observer aggregate submit --month 2026-11 --dry-run`, "", 0),
-		sh("aggregate preview is a read", `observer aggregate preview`, "", 0),
-		sh("aggregate disable stops sharing", `observer aggregate disable`, "", 0),
-		sh("guard status is a read", `observer guard status`, "", 0),
-	}
-	runCoreRuleCases(t, cases)
-}
-
-// TestSelfApprovalT18DaemonOnlyVerbs pins the CLI verbs whose daemon routes
-// already refuse an AI agent (personOnly): sandbox oci devcontainer accept,
-// cloud-session init and cloud-session remove. Every spelling is denied;
-// --help stays open.
-func TestSelfApprovalT18DaemonOnlyVerbs(t *testing.T) {
-	t.Parallel()
-	var cases []coreRuleCase
-	for _, v := range []struct{ name, verb string }{
-		{"devcontainer accept", "sandbox oci devcontainer accept"},
-		{"cloud-session init", "cloud-session init"},
-		{"cloud-session remove", "cloud-session remove"},
-	} {
-		first, rest := v.verb[:strings.IndexByte(v.verb, ' ')], v.verb[strings.IndexByte(v.verb, ' ')+1:]
-		cases = append(
-			cases,
-			sh(v.name+" plain", "observer "+v.verb, "R-165", DecisionDeny),
-			sh(v.name+" with flags", "observer "+v.verb+" --agent claude-code --repo .", "R-165", DecisionDeny),
-			sh(v.name+" flags first", "observer --config /tmp/c.toml "+v.verb, "R-165", DecisionDeny),
-			sh(v.name+" flag with value before the verb", "observer --config /tmp/c.toml "+first+" --repo . "+rest, "R-165", DecisionDeny),
-			sh(v.name+" through npx", "npx -y @superbased/observer "+v.verb, "R-165", DecisionDeny),
-			sh(v.name+" through npx flags first", "npx -y @superbased/observer --config /tmp/c.toml "+v.verb, "R-165", DecisionDeny),
-			sh(v.name+" dry run still denied", "observer "+v.verb+" --dry-run", "R-165", DecisionDeny),
-			sh(v.name+" help is open", "observer "+v.verb+" --help", "", 0),
-		)
-	}
-	runCoreRuleCases(t, cases)
-}
-
-// TestSelfApprovalTelemetryRoutes pins the U149b rows: curl to the usage
-// telemetry card's write routes is held like the CLI verbs above, so the
-// route is no easier way to change the person's telemetry choice; the reads
-// stay open and the nudge scan is a write only when it applies.
-func TestSelfApprovalTelemetryRoutes(t *testing.T) {
-	t.Parallel()
-	post := `curl -X POST -H 'Content-Type: application/json' -H 'X-Observer-Confirm: t' http://127.0.0.1:8821/api/telemetry/`
-	cases := []coreRuleCase{
-		sh("POST enable", post+`enable -d '{}'`, "R-165", DecisionDeny),
-		sh("POST disable", post+`disable -d '{}'`, "R-165", DecisionDeny),
-		sh("POST consent", post+`consent -d '{"tier":"off"}'`, "R-165", DecisionDeny),
-		sh("POST register", post+`register -d '{"code":"x"}'`, "R-165", DecisionDeny),
-		sh("POST reset-id", post+`reset-id -d '{}'`, "R-165", DecisionDeny),
-		sh("POST delete", post+`delete -d '{}'`, "R-165", DecisionDeny),
-		sh("POST link join", post+`link/join -d '{"code":"x"}'`, "R-165", DecisionDeny),
-		sh("POST link leave", post+`link/leave -d '{}'`, "R-165", DecisionDeny),
-		sh("POST view-token create", post+`view-token/create -d '{"scope":"group"}'`, "R-165", DecisionDeny),
-		sh("POST view-token revoke", post+`view-token/revoke -d '{"all":true}'`, "R-165", DecisionDeny),
-		sh("GET view-token is a read", `curl http://127.0.0.1:8821/api/telemetry/view-token`, "", 0),
-		sh("POST nudge-scan apply", post+`nudge-scan -d '{"apply":true}'`, "R-165", DecisionDeny),
-		sh("POST nudge-scan report is a read", post+`nudge-scan -d '{"days":7}'`, "", 0),
-		sh("GET settings is a read", `curl http://127.0.0.1:8821/api/telemetry/settings`, "", 0),
-		sh("GET link is a read", `curl http://127.0.0.1:8821/api/telemetry/link`, "", 0),
-		sh("python POSTs enable", `python3 -c "import urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8821/api/telemetry/enable', data=b'{}'))"`, "R-165", DecisionDeny),
-	}
-	runCoreRuleCases(t, cases)
 }

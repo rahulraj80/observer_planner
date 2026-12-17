@@ -1,25 +1,31 @@
-// Package sdkapptoken is the node-issued app token of the AI Apps SDK's
-// local calls (SDK sandbox build, owner decision 2026-12-02, ledger row
-// SDKSBX-2).
+// Package sdkapptoken is the app token of the AI Apps SDK's local sandbox
+// calls (component apps.sandbox, docs/sdk-sandbox.md; ledger rows SDKSBX-1
+// and SDKSBX-2 in docs/security.md).
 //
-// The node dashboard's SDK routes answered any local process. A route that
-// spends a sandbox and sends files to it needs more than "the caller is on
-// loopback", so an app asks the node for a token, and a person approves it
-// once on the dashboard. It is modelled on the SDK key grant
-// (internal/sdkkeygrant): a short prefix-tagged secret the caller holds, of
-// which the node keeps only the SHA-256, and a closed set of scopes, here
-// one: sdk:sandbox.
+// The node's SDK sandbox routes spend a sandbox and send an app's files and
+// code off this machine, so "the caller is on loopback" is not enough. A
+// PERSON mints a token for ONE app (`observer apps sandbox token mint
+// <name>`, or Terminals > Settings > Sandboxes, the App sandbox tokens card on the dashboard) and gives it to
+// that app, which sends it as "Authorization: Bearer sbat1_...". An app
+// never mints its own token: guard rule R-165 refuses the mint verb and the
+// mint route when an AI agent runs them.
 //
-// Lifecycle (a table, Transition): pending (asked, nothing allowed) ->
-// approved (a person on the dashboard) or denied; approved -> revoked. A
-// denied or revoked app stays refused; the app asks again for a new token.
+// What this package owns (tables, no I/O):
 //
-// Check is the one decision a route makes: the bearer token's app, and a
-// typed refusal (401 for no or an unknown token, 403 for a pending, denied
-// or revoked app or a scope the app was not given), each with one plain
-// sentence. The token itself is never stored, logged or returned after the
-// request that minted it.
+//   - the token shape: a prefix-tagged 256-bit secret ("sbat1_" and 43
+//     base64url characters), shown once at mint. Only its SHA-256 is ever
+//     kept; Check compares hashes in constant time;
+//   - the app record: one app's name, its scopes (one today: sdk:sandbox),
+//     the sandbox profiles a person allowed it, its status and who minted
+//     it. The record never holds the token;
+//   - the lifecycle table: active -> revoked (a revoked token stays
+//     refused; a person mints a new one);
+//   - Check, the one decision a route makes: the bearer token's app, or a
+//     typed refusal (401 for no or an unknown token, 403 for a revoked app
+//     or a scope it was not given), each one plain sentence that never
+//     names the token.
 //
-// Pure: no SQL, HTTP, clock or file reads (imports_test.go). The cmd layer
-// stores the records owner-only and passes now and a random source in.
+// Pure: no SQL, HTTP, clock or file reads (imports_test.go). The store seam
+// (internal/store/sdksandbox.go) keeps the records node-local; the cmd layer
+// passes now and a random source in.
 package sdkapptoken

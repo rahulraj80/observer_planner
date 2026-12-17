@@ -28,6 +28,7 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/sandboxbackend"
 	"github.com/marmutapp/superbased-observer/internal/sandboxkey"
 	"github.com/marmutapp/superbased-observer/internal/sandboxremote"
+	"github.com/marmutapp/superbased-observer/internal/sandboxroute"
 	"github.com/marmutapp/superbased-observer/internal/sandboxselect"
 	vocab "github.com/marmutapp/superbased-observer/internal/sandboxvocab"
 )
@@ -305,11 +306,50 @@ func hostedRecordPath(observerDir, runID string) string {
 }
 
 // hostedSaveRecord writes a teardown record (before every vendor call that
-// changes the box, so a killed process leaves the truth behind).
+// changes the box, so a killed process leaves the truth behind). It never
+// lowers a made box's deadline: the keep-alive writes each extension the
+// vendor granted into the saved record (hostedRaiseRecordDeadline) while
+// the run's own copy still holds the create's, so a later save of that
+// copy keeps the later stop time and a leftover after a crash shows the
+// box's true expiry and cost.
 func hostedSaveRecord(observerDir string, rec sandboxremote.Record) error {
 	return hostedWithState(observerDir, true, func() error {
-		return hostedWriteOwned(hostedRecordPath(observerDir, rec.RunID), rec)
+		p := hostedRecordPath(observerDir, rec.RunID)
+		if old, ok := hostedReadRecordLocked(p); ok && rec.VendorID != "" && old.VendorID == rec.VendorID && old.Deadline.After(rec.Deadline) {
+			rec.Deadline = old.Deadline
+		}
+		return hostedWriteOwned(p, rec)
 	})
+}
+
+// hostedRaiseRecordDeadline writes a later stop time the vendor granted box
+// vendorID into run runID's saved record, under the state lock; a record
+// that is gone, names another box or already holds a later time is left
+// as it is.
+func hostedRaiseRecordDeadline(observerDir, runID, vendorID string, deadline time.Time) error {
+	return hostedWithState(observerDir, false, func() error {
+		p := hostedRecordPath(observerDir, runID)
+		rec, ok := hostedReadRecordLocked(p)
+		if !ok || vendorID == "" || rec.VendorID != vendorID || !deadline.After(rec.Deadline) {
+			return nil
+		}
+		rec.Deadline = deadline.UTC()
+		return hostedWriteOwned(p, rec)
+	})
+}
+
+// hostedReadRecordLocked reads one saved record (the caller holds the state
+// lock); ok false when there is none or it does not parse.
+func hostedReadRecordLocked(p string) (sandboxremote.Record, bool) {
+	b, err := hostedReadOwned(p)
+	if err != nil {
+		return sandboxremote.Record{}, false
+	}
+	var rec sandboxremote.Record
+	if json.Unmarshal(b, &rec) != nil {
+		return sandboxremote.Record{}, false
+	}
+	return rec, true
 }
 
 // hostedRemoveRecord removes a record the vendor confirmed gone, with the
@@ -600,6 +640,23 @@ type hostedVendorReg struct {
 	//     min(local, vendor) at launch.
 	cloneSpec func(url string) (argv []string, env map[string]string, purpose string)
 	runCap    func(d *hostedDriver) int
+	//   - lifetime asks for a kept-alive box (a row whose wire client
+	//     implements sandboxremote.Extender): the box is created with the
+	//     step and extended while its run is active, never past maxLife
+	//     from its create (the SandHold row: [terminal.sandbox.sandhold]
+	//     timeout_seconds and max_lifetime_seconds). The box's minutes come
+	//     from the step, not max_run_minutes; each extension is booked on
+	//     the daily ledger. nil: the box gets max_run_minutes at create.
+	lifetime func(d *hostedDriver) (step, maxLife time.Duration)
+	//   - allowList says whether the row's node offers a network allow list
+	//     for an isolation class ("" lets the node place the box), for the
+	//     gateway model route (sandboxroute.Facts.AllowList). nil: Unknown.
+	allowList func(observerDir, isolation string) sandboxroute.Tristate
+	//   - privateReach says whether a box of an isolation class can reach
+	//     a private address its node admitted (sandboxroute.Facts.
+	//     PrivateReach): No on a class whose node egress dials public
+	//     addresses only. nil: Unknown.
+	privateReach func(isolation string) sandboxroute.Tristate
 	//   - authVersion is the row's authenticated version source (FX1 item 1,
 	//     live finding F-L3-5): the version and true only when it was read
 	//     from an authenticated identity (for the org row, the org's signed
@@ -639,6 +696,33 @@ type hostedVendorReg struct {
 	//   - tiers are the isolations the row's node offers this machine (the
 	//     SandHold row), from local facts only; nil for one isolation.
 	tiers func(r *sandboxRuntime) []sandboxselect.NodeTier
+	//   - boxPolicy is the row's network and isolation floor for one launch
+	//     from the effective config (the SandHold row, IP-5): the hosts a box
+	//     may reach, strict network, and a floor above
+	//     [terminal.sandbox].min_isolation; an error refuses the launch
+	//     before any workspace or box. nil asks for nothing more.
+	boxPolicy func(r *sandboxRuntime, tier vocab.Tier) (hostedBoxPolicy, error)
+	//   - hostsOutside is the host coverage rule of a row whose boxPolicy
+	//     sets a host list (the SandHold row: sandhold.ExtraHosts, the rule
+	//     its list narrowing uses): the hosts of hosts that no entry of
+	//     allowed covers. An app box's extension reads the list the box was
+	//     made with against the list in force (sdkExtendRules). nil: no host
+	//     is known to be covered.
+	hostsOutside func(hosts, allowed []string) []string
+}
+
+// hostedBoxPolicy is what a row's boxPolicy asks of one launch's box.
+type hostedBoxPolicy struct {
+	// AllowHosts is the only hosts the box may reach (an empty list: none),
+	// when AllowHostsSet; the wire client reads back what the box got and
+	// refuses more.
+	AllowHosts    []string
+	AllowHostsSet bool
+	StrictNetwork bool
+	// MinIsolation raises the launch's isolation floor; FloorFrom names
+	// where it came from, for the refusal ("" for none).
+	MinIsolation string
+	FloorFrom    string
 }
 
 // hostedVendorRegs are the registered vendor drivers (vendor id ->
@@ -735,6 +819,9 @@ type hostedProbeFacts struct {
 	credential   string
 	consentFacts *sandboxremote.ConsentFacts
 	usedToday    int
+	// caps are the launch's spend caps (nil: the hosted config's own, for
+	// a ladder run without a driver).
+	caps         *hostedSpendCaps
 	boxBinaryErr error
 	// consentChange is the consent verdict of a recorded consent that no
 	// longer matches ("" when none is recorded or it matches).
@@ -802,7 +889,11 @@ func hostedProbeLadder(v sandboxremote.Vendor, cfg config.TerminalSandboxHostedC
 			return true, f.boxBinaryErr.Error()
 		}},
 		{sandboxremote.VerdictDailyCapReached, func() (bool, string) {
-			_, err := sandboxremote.PlanTimeout(cfg.MaxRunMinutes, cfg.DailyBoxMinutes, f.usedToday)
+			caps := hostedSpendCaps{FirstMinutes: cfg.MaxRunMinutes, DailyBoxMinutes: cfg.DailyBoxMinutes}
+			if f.caps != nil {
+				caps = *f.caps
+			}
+			_, err := sandboxremote.PlanTimeout(caps.FirstMinutes, caps.DailyBoxMinutes, f.usedToday)
 			if err == nil {
 				return false, ""
 			}
@@ -1131,11 +1222,21 @@ func (d *hostedDriver) consentFactsStatic() (sandboxremote.ConsentFacts, bool) {
 	f := sandboxremote.ConsentFacts{
 		Provider: d.vendor.ID, Endpoint: endpoint, Region: region, Custody: hostedConsentCustody(d.cfg),
 		BoxBinary: hostedBoxBinaryLabel(pc), MemoryImages: d.cfg.MemoryImages,
-		MaxRunMinutes: d.cfg.MaxRunMinutes, DailyBoxMinutes: d.cfg.DailyBoxMinutes,
 	}
+	hostedApplyCapFacts(&f, d.spendCaps())
 	hk := d.homeKeyFacts()
 	f.InBoxKeys, f.ToolKeys, f.LoginSeed = hostedConsentKeyFacts(d.cfg, hk.InjectionSelected, hk.StoredProviders, hk.InBoxRefused)
 	return f, true
+}
+
+// hostedApplyCapFacts sets the consent's spend cap facts from the launch's
+// caps, so the consent states (and binds) what the launch applies.
+func hostedApplyCapFacts(f *sandboxremote.ConsentFacts, caps hostedSpendCaps) {
+	f.MaxRunMinutes, f.DailyBoxMinutes = caps.LifeMinutes, caps.DailyBoxMinutes
+	f.KeepAliveMinutes = 0
+	if caps.Step > 0 {
+		f.KeepAliveMinutes = caps.FirstMinutes
+	}
 }
 
 // hostedConsentCustody is the consent's custody fact (decision SBXD-1): the
@@ -1229,7 +1330,9 @@ func (d *hostedDriver) probeLocal(context.Context) sandboxselect.Probe {
 		// launch (the local sign-in check is the row's own probe row R3).
 		f.credential = sandboxremote.SourceMinted
 	}
-	f.usedToday = hostedLedgerUsed(d.r.observerDir, d.vendor.ID, d.now(), d.cfg.DailyBoxMinutes)
+	caps := d.spendCaps()
+	f.caps = &caps
+	f.usedToday = hostedLedgerUsed(d.r.observerDir, d.vendor.ID, d.now(), caps.DailyBoxMinutes)
 	f.boxBinaryErr = hostedBoxBinaryCheck(hostedVendorConfig(d.cfg, d.vendor.ID), d.r.observerBin)
 	if v := sandboxkey.HomeKey(d.homeKeyFacts()); !v.OK {
 		f.homeKey = &v

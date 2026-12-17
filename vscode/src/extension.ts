@@ -26,6 +26,7 @@ import { SessionsTreeProvider } from './views/sessionsTree';
 import { DiscoveryTreeProvider } from './views/discoveryTree';
 import { CostsTreeProvider } from './views/costsTree';
 import { shouldDeferActivation, untrustedWorkspaceWarning } from './trust-internals';
+import { showTelemetryNoticeIfPending } from './telemetryNotice';
 
 let manager: DaemonManager | undefined;
 let statusBar: StatusBarController | undefined;
@@ -94,6 +95,12 @@ export async function activate(ctx: vscode.ExtensionContext): Promise<void> {
           );
         }
       });
+
+    // Usage telemetry's one-time notice (TEL-S1): baseline is on by default
+    // on every machine, and the notice is a disclosure that never holds a
+    // batch back (fork rulings 2026-12-14 and 2026-12-15). Shown here once,
+    // after reconcile, and recorded only after the person acted on it.
+    void showTelemetryNoticeIfPending(manager.getClient(), (line) => output.appendLine(line));
 
     registerCommands(ctx, bin, manager);
 

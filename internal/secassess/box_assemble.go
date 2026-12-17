@@ -1,49 +1,63 @@
 package secassess
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // box_assemble.go is the trust path between what a box (or an engine run on this
 // machine's behalf) returned and what Observer keeps. Everything arrives as
 // BoxStepRaw: data. BoxAssemble judges it, in one place and with no I/O:
 //
 //   - the daemon's own per-run sample is looked for in the findings the box
-//     returned, and every finding about the sample is removed before anything
-//     else reads them;
-//   - a place the daemon's own copy of the files does not have is refused
-//     (the reference check: the caller supplies the lookup);
+//     returned, and every finding about the sample is removed before anything else
+//     reads them;
+//   - a place the daemon's own copy of the files does not have is refused (the
+//     reference check: the caller supplies the lookup);
 //   - the never-clean rule (BoxJudgeScan) turns the engine's own outcome and both
 //     self-tests into a status; a step that does not count keeps none of its
 //     findings;
-//   - every text that came from the box is cleaned, capped and redacted.
+//   - every text that came from the box is cleaned and redacted, and the findings
+//     that count are all kept: there is no cap on how many.
+
+// BoxMaxMessage is the most characters Observer keeps of one finding's message, a
+// text that came from a box. A longer one is cut and the step's CutMessages counts
+// it; the finding itself is kept.
+const BoxMaxMessage = 2000
 
 // BoxStepRaw is one step as the box or the engine reported it.
 type BoxStepRaw struct {
 	Step BoxStep
-	// Ran: the step was started and returned something; NotRunReason is the
-	// closed code when it was not.
+	// Ran: the step was started and returned something; NotRunReason is the closed
+	// code when it was not.
 	Ran          bool
 	NotRunReason string
-	// EngineOutcome and EngineReason are the existing driver's own coverage
-	// outcome and reason ("" when the step has no engine); EngineCanary is its own
-	// self-test.
+	// EngineOutcome and EngineReason are the existing driver's own coverage outcome
+	// and reason ("" when the step has no engine); EngineCanary is its own self-test.
 	EngineOutcome string
 	EngineReason  string
 	EngineCanary  bool
 	// Findings are what the box reported, canary findings included.
 	Findings []BoxFinding
-	// Engine, Version and Digest name the program; Files and Seconds are its
-	// counts.
+	// Engine, Version and Digest name the program; Files and Seconds are its counts.
+	// Files is how many of the files the step was given it read, FilesGiven how many
+	// it was given (0 when the step does not say), and Skipped says by closed reason
+	// (BoxSkip*) how many it did not read.
 	Engine, Version, Digest string
 	Files, Seconds          int
-	Notes                   []string
-	// Exit, HasExit and Evidence are what a step that ran the project's code
-	// reports.
+	FilesGiven              int
+	Skipped                 map[string]int
+	// Copied is how many of the project's files were copied into the box for the step (0 when
+	// the step does not say); see BoxStepResult.Copied.
+	Copied int
+	Notes  []string
+	// Exit, HasExit and Evidence are what a step that ran the project's code reports.
 	Exit     int
 	HasExit  bool
 	Evidence []string
-	// Review is what the review step returned (the model's reply and the cost);
-	// Ran, NotRunReason and EngineReason say how the call went (EngineReason is a
-	// closed reason for a call that was made and gave no usable answer).
+	// Review is what the review step returned (the model's reply and the cost); Ran,
+	// NotRunReason and EngineReason say how the call went (EngineReason is a closed
+	// reason for a call that was made and gave no usable answer).
 	Review *BoxReviewRaw
 }
 
@@ -59,11 +73,17 @@ type BoxAssembleIn struct {
 	Redact func(string) string
 }
 
-// BoxMaxEvidenceLines and BoxMaxEvidenceLine bound what an observed step keeps.
+// BoxMaxEvidenceLines and BoxMaxEvidenceLine bound what an observed step keeps, and
+// BoxMaxObservedFindings the findings an app scan keeps as evidence.
 const (
-	BoxMaxEvidenceLines = 24
-	BoxMaxEvidenceLine  = 200
+	BoxMaxEvidenceLines    = 24
+	BoxMaxEvidenceLine     = 200
+	BoxMaxObservedFindings = 200
 )
+
+// BoxMaxNotes is the most notes a step keeps (notes are short sentences Observer's
+// own code wrote, not findings).
+const BoxMaxNotes = 16
 
 // BoxAssemble judges the raw steps and returns the results.
 func BoxAssemble(in BoxAssembleIn) []BoxStepResult {
@@ -77,9 +97,10 @@ func BoxAssemble(in BoxAssembleIn) []BoxStepResult {
 		res := BoxStepResult{
 			Step: raw.Step, Engine: CleanText(raw.Engine, 40), Version: CleanText(raw.Version, 40), Digest: boxHex(raw.Digest, 12),
 			Files: clampInt(raw.Files, 0, 1<<30), Seconds: clampInt(raw.Seconds, 0, 1<<20),
+			FilesGiven: clampInt(raw.FilesGiven, 0, 1<<30), Skipped: BoxCleanSkipped(raw.Skipped), Copied: clampInt(raw.Copied, 0, 1<<30),
 		}
 		for _, n := range raw.Notes {
-			if n = CleanText(n, 200); n != "" && len(res.Notes) < 8 {
+			if n = CleanText(n, 200); n != "" && len(res.Notes) < BoxMaxNotes {
 				res.Notes = append(res.Notes, n)
 			}
 		}
@@ -101,6 +122,11 @@ func BoxAssemble(in BoxAssembleIn) []BoxStepResult {
 	return out
 }
 
+// assembleObserved is the trust path of a step that ran the project's code (the
+// tests, the app scan): what it printed is kept as evidence of what it printed,
+// cleaned, redacted and capped, and what an app scan reported is kept beside it as
+// evidence too, never counted as a scanner's finding: no self-test vouches for code
+// that ran, so nothing here reads as a pass or as clean.
 func assembleObserved(res *BoxStepResult, raw BoxStepRaw, redact func(string) string) {
 	if !raw.Ran {
 		res.Status, res.Reason = BoxStatusNotRun, orWordBox(raw.NotRunReason, "not_run")
@@ -115,15 +141,20 @@ func assembleObserved(res *BoxStepResult, raw BoxStepRaw, redact func(string) st
 			res.Evidence = append(res.Evidence, l)
 		}
 	}
-	// What an observed step found is kept as evidence, never counted as a scan's
-	// finding: no self-test vouches for code that ran.
 	for _, f := range raw.Findings {
-		if len(res.Findings) == BoxMaxFindings/10 {
+		if len(res.Findings) == BoxMaxObservedFindings {
 			break
 		}
-		if k, ok := cleanBoxFinding(f, redact); ok {
-			res.Findings = append(res.Findings, k)
+		k, _, ok := cleanBoxFinding(f, redact)
+		if !ok {
+			addDropped(res, "malformed")
+			continue
 		}
+		boxShowFindingPath(res, &k)
+		res.Findings = append(res.Findings, k)
+	}
+	if res.SuspiciousPaths > 0 && len(res.Notes) < BoxMaxNotes {
+		res.Notes = append(res.Notes, boxSuspiciousNote(res.SuspiciousPaths, "finding"))
 	}
 	res.EngineCanary, res.DaemonCanary = BoxCanaryNA, BoxCanaryNA
 }
@@ -159,7 +190,7 @@ func assembleScan(res *BoxStepResult, raw BoxStepRaw, in BoxAssembleIn, redact f
 	}
 	kept := make([]BoxFinding, 0, len(found))
 	for _, f := range found {
-		k, ok := cleanBoxFinding(f, redact)
+		k, cut, ok := cleanBoxFinding(f, redact)
 		if !ok {
 			addDropped(res, "malformed")
 			continue
@@ -169,28 +200,38 @@ func assembleScan(res *BoxStepResult, raw BoxStepRaw, in BoxAssembleIn, redact f
 			addDropped(res, "reference_missing")
 			continue
 		}
-		if len(kept) == BoxMaxFindings {
-			addDropped(res, "over_cap")
-			continue
+		if cut {
+			res.CutMessages++
 		}
+		boxShowFindingPath(res, &k)
 		kept = append(kept, k)
 	}
 	res.Findings = kept
+	if res.SuspiciousPaths > 0 && len(res.Notes) < BoxMaxNotes {
+		res.Notes = append(res.Notes, boxSuspiciousNote(res.SuspiciousPaths, "finding"))
+	}
 	res.Status = BoxStatusNoneReported
 	if len(kept) > 0 {
 		res.Status = BoxStatusFound
-		if raw.EngineOutcome == "findings" && raw.EngineReason == BoxReasonPartial && len(res.Notes) < 8 {
-			// The findings are real, but the engine said part of the project was not
-			// matched in full: a file with no finding listed may not have been checked.
-			res.Notes = append(res.Notes, "Part of the project's files could not be matched in full, so a file with no finding listed here may not have been checked.")
-		}
 	}
 	if len(kept) == 0 && len(res.Dropped) > 0 {
-		// Everything the box reported cited places the files do not have: that is
-		// not a scan with nothing to say.
+		// Everything the box reported was malformed or cited places the files do not
+		// have: that is not a scan with nothing to say.
 		res.Status, res.Reason = BoxStatusUnknown, "references_refused"
 	}
+	if raw.EngineReason == BoxReasonPartial && (raw.EngineOutcome == "findings" || raw.EngineOutcome == "clean") &&
+		(res.Status == BoxStatusFound || res.Status == BoxStatusNoneReported) && len(res.Notes) < BoxMaxNotes {
+		// The step counts, but it said part of the project was not matched in full (a
+		// file too large or binary for the secret detectors, or part of a file the
+		// engine could not match): a file with no finding listed may not have been
+		// checked, whether or not any finding is listed.
+		res.Notes = append(res.Notes, BoxPartialNote)
+	}
 }
+
+// BoxPartialNote is the sentence a counted step carries when it said part of the
+// project's files were not matched in full.
+const BoxPartialNote = "Part of the project's files could not be matched in full, so a file with no finding listed here may not have been checked."
 
 func addDropped(res *BoxStepResult, why string) {
 	if res.Dropped == nil {
@@ -199,16 +240,21 @@ func addDropped(res *BoxStepResult, why string) {
 	res.Dropped[why]++
 }
 
-// cleanBoxFinding cleans one finding's texts and bounds its numbers; a finding
-// with no rule id or no place is refused.
-func cleanBoxFinding(f BoxFinding, redact func(string) string) (BoxFinding, bool) {
+// cleanBoxFinding cleans one finding's texts and bounds its numbers; a finding with
+// no rule id or no structurally valid place is refused. The path stays RAW here (the
+// reference check opens the file by it); the caller ends with boxShowFindingPath. The
+// second result says the message was cut to BoxMaxMessage.
+func cleanBoxFinding(f BoxFinding, redact func(string) string) (BoxFinding, bool, bool) {
 	f.RuleID = CleanText(f.RuleID, 120)
 	f.Path = cleanBoxPath(f.Path)
+	f.SuspiciousPath = false // Observer's own flag: a box cannot set it
 	if f.RuleID == "" || f.Path == "" {
-		return f, false
+		return f, false, false
 	}
 	f.Engine = CleanText(f.Engine, 40)
-	f.Message = CleanText(redact(f.Message), 300)
+	msg := redact(f.Message)
+	cut := utf8.RuneCountInString(msg) > BoxMaxMessage
+	f.Message = CleanText(msg, BoxMaxMessage)
 	switch f.Level {
 	case "error", "warning", "note":
 	default:
@@ -226,26 +272,7 @@ func cleanBoxFinding(f BoxFinding, redact func(string) string) (BoxFinding, bool
 		}
 	}
 	f.CWE = cwe
-	return f, true
-}
-
-// cleanBoxPath keeps a project-relative slash path with no "..", no absolute
-// start, no backslash and no control character.
-func cleanBoxPath(p string) string {
-	if p == "" || len(p) > 512 || strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\\\x00") {
-		return ""
-	}
-	for _, seg := range strings.Split(p, "/") {
-		if seg == ".." || seg == "" {
-			return ""
-		}
-	}
-	for _, r := range p {
-		if r < 0x20 || r == 0x7f {
-			return ""
-		}
-	}
-	return p
+	return f, cut, true
 }
 
 func boxHex(s string, n int) string {

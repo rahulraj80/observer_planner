@@ -82,7 +82,7 @@ One command signs you in and connects this machine. Your browser opens a page on
 cloud.superbased.app that shows the machine and what will be shared; nothing is sent until you
 click **Connect**. A personal dashboard gets **Summary only** (usage totals, not your prompts or
 file paths). A team gets **Full detail** (prompts, responses and file paths, readable by the
-team's admins). **Not now** keeps you signed in with nothing sent, and `observer disconnect`
+team's admins). **Not now** keeps you signed in with none of your sessions sent, and `observer disconnect`
 stops sending at any time. You can also click **Sign in** in the local dashboard's top bar.
 On a machine with no browser, `observer connect --no-browser` prints a code to enter at
 cloud.superbased.app/connect.
@@ -151,10 +151,14 @@ Click any session to open its detail view. Four of its tabs:
 ## Privacy
 
 No account needed. Your session content is never uploaded without your explicit consent, and no
-analytics or crash reports are sent: your sessions leave your computer only when you connect. By
-default superbased sends content-free usage telemetry (counts, sizes and timings; never text, code
-or file paths) to cloud.superbased.app about every 15 minutes, so you can see and compare your linked machines there, and `observer telemetry consent off`
-turns it off. superbased stores paths, commands and short excerpts, scrubs secrets before writing, and
+crash reports are sent: your sessions leave your computer only when you connect. Usage telemetry
+is on by default, signed in to SuperBased Cloud or not: superbased sends content-free usage counts
+(counts, sizes and timings; never text, code or file paths) to cloud.superbased.app about every 15
+minutes, so you can see and compare your linked machines there. A one-time notice says so. The
+install id comes from a key this computer makes only for usage telemetry, so it shares no
+identifier with a SuperBased Cloud sign-in on the same computer. To turn it off, use the switch in
+Settings, Account, run `observer telemetry consent off`, or start Observer with
+`OBSERVER_TELEMETRY=off`. superbased stores paths, commands and short excerpts, scrubs secrets before writing, and
 binds the proxy and dashboard to `127.0.0.1` by default. The proxy forwards your own requests,
 unchanged, to the provider you already use. See
 [PRIVACY.md](https://github.com/superbasedapp/observer/blob/main/PRIVACY.md).
@@ -169,7 +173,7 @@ unchanged, to the provider you already use. See
 | Model price list | superbased.app | when Observer starts, then daily | nothing about you: a plain download of a signed public file | `[pricing.feed] enabled = false` |
 | Package lists for the install check | superbased.app | every 6 hours | nothing about your projects: the same signed public files for everyone | `[security.deps] index_download = false` |
 | Connection warm-up | chatgpt.com, api.openai.com | once when the proxy starts | a bare HEAD request, no body and none of your data | `[proxy] prewarm_targets = []` |
-| Usage telemetry | cloud.superbased.app | a batch about every 15 minutes while Observer runs | content-free event names, counts, sizes and timings under a published contract; never prompt or output text, code, file contents, file paths, project names or commands | the switch in Settings, Account, `observer telemetry consent off`, `OBSERVER_TELEMETRY=off`, or `[telemetry] enabled = false` |
+| Usage telemetry | cloud.superbased.app | a batch about every 15 minutes while Observer runs, signed in or not (a one-time notice says so) | content-free event names, counts, sizes and timings under a published contract; never prompt or output text, code, file contents, file paths, project names or commands | the switch in Settings, Account, `observer telemetry consent off`, `OBSERVER_TELEMETRY=off`, or `[telemetry] enabled = false` |
 
 Everything else needs you to turn it on: your AI tool's own requests pass through the proxy only
 when you route that tool through it, and your sessions go to cloud.superbased.app only after you

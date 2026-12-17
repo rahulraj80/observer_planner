@@ -262,12 +262,17 @@ func (c *launchControl) ConfirmLaunch(ctx context.Context, id string) (attachsoc
 	return outcomeRun(held, out), nil
 }
 
-// RejectLaunch implements attachsock.PendingController.
-func (c *launchControl) RejectLaunch(_ context.Context, id string) (attachsock.RunInfo, error) {
+// RejectLaunch implements attachsock.PendingController: the caller of the
+// reject is checked as a confirm's is (approvals plan D6).
+func (c *launchControl) RejectLaunch(ctx context.Context, id string) (attachsock.RunInfo, error) {
 	if c.pending == nil {
 		return attachsock.RunInfo{}, controlRefusal(attachsock.CodeUnsupported, errors.New("this daemon holds no launches"))
 	}
-	held, err := c.pending.reject(strings.TrimSpace(id))
+	var facts agentlaunch.ConfirmFacts
+	if c.confirmer != nil {
+		facts = c.confirmer(ctx)
+	}
+	held, err := c.pending.reject(strings.TrimSpace(id), facts)
 	if err != nil {
 		return attachsock.RunInfo{}, controlRefusal(agentlaunch.CodeOf(err), err)
 	}

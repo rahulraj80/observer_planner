@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/marmutapp/superbased-observer/internal/dashapi"
 	"github.com/marmutapp/superbased-observer/internal/store"
 )
 
@@ -17,7 +16,7 @@ import (
 // Sandboxes tab): only sandboxed runs, newest first, the backend from the
 // stack, the duration of an ended run, the refusal count as findings (and
 // none for a run with no refusal on record), no host in the answer, the
-// View class and the owning component.
+// Local class, the Sandboxes tab and the owning component.
 func TestSandboxRunsRoute(t *testing.T) {
 	s, _ := newTestServer(t)
 	st := store.New(s.db())
@@ -49,18 +48,6 @@ func TestSandboxRunsRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// What the node said it made (demo screenshots 2026-11-12): the row's
-	// recorded class and tier are its floor and the launch's tier.
-	s.opts.SandboxBoxWords = func(runID, backend string, running bool) (dashapi.BoxWords, bool) {
-		if backend != "sandhold" {
-			return dashapi.BoxWords{}, false
-		}
-		if runID != "node" || !running {
-			t.Errorf("box words asked for %s on %s (running %v)", runID, backend, running)
-		}
-		return dashapi.BoxWords{Isolation: "shielded", Network: "limited", RunsOn: "runc"}, true
-	}
-
 	req := httptest.NewRequest(http.MethodGet, "/api/terminal/sandbox/runs", nil)
 	req.Host = "127.0.0.1:8080"
 	rec := httptest.NewRecorder()
@@ -84,9 +71,6 @@ func TestSandboxRunsRoute(t *testing.T) {
 	if node.Backend != "sandhold" || node.IsolationClass != "container" || node.EgressTier != "proxy_only" || node.DurationSeconds != nil {
 		t.Errorf("node run %+v", node)
 	}
-	if node.Node == nil || *node.Node != (dashapi.BoxWords{Isolation: "shielded", Network: "limited", RunsOn: "runc"}) || local.Node != nil {
-		t.Errorf("box words: node %+v, local %+v", node.Node, local.Node)
-	}
 	if node.Refused == nil || *node.Refused != 3 || !node.RefusedMayBeMore {
 		t.Errorf("node findings: refused %v may be more %v, want 3 (2 kept, 1 dropped) and may be more", node.Refused, node.RefusedMayBeMore)
 	}
@@ -94,9 +78,12 @@ func TestSandboxRunsRoute(t *testing.T) {
 		t.Errorf("local run %+v (duration %v), want ended after 30s with no findings", local, local.DurationSeconds)
 	}
 
-	_, capMap, _ := s.registerRoutes(nil)
-	if c := capMap["/api/terminal/sandbox/runs"]; c != CapabilityView {
-		t.Fatalf("route class %v, want View", c)
+	_, capMap, sections := s.registerRoutes(nil)
+	if c := capMap["/api/terminal/sandbox/runs"]; c != CapabilityLocal {
+		t.Fatalf("route class %v, want Local", c)
+	}
+	if sec := sections["/api/terminal/sandbox/runs"]; sec.Tab() != "sandboxes" {
+		t.Fatalf("route tab %q, want sandboxes", sec.Tab())
 	}
 	if got := routeComponent("/api/terminal/sandbox/runs"); got != "terminals.sandbox" {
 		t.Fatalf("route owner %q, want terminals.sandbox", got)

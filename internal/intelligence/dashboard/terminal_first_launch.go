@@ -290,7 +290,13 @@ func (s *Server) handleTerminalFirstLaunchPost(w http.ResponseWriter, r *http.Re
 				folder:        folder,
 				folderMissing: missing,
 			})
-			if !sameChanges(plan, body.Changes) {
+			// A preview answers with the server's own plan, whatever the
+			// dialog guessed: that plan is what the person reviews and
+			// what the save then sends. Refusing the preview left a
+			// dialog opened before a settings change with no preview and
+			// its Allow disabled for good (2026-12-15 demo). The save
+			// still refuses a plan that is not the current one.
+			if !dryRun && !sameChanges(plan, body.Changes) {
 				return nil, configEditRefusal{
 					status: http.StatusConflict,
 					msg:    fmt.Sprintf("plan_changed: the launch settings changed since the preview; this launch now needs %s - review it again", changeList(plan)),

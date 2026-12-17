@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -166,6 +165,13 @@ func commandNameFrom(argv0 string) string {
 }
 
 // newRootCmd assembles the CLI against the production one-shot seams.
+// optionalRootCommands are root commands a file adds from its own init, so
+// a tree that leaves the file out (the individual edition: scripts/release.sh
+// PLANNER_STRIP_FILES) still builds with no reference to it. Each runs once
+// per newRootCmd, after every built-in command and before the component
+// gate, so it is gated like the rest.
+var optionalRootCommands []func() *cobra.Command
+
 func newRootCmd() *cobra.Command { return newRootCmdWith(defaultUsageDeps()) }
 
 // newRootCmdWith is newRootCmd with the one-shot report's I/O seams
@@ -209,6 +215,7 @@ func newRootCmdWith(deps usageDeps) *cobra.Command {
 	// Scriptable launch and run control over the daemon (P-228, phase 1b).
 	root.AddCommand(newLaunchCmd())
 	root.AddCommand(newTerminalsCmd())
+	root.AddCommand(newApprovalsCmd())
 	root.AddCommand(newShellWrapCmd())
 	root.AddCommand(newRelayCmd())
 	root.AddCommand(newHookBridgeCmd())
@@ -257,20 +264,26 @@ func newRootCmdWith(deps usageDeps) *cobra.Command {
 	root.AddCommand(newPricingCmd())
 	root.AddCommand(newRepriceCmd())
 	root.AddCommand(newAgentConfigCmd())
-	// observer_planner fork: demo seeding + LLM analysis connections.
+	// observer_planner: demo seeding + LLM analysis connections.
 	root.AddCommand(newDemoSeedCmd())
 	root.AddCommand(newLLMCmd())
-	// Usage telemetry (baseline, cloud lane): consent, status, data, delete.
+	// Telemetry rail (private fork, BR-10): consent, status, register.
 	root.AddCommand(newTelemetryCmd())
 	// Component catalog (components.go, modular packaging P0) plus the
 	// selection verbs status/select/add/remove/teardown/purge
 	// (components_manage.go, P1).
 	root.AddCommand(withComponentsManageVerbs(newComponentsCmd()))
 	// Web/CLI parity (T10): `observer api` and the named dashboard verbs
-	// (daemon_handoff.go); TestDashboardWebCLIParity fails when a dashboard
-	// route has none.
+	// (dashverbs.go); webparity_test.go fails when a dashboard route has none.
 	root.AddCommand(newAPICmd())
 	installDashVerbs(root)
+	// Commands an edition may leave out, each registered by its own file's
+	// init (optionalRootCommands): today the org server's web console as
+	// verbs (T10b, orgconsole.go), which the individual edition's public
+	// tree does not carry (scripts/release.sh PLANNER_STRIP_FILES).
+	for _, add := range optionalRootCommands {
+		root.AddCommand(add())
+	}
 	// L2 gate on every verb an optional component owns (components_gate.go,
 	// modular packaging P1): an inactive component's verb refuses with its
 	// state and the fix, exit code 3. Inert with no [components] block.
@@ -324,7 +337,6 @@ func observerSubcommandsWith(deps usageDeps) []*cobra.Command {
 		newSummarizeCmd(),
 		newExportCmd(),
 		newReportCmd(),
-		newAggregateCmd(),
 		newBackfillCmd(),
 		newMCPAuditCmd(),
 		newMCPRelayCmd(),
@@ -607,8 +619,8 @@ func buildWatcherWithOverride(ctx context.Context, configPath, adapterFilter str
 	if err != nil {
 		return nil, nil, fmt.Errorf("load config: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(cfg.Observer.DBPath), 0o755); err != nil {
-		return nil, nil, fmt.Errorf("ensure db dir: %w", err)
+	if err := ensureDBDir(cfg.Observer.DBPath); err != nil {
+		return nil, nil, err
 	}
 	// No integrity probe here: this is a long-running daemon open (`observer
 	// start` / `observer watch`). The multi-GB PRAGMA quick_check is deferred
@@ -870,8 +882,14 @@ func newLogger(level string) *slog.Logger {
 	}
 	// An interactive `observer start` splits its log (consolelog.go): every
 	// line to daemon.log, warnings and errors also to the console.
-	if sink := processLogSink.Load(); sink != nil {
-		return slog.New(newSplitLogHandler(os.Stderr, sink.file, lvl))
+	// processLogBudget (logbudget_wire.go) is nil outside `observer start`
+	// and for a debug log, and a nil budget wraps nothing.
+	budget := processLogBudget.Load()
+	if lvl == slog.LevelDebug {
+		budget = nil
 	}
-	return slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl}))
+	if sink := processLogSink.Load(); sink != nil {
+		return slog.New(budget.Wrap(newSplitLogHandler(os.Stderr, sink.file, lvl)))
+	}
+	return slog.New(budget.Wrap(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: lvl})))
 }

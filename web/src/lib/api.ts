@@ -213,6 +213,15 @@ export async function fetchJSON<T>(
     const body = await res.text().catch(() => "");
     throw new ApiError(res.status, url, body);
   }
+  // A person-only request an AI agent's browser sent is held for the person
+  // (approvals plan 5.2): 202 approval_required is not a success, nothing
+  // ran. It is thrown like a refusal, so every caller shows its words
+  // ("Waiting for your approval ... Approve it from your own browser on the
+  // Approvals page") where it shows a refusal.
+  if (res.status === 202) {
+    const held = await res.clone().text();
+    if (held.includes('"approval_required"')) throw new ApiError(res.status, url, held);
+  }
   // A write answered 204, or 200 with no body (the hosted consent route),
   // is a success with nothing to read, never "Unexpected end of JSON input".
   return parseJSONBody<T>(res.status, await res.text());

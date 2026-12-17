@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"time"
 
 	vocab "github.com/marmutapp/superbased-observer/internal/sandboxvocab"
@@ -41,6 +42,10 @@ var (
 	// a revoke, a drain. A stream that ends with it was ended on purpose,
 	// never a transport cut (FX3-A3).
 	ErrRefused = errors.New("refused by the provider")
+	// ErrTooLarge: ReadFile found the file over the max it was given and
+	// returned none of it. A row that holds app boxes wraps it, so the app
+	// is told the file is too large rather than that the node failed.
+	ErrTooLarge = errors.New("file over the read limit")
 )
 
 // LabelKey is the metadata key every box carries, valued with the run id.
@@ -70,17 +75,77 @@ type BoxSpec struct {
 	// Env is the box's base environment (never a provider credential of the
 	// sandbox vendor; a model credential only under an in-box custody).
 	Env map[string]string
-	// WithoutHosts are hosts of the Template's limited network the box must not
-	// reach (the box assessment's extra hosts that are off or do not apply). Only a
-	// narrowing: the wire client sends the profile's list minus these, refuses a box
-	// that got any other host, and refuses outright when it cannot narrow (an open
-	// profile, or nothing left). A vendor that cannot narrow refuses a non-empty list.
-	WithoutHosts []string
-	// ReadAllow asks the provider to learn the hosts the box may reach after the
-	// create (SandHold's create answer does not list them; its box report does), so
-	// a box that reaches a host it left out is refused and the caller can say which
-	// hosts the box reached. Off: the create makes no extra call.
-	ReadAllow bool
+	// AllowHosts, when AllowHostsSet, are the only hosts the box's own
+	// network may reach: the wire client asks the vendor for a network
+	// limited to exactly that list, reads back what the box got and refuses
+	// (deleting) a box that got more. An empty list is refused (a vendor may
+	// read it as no list at all). Only a row whose driver registers a box
+	// network policy sets them, on the internet tier, from the host list in
+	// force; the gateway model route adds the gateway host to the list on
+	// any tier with egress (one list for the create, its read-back and every
+	// recheck). StrictNetwork asks the vendor to refuse a create it cannot
+	// give the asked network rather than give another one; the gateway route
+	// always sets it.
+	AllowHosts    []string
+	AllowHostsSet bool
+	StrictNetwork bool
+	// RouteOnlyHosts says AllowHosts holds only the hosts the gateway model
+	// route added: no host list was in force for the launch. A box from a
+	// profile then gets the profile's network with those hosts added; the
+	// zero value reads AllowHosts as a list in force, which only narrows.
+	RouteOnlyHosts bool
+	// FromProfile says Template names a profile the launch or the app
+	// chose: a vendor whose templates are setups (SandHold) reads it before
+	// the create and gives the box the profile's derived network, narrowed
+	// by the list in force. False keeps a configured template on its own
+	// path: the vendor starts it as it stands.
+	FromProfile bool
+	// Credentials are credentials the vendor holds bound to hosts, on a
+	// Vendor.BoundCredentials row only (the gateway model route): the box
+	// sees a placeholder in the credential's environment variable, never
+	// the value; the vendor may swap the placeholder for the value anywhere
+	// in a request to a bound host, the body included, so the receiving
+	// host must redact it (SANDHOLD-GW-4). Every bound host is in
+	// AllowHosts (AllowHostsSet). A wire client that cannot render them
+	// refuses the create.
+	Credentials []BoundCredential
+}
+
+// BoundCredential is one credential a sandbox vendor holds bound to hosts.
+// Its value goes only into the create call's body: String and GoString
+// never print it, and it is never written to a record, a log or a file.
+type BoundCredential struct {
+	// Name is the environment variable the box sees the placeholder in.
+	Name string
+	// Value is the credential (the per-run gateway key).
+	Value string
+	// Hosts are the hosts the value is put in for.
+	Hosts []string
+}
+
+// String names the credential and its hosts, never its value.
+func (c BoundCredential) String() string {
+	return c.Name + " bound to " + strings.Join(c.Hosts, ",") + " ([redacted])"
+}
+
+// GoString is String (a %#v never prints the value either).
+func (c BoundCredential) GoString() string { return c.String() }
+
+// BoundPlaceholderExtra prefixes a BoxInfo.Extra key naming a bound
+// credential's placeholder in the box ("bound_placeholder.<NAME>"). A
+// placeholder is not a secret; the hosted core takes these keys out before
+// it records the box.
+const BoundPlaceholderExtra = "bound_placeholder."
+
+// BoundSecrets are the values of creds, for Redact.
+func BoundSecrets(creds []BoundCredential) []string {
+	out := make([]string, 0, len(creds))
+	for _, c := range creds {
+		if c.Value != "" {
+			out = append(out, c.Value)
+		}
+	}
+	return out
 }
 
 // BoxInfo is what a vendor says about one box.
@@ -98,6 +163,19 @@ type BoxInfo struct {
 	// control characters removed ("" when it says nothing); the run says it
 	// on the terminal and never claims more.
 	Described string
+	// ProfileNote is, for a box from a profile (BoxSpec.FromProfile), what
+	// the list in force or the gateway model route left out of the profile's
+	// network, in plain words ("" when nothing was): the run says it on the
+	// terminal and an app box's answer carries it.
+	ProfileNote string
+	// AskedHosts is the host list the create asked the vendor for and
+	// checked the box against (AskedHostsSet false when it asked for none).
+	// It differs from BoxSpec.AllowHosts when the vendor fitted the box to
+	// a profile (SandHold: the profile's hosts beside the gateway model
+	// route's), so every later recheck of the box's network uses this list,
+	// never the spec's.
+	AskedHosts    []string
+	AskedHostsSet bool
 	// EnvdToken is a per-box access secret the vendor returned (E2B); the
 	// cmd layer writes it owner-only and deletes it at teardown.
 	EnvdToken string
@@ -179,6 +257,89 @@ type UploadFile struct {
 	Size int64
 	// Open returns the content (called once, closed by the client).
 	Open func() (io.ReadCloser, error)
+}
+
+// Extender is a wire client that can give a running box a new lifetime
+// (SandHold: POST /v1/sandboxes/{id}/timeout). The hosted core keeps an
+// active run's box alive through it, up to the row's maximum lifetime; a
+// client without it keeps the lifetime its create asked for. It is an
+// optional capability, read by a type assertion, never by vendor id.
+type Extender interface {
+	// Extend asks the vendor to end the box seconds from now and returns the
+	// new deadline the vendor reports. A refusal comes back as the vendor's
+	// own words (never hidden). A definite answer wraps ErrNotFound (the box
+	// is gone) or ErrRefused (the vendor said no); any other error (a lost
+	// answer, a server error, a rate limit) may pass, and the keep-alive
+	// retries it until the box's deadline.
+	Extend(ctx context.Context, id string, seconds int) (time.Time, error)
+}
+
+// ErrNetworkWider marks an extension the client turned down because the
+// box, read back again, could reach more hosts than its host list asked
+// for: the client ended the box (it wraps ErrRefused too).
+var ErrNetworkWider = errors.New("the box could reach more hosts than asked")
+
+// NetworkRechecker is an Extender that rereads, before each extension, what
+// a box with a host list can reach, and ends the box (ErrNetworkWider) when
+// it is wider than hosts. A reread that fails does not end the box by
+// itself: the extension goes ahead and the next one reads again. The hosted
+// core tells it the list once per run (a run adopted by a later process
+// included). An optional capability, read by a type assertion, never by
+// vendor id.
+type NetworkRechecker interface {
+	RecheckNetwork(id string, hosts []string)
+}
+
+// Posture is what a vendor says a running box really has, read from the box
+// after it was created (not from the request, and not from the create answer).
+type Posture struct {
+	// Network is the network the vendor reports: "none", "limited" (an allow list)
+	// or "open"; "" when it says nothing.
+	Network string
+	// Hosts are the hosts a limited network reaches, and HostsKnown says the vendor
+	// reported them.
+	Hosts      []string
+	HostsKnown bool
+	// Isolation is the isolation class the vendor reports ("" when it says
+	// nothing).
+	Isolation vocab.IsoClass
+	// Described is how the vendor says the box runs, control characters removed.
+	Described string
+}
+
+// PostureReader is a wire client that can read a running box's real network and
+// isolation back (SandHold: GET /v1/sandboxes/{id}). The box assessment reads it
+// after the create and before any file is uploaded, and deletes a box that got
+// more than asked. It is an optional capability, read by a type assertion, never
+// by vendor id; a client without it cannot be used for the box assessment.
+type PostureReader interface {
+	Posture(ctx context.Context, id string) (Posture, error)
+}
+
+// Witness is the closed facts of a vendor's own report of a box: what the provider
+// saw from outside the box, which a project's code that ran in it cannot edit.
+type Witness struct {
+	// Isolation and Network are the provider's words for what it applied ("" when it
+	// said nothing).
+	Isolation string
+	Network   string
+	// Refused counts the network connections and requests the provider refused.
+	// Swapped counts the requests on which the provider's egress gateway put a bound
+	// secret's real value in for its placeholder: a swap is the secret doing what it is
+	// bound to do, so it is counted apart from the refusals.
+	Refused int
+	Swapped int
+	// OOM says a command in the box was stopped for memory.
+	OOM bool
+}
+
+// WitnessReader is a wire client that can read the provider's own report of a box
+// before the box is deleted (SandHold: GET /v1/sandboxes/{id}/report): the closed
+// facts, and the report as the provider sent it (JSON, for the run's side data). It
+// is an optional capability, read by a type assertion, never by vendor id; a client
+// without it makes a run that records the report as not read.
+type WitnessReader interface {
+	Witness(ctx context.Context, id string) (Witness, []byte, error)
 }
 
 // Client is one vendor's wire client over one credential.

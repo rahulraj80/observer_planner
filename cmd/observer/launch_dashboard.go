@@ -17,6 +17,7 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
 	"github.com/marmutapp/superbased-observer/internal/guard"
 	"github.com/marmutapp/superbased-observer/internal/platform/crossmount"
+	"github.com/marmutapp/superbased-observer/internal/sandboxvocab"
 	"github.com/marmutapp/superbased-observer/internal/store"
 	"github.com/marmutapp/superbased-observer/internal/termlease"
 	"github.com/marmutapp/superbased-observer/internal/termrun"
@@ -329,6 +330,7 @@ func (a *launchManagerAdapter) createFresh(spec dashapi.FreshLaunchSpec) (res te
 		// SBXD-5: where a hosted row clones a clone-remote URL.
 		WorkspaceCloneWhere: spec.WorkspaceCloneWhere,
 		SandboxProfile:      spec.SandboxProfile,
+		SandboxIsolation:    spec.SandboxIsolation,
 	})
 	if err != nil {
 		return termsvc.LaunchResult{}, false, mapFreshErr(err)
@@ -503,10 +505,16 @@ func (a *launchManagerAdapter) CreateSetup(spec dashapi.SetupSpec) (string, erro
 		Kind:       termsession.SpecSetup,
 		SetupArgv:  spec.Argv,
 		SetupLabel: spec.Label, // keys the setup single-flight (one PTY per kind)
-		Env:        setupChildEnvFor(setupProgram(spec.Argv)),
-		Dir:        setupChildDir(),
-		Rows:       spec.Rows,
-		Cols:       spec.Cols,
+		// A hosted re-adoption is one terminal per run: a second click is
+		// refused, not joined to the first (round 2, item 5).
+		SetupExclusive: spec.Exclusive,
+		Env:            setupChildEnvFor(setupProgram(spec.Argv)),
+		Dir:            setupChildDir(),
+		Rows:           spec.Rows,
+		Cols:           spec.Cols,
+		// A hosted re-adoption tears its box down when its terminal closes
+		// (sandboxKillGraceFor; every other setup command keeps 2 s).
+		KillGrace: sandboxKillGraceFor(spec.Argv),
 	})
 	if err != nil {
 		return "", mapLaunchErr(err)
@@ -1055,6 +1063,12 @@ func (a *launchManagerAdapter) Snapshot() []dashapi.LaunchInfo {
 		}
 		if iso, ok := a.svc.Isolation(s.ID); ok && info.Sandboxed {
 			info.Isolation = launchIsolationFor(iso)
+			// A run in a remote box brings its changes back only at its end,
+			// as a saved diff keyed by the sandbox run's own id: the run's
+			// panel says so and offers to finish it (SandboxRunReturn.tsx).
+			if sid, ok := a.svc.SandboxRunID(s.ID); ok && info.Isolation != nil && iso.CaptureOrigin == string(sandboxvocab.OriginRemoteSandbox) {
+				info.Isolation.ReturnsRun = sid
+			}
 			if runID, ok := a.svc.RunIDForHandle(s.ID); ok {
 				relayPillHealth(info.Isolation, runID)
 				if info.Isolation != nil && a.boxWords != nil {
@@ -1207,6 +1221,8 @@ func mapLaunchErr(err error) error {
 		return dashapi.ErrLaunchUnsupported
 	case errors.Is(err, termsession.ErrSetupInFlight):
 		return dashapi.ErrLaunchSetupInFlight
+	case errors.Is(err, termsession.ErrSetupOpen):
+		return dashapi.ErrLaunchSetupOpen
 	default:
 		return err
 	}

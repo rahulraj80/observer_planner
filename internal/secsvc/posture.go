@@ -114,6 +114,11 @@ const DefaultActiveWithin = 30 * 24 * time.Hour
 // finds it fresh, with this much to spare for a late tick.
 const resignSlack = time.Minute
 
+type touchedProject struct {
+	root string
+	at   time.Time
+}
+
 // Service writes and holds the per-project postures.
 type Service struct {
 	o   Options
@@ -133,6 +138,10 @@ type Service struct {
 	// unchanged-body skip leaves a file alone only while the file on disk
 	// is still those bytes.
 	written map[string][]byte
+	// touched holds cross-session or on-demand project roots signed via
+	// EnsureProject so WriteAll keeps re-signing them and does not prune
+	// them while they remain within ActiveWithin.
+	touched map[string]touchedProject
 
 	notify chan struct{}
 	// interval is the loop's re-sign interval (Run sets it).
@@ -165,7 +174,7 @@ func New(ctx context.Context, o Options) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("secsvc.New: %w", err)
 	}
-	s := &Service{o: o, key: key, clean: map[string]uint64{}, memory: map[string]secposture.File{}, written: map[string][]byte{}, notify: make(chan struct{}, 1), interval: secposture.ResignEvery}
+	s := &Service{o: o, key: key, clean: map[string]uint64{}, memory: map[string]secposture.File{}, written: map[string][]byte{}, touched: map[string]touchedProject{}, notify: make(chan struct{}, 1), interval: secposture.ResignEvery}
 	now := o.Now()
 	roots, _ := o.Projects(ctx, now.Add(-o.ActiveWithin))
 	for _, root := range roots {
@@ -419,6 +428,18 @@ func (s *Service) WriteAll(ctx context.Context) (int, error) {
 	for _, h := range dirty {
 		add(h)
 	}
+	s.mu.Lock()
+	for h, tp := range s.touched {
+		if tp.at.Before(since) {
+			delete(s.touched, h)
+			continue
+		}
+		add(h)
+		if rootOf[h] == "" && tp.root != "" {
+			rootOf[h] = tp.root
+		}
+	}
+	s.mu.Unlock()
 	n := 0
 	firstErr := dirtyErr
 	if s.o.Baseline != nil {
@@ -554,6 +575,40 @@ func (s *Service) RecordCleanScan(projectRoot string, covered uint64) {
 	}
 	s.mu.Unlock()
 	s.Notify()
+}
+
+// EnsureProject computes, signs and writes one project's posture immediately
+// (called over secipc when a hook finds no current posture file for a valid
+// repository, eliminating the 2-minute ResignEvery blind window on newly
+// touched or cross-session repositories).
+func (s *Service) EnsureProject(ctx context.Context, projectRoot string) error {
+	hash := secposture.ProjectRootHash(projectRoot)
+	if hash == "" {
+		return errors.New("secsvc.EnsureProject: empty project root")
+	}
+	now := s.o.Now()
+	s.mu.Lock()
+	s.touched[hash] = touchedProject{root: projectRoot, at: now}
+	s.mu.Unlock()
+	f, err := s.compute(ctx, hash, projectRoot, now)
+	if err != nil {
+		return fmt.Errorf("secsvc.EnsureProject: %w", err)
+	}
+	if s.unchanged(f, now) {
+		return nil
+	}
+	s.mu.Lock()
+	f.Sequence = s.nextSeq(now)
+	s.mu.Unlock()
+	data, err := secposture.Write(s.o.Layout, f, s.key)
+	if err != nil {
+		return fmt.Errorf("secsvc.EnsureProject: %w", err)
+	}
+	s.mu.Lock()
+	s.memory[f.ProjectRootHash] = f
+	s.written[f.ProjectRootHash] = data
+	s.mu.Unlock()
+	return nil
 }
 
 // Notify asks the loop for a re-sign now (findings changed). It never

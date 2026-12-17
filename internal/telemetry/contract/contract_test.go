@@ -1,10 +1,13 @@
 package contract
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -88,7 +91,9 @@ func TestValidateEnvelope_Errors(t *testing.T) {
 }
 
 func is(a, b error) bool {
-	return errors.Is(a, b) // errors.Is already reports a == b
+	// errors.Is covers sentinel identity directly; the server's copy of this
+	// helper also allows ==, which is redundant under the errorlint rule.
+	return errors.Is(a, b)
 }
 
 func TestTierAllows(t *testing.T) {
@@ -261,8 +266,8 @@ func TestContractDrift(t *testing.T) {
 	// Canonical expected values — copied identically into reporterd, the
 	// enterprise repo, and the individual repo. If any repo drifts, this test
 	// fails in that repo.
-	if Version != "1.3.0" {
-		t.Fatalf("Version = %q, want %q", Version, "1.3.0")
+	if Version != "1.4.0" {
+		t.Fatalf("Version = %q, want %q", Version, "1.4.0")
 	}
 	if EffectiveTier(TierUsage) != TierBaseline {
 		t.Fatalf("usage no longer normalizes to baseline — drift gate")
@@ -304,22 +309,126 @@ func TestContractDrift(t *testing.T) {
 	}
 }
 
+// TestVocabulariesMatchGolden parses the committed golden contract.json and
+// asserts every closed vocabulary + the event × classification × purpose
+// matrix in THIS package matches it — the contract cannot fork between the
+// data file and the validating code.
+func TestVocabulariesMatchGolden(t *testing.T) {
+	doc := readGoldenDoc(t)
+
+	for vocab, values := range doc.Vocabularies {
+		var got []string
+		switch vocab {
+		case "tool_name":
+			got = keys(ToolName)
+		case "error_class":
+			got = keys(ErrorClass)
+		case "error_surface":
+			got = keys(ErrorSurface)
+		case "model_tier":
+			got = keys(ModelTier)
+		case "role":
+			got = keys(Role)
+		case "adapter":
+			got = keys(Adapter)
+		case "model":
+			got = keys(Model)
+		case "provider":
+			got = keys(Provider)
+		case "segment":
+			got = keys(Segment)
+		case "launch":
+			got = keys(Launch)
+		case "outcome", "consent_tier":
+			continue // validated implicitly via validateFields / ValidTiers tests
+		default:
+			t.Errorf("golden carries unknown vocabulary %q — mirror it in contract.go", vocab)
+		}
+		if vocab == "outcome" || vocab == "consent_tier" {
+			continue
+		}
+		if !sameSet(got, values) {
+			t.Errorf("vocabulary %q drifted: code=%v golden=%v", vocab, got, values)
+		}
+	}
+
+	if len(doc.Events) != len(classificationPairs) {
+		t.Fatalf("event count drifted: code has %d, golden has %d", len(classificationPairs), len(doc.Events))
+	}
+	for name, spec := range doc.Events {
+		pair, ok := classificationPairs[name]
+		if !ok {
+			t.Errorf("golden event %q missing from code", name)
+			continue
+		}
+		if pair[0] != spec.Classification || pair[1] != spec.Purpose {
+			t.Errorf("event %q pair drifted: code=(%s,%s) golden=(%s,%s)",
+				name, pair[0], pair[1], spec.Classification, spec.Purpose)
+		}
+	}
+
+	if doc.ContractVersion != Version {
+		t.Errorf("contract version drifted: code=%s golden=%s", Version, doc.ContractVersion)
+	}
+	if doc.EnvelopeVersion != EnvelopeVersion || doc.MaxUncompressedBytes != MaxUncompressedBytes || doc.MaxArgvLen != MaxArgvLen {
+		t.Errorf("envelope constants drifted: golden=%+v", doc)
+	}
+	if doc.MaxCounter != MaxCounter {
+		t.Errorf("max_counter drifted: code=%d golden=%d", int64(MaxCounter), doc.MaxCounter)
+	}
+	if len(doc.Counters) != len(CounterFields) {
+		t.Errorf("counters drifted: code=%v golden=%v", CounterFields, doc.Counters)
+	}
+	for ev, want := range doc.Counters {
+		got := append([]string(nil), CounterFields[ev]...)
+		sort.Strings(got)
+		w := append([]string(nil), want...)
+		sort.Strings(w)
+		if strings.Join(got, ",") != strings.Join(w, ",") {
+			t.Errorf("counter fields of %q drifted: code=%v golden=%v", ev, CounterFields[ev], want)
+		}
+	}
+
+	// Tier matrix: the golden's per-tier event lists must equal TierAllows.
+	for tier, events := range doc.Tiers {
+		allowed := map[string]bool{}
+		for _, ev := range events {
+			allowed[ev] = true
+		}
+		for _, ev := range doc.AllEventNames() {
+			if TierAllows(tier, ev) != allowed[ev] {
+				t.Errorf("tier %q allows %q=%v in code but %v in golden", tier, ev, TierAllows(tier, ev), allowed[ev])
+			}
+		}
+	}
+}
+
+// TestGoldenSampleBatchValid decompresses the committed golden sample batch
+// and asserts this package's validator accepts it — the same bytes the
+// server accepts must be accepted here.
+func TestGoldenSampleBatchValid(t *testing.T) {
+	env := readGoldenBatch(t, "sample_batch.json.gz")
+	if err := ValidateEnvelope(env); err != nil {
+		t.Fatalf("golden valid batch rejected by client validator: %v", err)
+	}
+}
+
+// TestGoldenSampleBatchInvalid proves the invalid golden (unknown event
+// name) is rejected — the quarantine-path fixture behaves identically here.
+func TestGoldenSampleBatchInvalid(t *testing.T) {
+	env := readGoldenBatch(t, "sample_batch_invalid.json.gz")
+	err := ValidateEnvelope(env)
+	if !is(err, ErrBadSchema) {
+		t.Fatalf("golden invalid batch not rejected with bad_schema: %v", err)
+	}
+}
+
 // TestDeepDisclosureDigestMatchesGolden pins the deep-tier consent receipt
 // to the golden (BR-10.7): DeepDisclosureDigest() must equal the golden's
-// deep_disclosure_digest, which gen_contract.py extracts from this same
-// contract.go — shown text, Go constant, and golden stay one artifact in
-// both repos (the client mirror pins the identical value).
+// deep_disclosure_digest, which gen_contract.py extracts from contract.go —
+// shown text, Go constant, and golden stay one artifact in both repos.
 func TestDeepDisclosureDigestMatchesGolden(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("golden", "contract.json"))
-	if err != nil {
-		t.Fatalf("read golden contract.json: %v", err)
-	}
-	var doc struct {
-		DeepDisclosureDigest string `json:"deep_disclosure_digest"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		t.Fatalf("parse golden contract.json: %v", err)
-	}
+	doc := readGoldenDoc(t)
 	if doc.DeepDisclosureDigest == "" {
 		t.Fatal("golden carries no deep_disclosure_digest — regenerate the golden")
 	}
@@ -331,21 +440,99 @@ func TestDeepDisclosureDigestMatchesGolden(t *testing.T) {
 	}
 }
 
-// TestEventFieldsMatchGolden pins the per-event field allow-lists (contract
-// 1.2.0) to the golden contract.json, so the no-text-fields guarantee cannot
-// drift between the data file, this package and the server's copy.
-func TestEventFieldsMatchGolden(t *testing.T) {
+// --- golden-file plumbing -------------------------------------------------
+
+type goldenDoc struct {
+	ContractVersion      string                     `json:"contract_version"`
+	EnvelopeVersion      string                     `json:"envelope_version"`
+	SchemaVersion        string                     `json:"schema_version"`
+	MaxUncompressedBytes int                        `json:"max_uncompressed_bytes"`
+	MaxArgvLen           int                        `json:"max_argv_len"`
+	MaxCounter           int64                      `json:"max_counter"`
+	Counters             map[string][]string        `json:"counters"`
+	DeepDisclosureDigest string                     `json:"deep_disclosure_digest"`
+	Vocabularies         map[string][]string        `json:"vocabularies"`
+	Events               map[string]goldenEventSpec `json:"events"`
+	Tiers                map[string][]string        `json:"tiers"`
+	Fields               map[string][]string        `json:"fields"`
+	IdentPattern         string                     `json:"ident_pattern"`
+}
+
+type goldenEventSpec struct {
+	Classification string `json:"classification"`
+	Purpose        string `json:"purpose"`
+	DeepOnly       bool   `json:"deep_only"`
+}
+
+// AllEventNames returns the golden doc's event names in sorted order.
+func (d *goldenDoc) AllEventNames() []string {
+	names := make([]string, 0, len(d.Events))
+	for name := range d.Events {
+		names = append(names, name)
+	}
+	return names
+}
+
+func readGoldenDoc(t *testing.T) *goldenDoc {
+	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("golden", "contract.json"))
 	if err != nil {
 		t.Fatalf("read golden contract.json: %v", err)
 	}
-	var doc struct {
-		Fields       map[string][]string `json:"fields"`
-		IdentPattern string              `json:"ident_pattern"`
-	}
+	var doc goldenDoc
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("parse golden contract.json: %v", err)
 	}
+	return &doc
+}
+
+func readGoldenBatch(t *testing.T, name string) *Envelope {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("golden", name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("gzip %s: %v", name, err)
+	}
+	var env Envelope
+	if err := json.NewDecoder(zr).Decode(&env); err != nil {
+		t.Fatalf("decode %s: %v", name, err)
+	}
+	return &env
+}
+
+func keys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	set := map[string]int{}
+	for _, s := range a {
+		set[s]++
+	}
+	for _, s := range b {
+		set[s]--
+		if set[s] < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// TestEventFieldsMatchGolden pins the per-event field allow-lists (contract
+// 1.2.0) to the golden contract.json, so the no-text-fields guarantee cannot
+// drift between the data file, this package and the server's copy.
+func TestEventFieldsMatchGolden(t *testing.T) {
+	doc := readGoldenDoc(t)
 	if len(doc.Fields) != len(classificationPairs) {
 		t.Fatalf("golden fields cover %d events; code has %d", len(doc.Fields), len(classificationPairs))
 	}
@@ -439,5 +626,53 @@ func TestLaunchField(t *testing.T) {
 	bad.Events[0].Fields["launch"] = "in_app" // tool_use does not carry launch
 	if err := ValidateEnvelope(bad); !errors.Is(err, ErrBadSchema) {
 		t.Fatalf("launch on tool_use accepted: %v", err)
+	}
+}
+
+// TestCounterBounds (contract 1.4.0, v1.49.2 review S1): every counter field
+// is an integer in [0, MaxCounter]. The two probe values of the review,
+// fractional session_end.duration_ms 1.5 and a token count of 1e19, are
+// refused here, so they never reach a reader's bigint sum.
+func TestCounterBounds(t *testing.T) {
+	base := map[string]map[string]any{
+		EventToolUse:     {"tool_name": "shell", "count": 2},
+		EventTokenUse:    {"model_tier": "standard", "role": "assistant", "tokens_in": 10, "tokens_out": 5, "cache_read": 0},
+		EventSessionEnd:  {"adapter": "claudecode", "duration_ms": 240000, "outcome": "ok"},
+		EventBatchMeta:   {"dropped_count": 0, "retry_count": 0},
+		EventPromptCycle: {"model": "other", "provider": "other", "input_size": 280, "output_size": 120, "cache_percentage": 65, "end_to_end_duration_ms": 1580, "segment": "user_prompt"},
+	}
+	ev := func(name string, f map[string]any) *Event {
+		cp := map[string]any{}
+		for k, v := range base[name] {
+			cp[k] = v
+		}
+		for k, v := range f {
+			cp[k] = v
+		}
+		return &Event{Event: name, Fields: cp}
+	}
+	for name := range CounterFields {
+		if err := validateFields(ev(name, nil)); err != nil {
+			t.Fatalf("%s base fields rejected: %v", name, err)
+		}
+	}
+	for name, fields := range CounterFields {
+		for _, k := range fields {
+			top := float64(MaxCounter)
+			if name == EventToolUse {
+				top = MaxToolUseCount
+			}
+			if err := validateFields(ev(name, map[string]any{k: top})); err != nil {
+				t.Errorf("%s.%s = %v rejected: %v", name, k, top, err)
+			}
+			if err := validateFields(ev(name, map[string]any{k: int64(top)})); err != nil {
+				t.Errorf("%s.%s = int64 %v rejected: %v", name, k, top, err)
+			}
+			for _, bad := range []any{1.5, -1.0, top + 1, 1e19, "12"} {
+				if err := validateFields(ev(name, map[string]any{k: bad})); !errors.Is(err, ErrBadSchema) {
+					t.Errorf("%s.%s = %v: err = %v; want ErrBadSchema", name, k, bad, err)
+				}
+			}
+		}
 	}
 }

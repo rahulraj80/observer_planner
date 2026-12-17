@@ -1,0 +1,23 @@
+{
+  "name": "device-register-bad-signature",
+  "about": "A signature that does not match the key and the request (here signed for another node): invalid_signature, 401.",
+  "method": "POST",
+  "path": "/v1/device/register",
+  "request": {
+    "accept": {
+      "dpa": "<day>-draft",
+      "terms": "<day>-draft"
+    },
+    "client_id": "Observer on laptop",
+    "nonce": "Y29udHJhY3Qtbm9uY2UtMDMtMDAwMA",
+    "public_key": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+    "signature": "<signature>",
+    "timestamp": "<time>"
+  },
+  "status": 401,
+  "response": {
+    "error": "invalid_signature",
+    "error_description": "the signature does not match the device key and the request",
+    "fix": "sign the request's lines with the device key, for this node's address (https://node.example:48000)"
+  }
+}

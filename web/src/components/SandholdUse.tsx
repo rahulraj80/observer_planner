@@ -8,21 +8,23 @@
 // so a list that went stale is refused rather than applied. The words are
 // lib/sandholdUse.ts's.
 //
-// Shown on the Terminals > Sandboxes card, and in the New Terminal dialog
-// beside the SandHold row while it is off (SandholdUseFetched reads the
-// place itself).
+// Shown on the SandHold card (Terminals > Settings > Sandboxes), and in the
+// New Terminal dialog beside the SandHold row while it is off
+// (SandholdUseFetched reads the place itself). Both routes are person-only:
+// the daemon refuses an AI agent's click (403 agent_initiated) and guard
+// R-165 denies an agent's POST (SANDHOLD-USE-2).
 
 import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/primitives";
 import { ApiError, fetchJSON } from "@/lib/api";
 import { useApi } from "@/lib/useApi";
-import { SandholdConnectFetched } from "@/components/SandholdConnect";
 import {
   acceptsLegal,
   accountReq,
   accountText,
   canRegister,
   changeLine,
+  keptLines,
   offerUndo,
   offerUse,
   useBody,
@@ -121,9 +123,7 @@ export function SandholdUse({
             </li>
           ))}
         </ul>
-        {st.mode === "undo" && (v.kept ?? []).length > 0 && (
-          <p className="text-fg-3">Left as you set them since: {(v.kept ?? []).join(", ")}.</p>
-        )}
+        {st.mode === "undo" && keptLines(v).length > 0 && <p className="text-fg-3">Left as they are: {keptLines(v).join("; ")}.</p>}
         {st.mode === "use" && acct?.needed && <SandholdAccountLines account={acct} heading={changes.length > 0} />}
         <p className="text-fg-3">{useFootnote(st.mode, acct)}</p>
         <div className="flex flex-wrap items-center gap-2">
@@ -161,6 +161,7 @@ export function SandholdUse({
       {v.note && st.phase === "done" && <p className="text-warn">{v.note}</p>}
       {st.phase === "done" && st.mode === "use" && !st.connected && next}
       {!v.in_use && v.refused && <p className="text-fg-3">{v.refused}</p>}
+      {v.effective && <p className="text-fg-3">{v.effective}</p>}
       {offerUse(v) && (
         <div className="space-y-1">
           {!compact && (
@@ -174,7 +175,7 @@ export function SandholdUse({
           </Button>
         </div>
       )}
-      {v.in_use && offerUndo(v) && (
+      {offerUndo(v) && (
         <button type="button" className="text-accent hover:underline" onClick={() => setSt({ phase: "review", mode: "undo" })} data-testid="sandhold-undo">
           Stop using SandHold
         </button>
@@ -213,10 +214,11 @@ export function SandholdAccountLines({ account, heading = true }: { account: San
   );
 }
 
-/** SandholdUseFetched reads the place itself (the New Terminal dialog):
- *  nothing shows once SandHold is in use, except right after it was turned
- *  on here, when the node's Connect follows. */
-export function SandholdUseFetched({ onChanged }: { onChanged?: () => void }) {
+/** SandholdUseFetched reads the place itself (the New Terminal dialog and
+ *  the card before SandHold is turned on): nothing shows once SandHold is in
+ *  use, except right after it was turned on here, when next (the node's
+ *  Connect) follows. */
+export function SandholdUseFetched({ onChanged, next }: { onChanged?: () => void; next?: ReactNode }) {
   const place = useApi<SandholdUsePlace>(BASE);
   const [usedHere, setUsedHere] = useState(false);
   if (!place.data?.use || (place.data.use.in_use && !usedHere)) return null;
@@ -225,7 +227,7 @@ export function SandholdUseFetched({ onChanged }: { onChanged?: () => void }) {
       place={place.data}
       compact
       initial={usedHere ? { phase: "done", mode: "use" } : undefined}
-      next={<SandholdConnectFetched onChanged={onChanged} />}
+      next={next}
       onChanged={() => {
         setUsedHere(true);
         place.reload();

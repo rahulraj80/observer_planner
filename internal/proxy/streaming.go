@@ -22,10 +22,11 @@ import (
 // Turns from truncated captures will have zero tokens and are dropped
 // by the caller, same as any other unparseable capture.
 //
-// The returned time is the wall-clock stamp of the FIRST chunk that arrived
-// from the upstream (time.Time zero when no chunk ever arrived) — the
-// server-time-to-first-token observation that feeds the TTFT latency reports.
-// Using the Proxy clock keeps it deterministic under test.
+// firstChunkAt is the proxy clock's stamp of the first upstream body bytes
+// (zero when none arrived). It becomes api_turns.time_to_first_token_ms:
+// the time from the request reaching the proxy to the first upstream body
+// byte, which is not the first token (a stream's first event is usually a
+// message_start with no token in it). One p.now() per stream.
 func (p *Proxy) teeStream(ctx context.Context, w http.ResponseWriter, body io.Reader) (captured []byte, firstChunkAt time.Time) {
 	const maxStreamBufferBytes = 4 * 1024 * 1024
 	flusher, _ := w.(http.Flusher)

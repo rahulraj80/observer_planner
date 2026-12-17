@@ -7,8 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/marmutapp/superbased-observer/internal/webscan"
 	"github.com/spf13/cobra"
+
+	"github.com/marmutapp/superbased-observer/internal/testsupport/publictree"
+	"github.com/marmutapp/superbased-observer/internal/webscan"
 )
 
 // loadWebSources reads one web app's sources for the scans.
@@ -33,13 +35,14 @@ func loadWebSources(t *testing.T, dir string) *webscan.Sources {
 //   - any other verb needs a cliWebTwins row: the page that does the same
 //     thing (the page file must call the row's route), or an exemption of
 //     an allowed kind, or a TODO (cliWebTwinTODOMax only shrinks);
-//   - the generic callers (`observer api`, `org-console call` where it exists) are exempt
+//   - the generic callers (`observer api`, `org-console call`) are exempt
 //     only while every route they can reach has a page or an exemption.
 
 // webAppDirs are the sources the scans read, relative to this package.
 const (
 	dashWebSrc  = "../../web/src"
 	cloudWebSrc = "../../webcloud/src"
+	orgWebSrc   = "../../web2/src"
 )
 
 // cliLeaves walks the command tree and returns every leaf verb path (no
@@ -95,14 +98,28 @@ func webAppFor(route string, dash, cloud *webscan.Sources) *webscan.Sources {
 	return dash
 }
 
+// routeVerbsTwinnedElsewhere are leaf verbs another parity test owns: the
+// org console's route verbs, which TestEveryOrgConsoleVerbHasAWebTwin checks
+// against web2 (orgconsole_parity_test.go adds them from its init, so a tree
+// without the org console has none).
+var routeVerbsTwinnedElsewhere = map[string]bool{}
+
 // TestEveryCLIVerbHasAWebTwin: the T18 parity test of the `observer` tree
-// (the org console and its web app, web2, are private-only).
+// (the org console has its own, TestEveryOrgConsoleVerbHasAWebTwin).
 func TestEveryCLIVerbHasAWebTwin(t *testing.T) {
 	dash := loadWebSources(t, dashWebSrc)
 	cloud := loadWebSources(t, cloudWebSrc)
+	// web2 is private-only, so a public tree has no org app to scan; the
+	// org app's rows are checked on the private tree.
+	var org *webscan.Sources
+	if !publictree.In(publictree.RepoRoot(t)) {
+		org = loadWebSources(t, orgWebSrc)
+	}
 	root := newRootCmd()
 	leaves := cliLeaves(root)
-	if len(leaves) < 500 {
+	// About 1,000 with the org console's verbs, about 900 in the individual
+	// edition's tree, which leaves the org console out.
+	if len(leaves) < 800 {
 		t.Fatalf("only %d leaf verbs; the walk would be vacuous", len(leaves))
 	}
 	routes := verbRoutes()
@@ -110,6 +127,15 @@ func TestEveryCLIVerbHasAWebTwin(t *testing.T) {
 	todo := 0
 	for _, v := range leaves {
 		isLeaf[v] = true
+		if routeVerbsTwinnedElsewhere[v] {
+			continue // another parity test owns it (TestEveryOrgConsoleVerbHasAWebTwin)
+		}
+		if !strings.Contains(v, " ") && verbCompiledOut(v) {
+			if cliWebTwins[v].TODO != "" {
+				todo++ // the gap stands in every build that has the verb
+			}
+			continue // the compiled-out stand-in of a component this build leaves out (D-535)
+		}
 		row, hasRow := cliWebTwins[v]
 		if hasRow {
 			if msg := row.check(); msg != "" {
@@ -121,6 +147,12 @@ func TestEveryCLIVerbHasAWebTwin(t *testing.T) {
 				todo++
 			case row.Page != "":
 				app := webAppFor(row.Route, dash, cloud)
+				if row.App == "org" {
+					if org == nil {
+						continue // a public tree: no web2 to scan
+					}
+					app = org
+				}
 				if _, err := os.Stat(filepath.Join(app.Root, row.Page)); err != nil {
 					t.Errorf("cliWebTwins[%q] names page %s, which does not exist under %s", v, row.Page, app.Root)
 				} else if len(app.Callers(row.Route, "")) == 0 {
@@ -145,8 +177,16 @@ func TestEveryCLIVerbHasAWebTwin(t *testing.T) {
 			t.Errorf("`observer %s` calls %v, which no web page calls: give the route a page, or add a cliWebTwins row", v, rs)
 		}
 	}
-	for v := range cliWebTwins {
-		if !isLeaf[v] && routes[v] == nil {
+	for v, row := range cliWebTwins {
+		switch {
+		case isLeaf[v]:
+		case verbCompiledOut(v):
+			// A verb under a compiled-out stand-in is absent by design; its
+			// TODO still counts toward the ratchet, which every build shares.
+			if row.TODO != "" {
+				todo++
+			}
+		default:
 			t.Errorf("cliWebTwins row %q names no leaf verb of the command tree (stale row)", v)
 		}
 	}
@@ -185,15 +225,6 @@ func TestGenericCallersReachOnlyTwinnedRoutes(t *testing.T) {
 func routeTwinNoted(verbs []string) bool {
 	for _, v := range verbs {
 		if _, ok := cliWebTwins[v]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-func hasString(xs []string, x string) bool {
-	for _, y := range xs {
-		if y == x {
 			return true
 		}
 	}

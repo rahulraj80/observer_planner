@@ -159,6 +159,12 @@ func newStatusCmd() *cobra.Command {
 			// the dashboard show.
 			fmt.Fprintf(cmd.OutOrStdout(), "Connection: %s\n", connectStatusLine(cmd.Context(), configPath, store.New(database)))
 			fmt.Fprint(cmd.OutOrStdout(), diag.FormatStatus(snap))
+			// What the daemon's self-protection wants a person to know: a
+			// store it had to repair, a footprint over its own limits.
+			home, _ := os.UserHomeDir()
+			for _, line := range diag.ProtectAlerts(cfg, home, time.Now()) {
+				fmt.Fprintf(cmd.OutOrStdout(), "Self-protection %s\n", line)
+			}
 			return nil
 		},
 	}
@@ -237,8 +243,8 @@ func loadConfigAndDB(ctx context.Context, configPath string) (config.Config, *sq
 	if err != nil {
 		return config.Config{}, nil, func() {}, fmt.Errorf("load config: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(cfg.Observer.DBPath), 0o755); err != nil {
-		return config.Config{}, nil, func() {}, fmt.Errorf("ensure db dir: %w", err)
+	if err := ensureDBDir(cfg.Observer.DBPath); err != nil {
+		return config.Config{}, nil, func() {}, err
 	}
 	return openNodeDB(ctx, cfg, cfg.Observer.DBPath)
 }

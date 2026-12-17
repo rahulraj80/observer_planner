@@ -32,7 +32,7 @@ func TestAPIGuardApprovalsGrantOrExtend(t *testing.T) {
 	post := func(body string) (id int64, existing bool) {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/api/guard/approvals", strings.NewReader(body)))
+		s.Handler().ServeHTTP(rec, withDecisionConfirm(httptest.NewRequest("POST", "/api/guard/approvals", strings.NewReader(body))))
 		if rec.Code != 200 {
 			t.Fatalf("POST %s: %d %s", body, rec.Code, rec.Body.String())
 		}

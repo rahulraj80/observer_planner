@@ -3,35 +3,15 @@
 package main
 
 import (
-	"slices"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
 
-	"github.com/marmutapp/superbased-observer/internal/components"
 	"github.com/marmutapp/superbased-observer/internal/integration"
 	"github.com/marmutapp/superbased-observer/internal/policy"
 )
-
-// pinnedVerbCompiledOut reports whether the top-level verb of a pinned
-// command path belongs to a component this build compiled out (its owner
-// in the catalog's Verbs column). Such a verb is only the compiled-out
-// stand-in, so its subcommands (benchmark run, shell-wrap launch-env) are
-// absent by design and their rows are not stale.
-func pinnedVerbCompiledOut(path string) bool {
-	words := strings.Fields(path)
-	if len(words) == 0 {
-		return false
-	}
-	for _, c := range components.ForBinary(components.BinaryNode) {
-		if slices.Contains(c.Verbs, words[0]) && compiledOut(c.ID) {
-			return true
-		}
-	}
-	return false
-}
 
 // launch_commands_pin_test.go pins guard rule R-168's CLI table against the
 // command tree (lane cli-2 fixes-1, audit H1). Every command whose words say
@@ -48,10 +28,10 @@ var launchCommandSamples = map[string]string{
 	"benchmark run": "benchmark run spec.toml --confirm-spend",
 	// The cloud-agents line's customer-worker run (fold, P-230).
 	"cloud-session worker run": "cloud-session worker run --env github-actions -- claude",
-	// The dashboard verbs of R-168's launch routes and the assessments' fix verb
-	// (T10b): the guard reads each as the curl line it sends
-	// (policy.observerRouteVerbs) or by its own R-168 row, the same ask.
+	// The assessments' fix verb (T10b): the CLI form of the fix route.
 	"security assess fix": "security assess fix 3fa9c2d17b0e4a56 --item T-1 --prompt-sha256 ab --yes",
+	// The dashboard verbs of R-168's launch routes (T10b): the guard reads them as
+	// the curl line they send (policy.observerRouteVerbs), the same ask.
 	"session launch":      "session launch s1",
 	"session resume":      "session resume s1",
 	"security fix launch": "security fix launch --finding f1 --tool claude-code --yes",
@@ -65,6 +45,7 @@ var startWords = map[string]bool{
 
 // notALaunch are the start-worded commands that start no agent.
 var notALaunch = map[string]string{
+	"approvals open":        "opens the Approvals page in the default browser (one open per 10 s); starts no agent and decides nothing",
 	"run":                   "runs a command through the shell filter, as the shell itself would: no Observer launch path, the same-user residual of LAUNCH-2",
 	"eval run":              "scores a dataset; starts no agent",
 	"obs eval run":          "scores a dataset; starts no agent",
@@ -73,6 +54,7 @@ var notALaunch = map[string]string{
 	"service start":         "starts the observer service",
 	"start":                 "starts the observer daemon",
 	"experiment start":      "starts a compression experiment",
+	"db restore":            "puts an earlier copy of the database file back; starts no agent and no process",
 	"setup launch":          "starts the observer daemon",
 	"shell-wrap launch-env": "prints a routing environment",
 	"sandbox readopt":       "re-attaches a run already running; starts none",
@@ -112,7 +94,7 @@ func TestEveryLaunchCommandAsks(t *testing.T) {
 	for _, v := range verbs {
 		isVerb[v] = true
 	}
-	e, err := policy.New(policy.Config{Mode: policy.ModeEnforce, Home: "/home/u", LaunchVerbs: verbs})
+	e, err := policy.New(policy.Config{Mode: policy.ModeEnforce, Home: "/home/u", LaunchVerbs: verbs, LaunchVerbAliases: registryLaunchVerbAliases()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,6 +131,12 @@ func TestEveryLaunchCommandAsks(t *testing.T) {
 		if !strings.HasPrefix(c.Short, "Launch") && !startWords[last] {
 			return
 		}
+		if words[0] == "org-console" {
+			// The org console's verbs are HTTP calls to the org server (a "run" is
+			// the route's own name for a POST on one item); none starts an agent
+			// on this machine. Its writes are R-165's (TestRemoteConsoleWritesAreGuarded).
+			return
+		}
 		if _, ok := notALaunch[path]; !ok {
 			t.Errorf("command %q may start something (%q): add it to R-168 and launchCommandSamples, or to notALaunch with the reason it starts no agent", path, c.Short)
 		}
@@ -159,12 +147,12 @@ func TestEveryLaunchCommandAsks(t *testing.T) {
 	}
 	var stale []string
 	for p := range launchCommandSamples {
-		if !seen[p] && !pinnedVerbCompiledOut(p) {
+		if !seen[p] && !verbCompiledOut(p) {
 			stale = append(stale, p)
 		}
 	}
 	for p := range notALaunch {
-		if !seen[p] && !pinnedVerbCompiledOut(p) {
+		if !seen[p] && !verbCompiledOut(p) {
 			stale = append(stale, p)
 		}
 	}

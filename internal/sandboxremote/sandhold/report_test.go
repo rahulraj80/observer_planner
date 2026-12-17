@@ -2,6 +2,7 @@ package sandhold
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -11,7 +12,7 @@ import (
 func TestContractSandboxReport(t *testing.T) {
 	v := loadVector(t, "sandbox-report")
 	b := contractBox(t, v)
-	r, err := b.Report(context.Background(), contractID)
+	r, err := b.FullReport(context.Background(), contractID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +33,7 @@ func TestContractSandboxReport(t *testing.T) {
 
 func TestContractSandboxReportEnded(t *testing.T) {
 	b := contractBox(t, loadVector(t, "sandbox-report-ended"))
-	r, err := b.Report(context.Background(), contractID)
+	r, err := b.FullReport(context.Background(), contractID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,13 +44,13 @@ func TestContractSandboxReportEnded(t *testing.T) {
 
 func TestSandboxReportRefusesABadID(t *testing.T) {
 	b := contractBox(t)
-	if _, err := b.Report(context.Background(), "../x"); err == nil {
+	if _, err := b.FullReport(context.Background(), "../x"); err == nil {
 		t.Fatal("a path in the id was accepted")
 	}
 }
 
 func TestWitnessOfNothing(t *testing.T) {
-	var r *SandboxReport
+	var r *FullReport
 	if w := r.Witness(); w != (Witness{}) {
 		t.Fatalf("%+v", w)
 	}
@@ -60,7 +61,7 @@ func TestWitnessOfNothing(t *testing.T) {
 // do, so it is counted apart: reading it as a refusal made a review box that only
 // talked to its own host report a refused connection.
 func TestWitnessCountsSwapsApartFromRefusals(t *testing.T) {
-	var r SandboxReport
+	var r FullReport
 	r.Refusals.Network = []ReportDenial{
 		{Kind: "dns", Host: "example.com", Count: 2},
 		{Kind: "credential", Host: "api.openai.com", Detail: "Authorization", Count: 3},
@@ -70,5 +71,61 @@ func TestWitnessCountsSwapsApartFromRefusals(t *testing.T) {
 	w := r.Witness()
 	if w.Refused != 4 || w.Swapped != 3 {
 		t.Fatalf("refused %d swapped %d: %+v", w.Refused, w.Swapped, w)
+	}
+}
+
+// Every string a node sends in a report is printed less its control
+// characters: one-line fields fold to one line, the node's text keeps its
+// lines (round 2, N8).
+func TestFullReportIsPlain(t *testing.T) {
+	esc := "\x1b[31m"
+	r := FullReport{
+		ID: "sb" + esc, Owner: "alice\x07", Isolation: "shielded\x9b", Network: "limited\n2",
+		Allow: []string{"registry.npmjs.org" + esc}, Text: "Network: limited\n" + esc + "Ended\x7f",
+		Commands: []ReportCommand{{By: "a\x1b]0;t\x07", From: "b\r", Note: "ran out\nof memory"}},
+		Files:    []ReportLine{{By: "x\x1b", Text: "wrote\tf"}},
+		Changes:  []ReportLine{{Text: "c\x1b"}},
+		Ended:    &ReportLine{Text: "ended\x1b[0m"},
+	}
+	r.Started.How = "api\x1b"
+	r.Refusals.NetworkNote = "note\x1b"
+	r.Refusals.Network = []ReportDenial{{Kind: "dns\x1b", Host: "evil.test\x1b", Detail: "d\x1b"}}
+	r.Refusals.Asked = []ReportLine{{Text: "asked\x1b"}}
+	r.plain()
+	b := string(r.JSON())
+	for _, bad := range []string{"\\u001b", "\\u0007", "\\u007f", "\\u009b", "\\r"} {
+		if strings.Contains(b, bad) {
+			t.Errorf("%s kept: %s", bad, b)
+		}
+	}
+	if r.Network != "limited 2" || r.Commands[0].Note != "ran out of memory" || r.Files[0].Text != "wrote f" {
+		t.Errorf("one-line fields: %q %q %q", r.Network, r.Commands[0].Note, r.Files[0].Text)
+	}
+	if r.Text != "Network: limited\n[31mEnded" {
+		t.Errorf("text: %q", r.Text)
+	}
+	if !r.Witness().OOM {
+		t.Error("the memory note no longer reads as one")
+	}
+}
+
+// Box.Witness is the provider-neutral reading of the same report: the closed facts the
+// report gives, and the report itself for the run's side data. A report that cannot be
+// read is an error and no fact.
+func TestBoxWitnessReadsTheClosedFactsAndKeepsTheReport(t *testing.T) {
+	b := contractBox(t, loadVector(t, "sandbox-report"))
+	w, raw, err := b.Witness(context.Background(), contractID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.Isolation != "shielded" || w.Network != "limited" || !w.OOM || w.Refused != 0 || w.Swapped != 0 {
+		t.Errorf("%+v", w)
+	}
+	var back FullReport
+	if err := json.Unmarshal(raw, &back); err != nil || back.ID != contractID {
+		t.Errorf("the kept report: %v %+v", err, back)
+	}
+	if _, raw, err := b.Witness(context.Background(), "../x"); err == nil || raw != nil {
+		t.Errorf("a path in the id was read: %v %q", err, raw)
 	}
 }

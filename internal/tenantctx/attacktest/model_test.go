@@ -47,6 +47,16 @@ func modelSubjects(k tenantctx.Kind) (string, string) {
 	if k == tenantctx.KindAccount {
 		return "0f3a9c1e-1111-4222-8333-444455556666", "0f3a9c1e-aaaa-4bbb-8ccc-ddddeeeeffff"
 	}
+	if k == tenantctx.KindTelemetryInstall {
+		return "inst-0123456789ab", "inst-ba9876543210"
+	}
+	if k == tenantctx.KindTelemetryView {
+		return "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	}
+	if k == tenantctx.KindTelemetryLink {
+		return "7d1e0c2a-1111-4222-8333-444455556666", "7d1e0c2a-aaaa-4bbb-8ccc-ddddeeeeffff"
+	}
 	return "org-a", "org-b"
 }
 

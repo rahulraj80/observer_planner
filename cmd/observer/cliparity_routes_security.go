@@ -110,7 +110,7 @@ func (env cliTwinEnv) securityExportHandler(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Content-Type", "application/sarif+json")
 	w.Header().Set("Content-Disposition", `attachment; filename="observer-findings.sarif"`)
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(append(data, '\n'))
+	_, _ = w.Write(append(data, '\n')) //nolint:gosec // G705: securityExportSARIF's own JSON encoding of the store's findings, served as an application/sarif+json attachment with no-store to the owner-local dashboard; never HTML
 }
 
 // ---- exception request ----------------------------------------------------------
@@ -172,8 +172,10 @@ func (env cliTwinEnv) provenanceExportHandler(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	o := provExportOpts{configPath: env.ConfigPath, dir: dir, format: strings.TrimSpace(body.Format),
-		commit: strings.TrimSpace(body.Commit), rng: strings.TrimSpace(body.Range), notes: body.Notes}
+	o := provExportOpts{
+		configPath: env.ConfigPath, dir: dir, format: strings.TrimSpace(body.Format),
+		commit: strings.TrimSpace(body.Commit), rng: strings.TrimSpace(body.Range), notes: body.Notes,
+	}
 	if err := provExportCheck(o); err != nil {
 		cliTwinError(w, http.StatusBadRequest, err.Error())
 		return
@@ -206,7 +208,7 @@ func cliTwinAbsDir(w http.ResponseWriter, p, field string) (string, bool) {
 		return "", false
 	}
 	p = filepath.Clean(p)
-	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
+	if fi, err := os.Stat(p); err != nil || !fi.IsDir() { //nolint:gosec // G703: the person's own absolute DIR argument, only stat'd to check it is a local directory; nothing is read or written here
 		cliTwinError(w, http.StatusBadRequest, field+": "+p+" is not a directory on this machine")
 		return "", false
 	}
@@ -390,4 +392,11 @@ func secTwinJobStart(w http.ResponseWriter, kind string, timeout time.Duration, 
 	default:
 		cliTwinJSON(w, http.StatusAccepted, j)
 	}
+}
+
+// cliTwinDirBody is the body of a verb whose argument is a directory. It
+// lives here, under the module's own tag, because the deps and the opengrep
+// routes both read it and either can be omitted alone.
+type cliTwinDirBody struct {
+	Dir string `json:"dir"`
 }

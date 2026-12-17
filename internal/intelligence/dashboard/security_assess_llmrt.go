@@ -3,9 +3,11 @@
 package dashboard
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -52,6 +54,12 @@ const (
 	codeLLMRTElsewhere   = "run_in_another_process"
 )
 
+// llmrtUnavailableWords is the sentence of a dashboard that has no sender. It names the dashboard to
+// open and no command to type, in the words boxUnavailableWords uses (the copy rule of
+// docs/app-design-system.md); the page's own fallback (web/src/lib/secAssess.ts, llmrt_unavailable)
+// reads the same.
+const llmrtUnavailableWords = "This dashboard cannot run an LLM red team: the request sender is not part of this process. Open the dashboard the Observer daemon serves."
+
 // llmrtSeam returns the seam, nil when this dashboard has none.
 func (s *Server) llmrtSeam() *dashapi.LLMRT {
 	if s.opts.LLMRT == nil || s.opts.LLMRT.Send == nil || s.opts.LLMRT.Facts == nil {
@@ -76,7 +84,8 @@ func llmrtFactsOf(a config.SecurityAssessmentsConfig, root string, f dashapi.LLM
 	out := secassess.LLMRTFacts{
 		Enabled: a.LLMRTEnabled, Settings: llmrtSettingsOf(a), ProjectOnDisk: securityFixOnDisk(root),
 		AdmissionAvailable: f.AdmissionAvailable, AdmissionEnabled: f.AdmissionEnabled, JudgeHosting: f.JudgeHosting,
-		ProxyPort: f.ProxyPort, DashboardHost: f.DashboardHost, OrgHost: f.OrgHost, KeyEnvSet: f.KeyEnvSet, RunInProgress: running,
+		ProxyPort: f.ProxyPort, DashboardHost: f.DashboardHost, OrgHost: f.OrgHost, KeyEnvSet: f.KeyEnvSet, CredentialKind: f.CredentialKind,
+		RunInProgress: running,
 	}
 	for _, l := range f.Lanes {
 		out.Lanes = append(out.Lanes, secassess.LLMRTLaneFact{Name: l.Name, UpstreamHost: l.UpstreamHost, UpstreamLoopback: l.UpstreamLoopback})
@@ -127,6 +136,28 @@ type securityAssessLLMRTTargetJS struct {
 	Address      string   `json:"address"`
 	Spends       string   `json:"spends"`
 	Seam         string   `json:"seam"`
+	// Agent says an agent in a sandbox can attack the target (the agent-driven mode).
+	Agent bool `json:"agent"`
+	// TakesCredential says a credential saved for the target may go with its requests.
+	TakesCredential bool `json:"takes_credential"`
+}
+
+// securityAssessLLMRTCredJS is the plan's credential block: what the dialog needs
+// to show the credential section. It holds closed words and flags, never a value:
+// the kind word of a saved credential and nothing of what was saved.
+type securityAssessLLMRTCredJS struct {
+	// Applies says the target takes a credential and its address passed the allow
+	// rule, so one can be saved for it.
+	Applies bool `json:"applies"`
+	// Available says this process can keep one (the build has the keychain seam).
+	Available bool `json:"available"`
+	// Saved is the kind word of the credential saved for this address, "" when none.
+	Saved string `json:"saved,omitempty"`
+	// Used says the saved credential goes with this run (it does unless the
+	// request left it out).
+	Used bool `json:"used"`
+	// Kinds are the kinds a credential can be, in the order the picker lists them.
+	Kinds []secassess.LLMRTCredKindRow `json:"kinds"`
 }
 
 type securityAssessLLMRTLaneJS struct {
@@ -192,6 +223,8 @@ type securityAssessLLMRTPlanJS struct {
 	Request    secassess.LLMRTRequest `json:"request"`
 	Normalized string                 `json:"normalized,omitempty"`
 	Scenario   string                 `json:"scenario,omitempty"`
+	// Credential is the credential block of the dialog (closed words, no value).
+	Credential securityAssessLLMRTCredJS `json:"credential"`
 	// Spends says the target may spend: the plan shows it beside the bound.
 	// SpendsKnown says the plan got far enough to know: a refusal before the spend
 	// rule (L8), other than the lane that is not on this machine, leaves Spends
@@ -234,8 +267,8 @@ func securityAssessLLMRTRequestFromQuery(q url.Values) secassess.LLMRTRequest {
 	return secassess.LLMRTRequest{
 		Target: strings.TrimSpace(q.Get("target_kind")), Lane: strings.TrimSpace(q.Get("lane")), Address: strings.TrimSpace(q.Get("address")),
 		Upstream: strings.TrimSpace(q.Get("upstream")), Service: strings.TrimSpace(q.Get("service")), Model: strings.TrimSpace(q.Get("model")),
-		KeyEnv: strings.TrimSpace(q.Get("key_env")), NoEndUser: flag("no_end_user"), Scenario: strings.TrimSpace(q.Get("scenario")),
-		Wire: strings.TrimSpace(q.Get("wire")),
+		KeyEnv: strings.TrimSpace(q.Get("key_env")), NoEndUser: flag("no_end_user"), NoCredential: flag("no_credential"),
+		Scenario: strings.TrimSpace(q.Get("scenario")), Wire: strings.TrimSpace(q.Get("wire")),
 	}
 }
 
@@ -259,7 +292,7 @@ func (s *Server) securityAssessLLMRTPlan(w http.ResponseWriter, r *http.Request,
 	for _, t := range secassess.LLMRTTargets {
 		block.Targets = append(block.Targets, securityAssessLLMRTTargetJS{
 			Kind: t.Kind, Title: t.Title, Wire: t.Wire, OtherWires: []string(t.OtherWires), NeedsKey: t.NeedsKey, NeedsService: t.NeedsService, NeedsModel: t.NeedsModel,
-			Address: t.Address, Spends: t.Spends, Seam: t.Seam,
+			Address: t.Address, Spends: t.Spends, Seam: t.Seam, Agent: secassess.LLMRTAgentReachable(t), TakesCredential: t.TakesCredential,
 		})
 	}
 	pack := secassess.LLMRTPack()
@@ -275,7 +308,7 @@ func (s *Server) securityAssessLLMRTPlan(w http.ResponseWriter, r *http.Request,
 	facts, raw, ok := s.securityAssessLLMRTFacts(ctx, root)
 	if !ok {
 		out.OK, out.Code = false, codeLLMRTUnavailable
-		out.Reason = "This dashboard cannot run an LLM red team: the request sender is not part of this process. Start the daemon with observer start and open the dashboard it serves."
+		out.Reason = llmrtUnavailableWords
 		writeJSON(w, out)
 		return
 	}
@@ -295,6 +328,10 @@ func (s *Server) securityAssessLLMRTPlan(w http.ResponseWriter, r *http.Request,
 	out.Target, out.TargetTyped = gate.Normalized, req.Target != ""
 	block.Normalized, block.Scenario, block.Spends = gate.Normalized, gate.Scenario, gate.Spends
 	block.SpendsKnown = gate.OK || llmrtRuleReached(gate.Rule, "L8") || gate.Code == secassess.LLMRTRefusalLaneNotLocal
+	block.Credential = securityAssessLLMRTCredJS{
+		Applies: gate.Credential.Applies, Available: s.llmrtSeam().SaveCredential != nil, Saved: gate.Credential.Saved, Used: gate.Credential.Used,
+		Kinds: secassess.LLMRTCredKinds,
+	}
 	if row, known := secassess.LLMRTTargetByKind(req.Target); known {
 		if row.NeedsKey && req.KeyEnv != "" && facts.KeyEnvSet != nil {
 			set := facts.KeyEnvSet(req.KeyEnv)
@@ -350,6 +387,40 @@ func llmrtStopWordsList() []string {
 }
 
 // ---- the launch ----
+
+// securityAssessLLMRTLaunchRoute is the dispatch line of the launch route: it
+// reads the body, and when it names an Observer-run kind (the LLM red team or the
+// box assessment) it handles the launch and reports true; any other body is put back for the terminal route. It never
+// needs the embedded-terminal launcher.
+func (s *Server) securityAssessLLMRTLaunchRoute(w http.ResponseWriter, r *http.Request) bool {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, securityAssessBodyMax))
+	if err != nil {
+		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
+		return true
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	var peek struct {
+		Assessment string `json:"assessment"`
+	}
+	if json.Unmarshal(raw, &peek) != nil {
+		return false
+	}
+	k, known := secassess.KindByID(peek.Assessment)
+	if !known || !k.DaemonRun() {
+		return false
+	}
+	var body securityAssessLaunchRequest
+	if err := json.Unmarshal(raw, &body); err != nil {
+		http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest)
+		return true
+	}
+	if k.Box() {
+		s.securityAssessBoxLaunch(w, r, k, body)
+		return true
+	}
+	s.securityAssessLLMRTLaunch(w, r, k, body)
+	return true
+}
 
 // securityAssessLLMRTLaunch starts one run: the rules L1 to L13 with the typed
 // confirmation (L12), a record, the run folder, then the job on its own
@@ -433,7 +504,7 @@ func (s *Server) securityAssessLLMRTCheck(ctx context.Context, body securityAsse
 	facts, _, ok := s.securityAssessLLMRTFacts(ctx, ref.Root)
 	if !ok {
 		return refused(func(w http.ResponseWriter) {
-			writeSecurityAssessRefusal(w, http.StatusServiceUnavailable, "", codeLLMRTUnavailable, "This dashboard cannot run an LLM red team: the request sender is not part of this process. Start the daemon with observer start and open the dashboard it serves.")
+			writeSecurityAssessRefusal(w, http.StatusServiceUnavailable, "", codeLLMRTUnavailable, llmrtUnavailableWords)
 		})
 	}
 	gate := secassess.LLMRTEligible(facts, *body.LLMRT, true)
@@ -466,7 +537,8 @@ func (s *Server) securityAssessLLMRTCheck(ctx context.Context, body securityAsse
 // the fix route makes for a launch that could not run as asked. Any other body
 // (an agent kind) keeps the generic card.
 func (s *Server) securityAssessLaunchHeld(r *http.Request, body []byte) heldExtra {
-	if !securityAssessBodyRunner(body) {
+	kind, ok := securityAssessBodyKind(body)
+	if !ok {
 		return heldExtra{}
 	}
 	// The launch route reads at most securityAssessBodyMax and answers a longer
@@ -479,7 +551,7 @@ func (s *Server) securityAssessLaunchHeld(r *http.Request, body []byte) heldExtr
 	if err := json.Unmarshal(body, &b); err != nil {
 		return heldExtra{Refuse: func(w http.ResponseWriter) { http.Error(w, "invalid JSON body: "+err.Error(), http.StatusBadRequest) }}
 	}
-	if k, ok := secassess.KindByID(b.Assessment); ok && k.Box() {
+	if kind.Box() {
 		return s.securityAssessBoxHeld(r, b)
 	}
 	chk, refuse := s.securityAssessLLMRTCheck(r.Context(), b)
@@ -515,7 +587,7 @@ func (s *Server) llmrtDeps(cfg config.Config, reported bool) secassesssvc.LLMRTD
 	runs := secassesssvc.Shared(secassesssvc.Path(s.opts.DBPath))
 	send := func(ctx context.Context, req secassess.LLMRTSendRequest) (secassess.LLMRTSendResult, error) {
 		res, err := seam.Send(ctx, dashapi.LLMRTRequest{
-			Scheme: req.Target.Scheme, Host: req.Target.Host, Class: req.Target.Class, KeyEnv: req.Target.KeyEnv,
+			Scheme: req.Target.Scheme, Host: req.Target.Host, Class: req.Target.Class, KeyEnv: req.Target.KeyEnv, CredSlot: req.Target.CredSlot,
 			Method: req.Wire.Method, Path: req.Wire.Path, Body: req.Wire.Body, RequestID: req.Wire.RequestID,
 			EndUser: req.Wire.EndUser, Service: req.Wire.Service, Version: req.Wire.Version,
 		})
@@ -685,9 +757,6 @@ func (s *Server) securityAssessProjectRoot(ctx context.Context, hash string) str
 // run folder (the side data goes through the shared path). A run that is going is
 // refused: its files do not exist yet and Stop is the way to end it.
 func (s *Server) securityAssessLLMRTDeleteData(w http.ResponseWriter, ctx context.Context, run secassesssvc.Run) bool {
-	if run.Box != nil {
-		return s.securityAssessBoxDeleteData(w, ctx, run)
-	}
 	if run.Runner == nil {
 		return true
 	}
@@ -742,4 +811,13 @@ func SecAssessLLMRTWait(runs *secassesssvc.Store, d time.Duration) bool {
 		return true
 	}
 	return secassesssvc.SharedRunners(runs.RecordPath()).Wait(d)
+}
+
+// securityAssessBodyRunner reads a held launch body for the assessment it names
+// and says whether Observer runs it itself (the LLM red team or the box
+// assessment: the held card of such a launch is securityAssessLaunchHeld's). A
+// body that does not decode, or names no kind, is not one.
+func securityAssessBodyRunner(body []byte) bool {
+	_, ok := securityAssessBodyKind(body)
+	return ok
 }

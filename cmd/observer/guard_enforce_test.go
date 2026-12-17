@@ -105,6 +105,7 @@ func TestGuardApproveRevokeCmds(t *testing.T) {
 	// file (FU-20), which reads as an unverifiable org layer that locks R-110.
 	pinToolHomes(t)
 	cfgPath, dbPath := writeGuardTestConfig(t)
+	startTestGuardDaemon(t, cfgPath, "")
 
 	out, err := runGuardCmd(t, "approve", "R-110", "--global", "--ttl", "1h", "--config", cfgPath)
 	if err != nil {

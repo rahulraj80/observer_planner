@@ -99,6 +99,11 @@ func TestCLITwinRoutes(t *testing.T) {
 		noToken                  bool
 		status                   int
 		want                     []string // substrings of the raw body
+		// component, when set, is the one the route's verb belongs to beyond
+		// the requireComponents set above: where this build leaves it
+		// inactive by default (the no_obs build compiles obs out) the route
+		// answers the gate's 404 naming it, not the handler (D-535).
+		component string
 	}{
 		// sessions hold / release / holds
 		{name: "holds empty", method: "GET", path: "/api/sessions/holds", status: 200, want: []string{`"holds":[]`, `"scope":"node"`}},
@@ -124,8 +129,9 @@ func TestCLITwinRoutes(t *testing.T) {
 		{name: "purge without token", method: "POST", path: "/api/mcp-audit/purge", body: `{"older_than":"150s","confirm":true}`, noToken: true, status: 403},
 		{name: "purge", method: "POST", path: "/api/mcp-audit/purge", body: `{"older_than":"150s","confirm":true}`, status: 200, want: []string{`"deleted":2`}},
 		{name: "stats after purge", method: "GET", path: "/api/mcp-audit/stats?since=", status: 200, want: []string{`"Total":2`}},
-		// handoff list
+		// handoff list, eval scorers
 		{name: "handoffs", method: "GET", path: "/api/handoffs", status: 200, want: []string{`"handoffs":[]`}},
+		{name: "eval scorers", method: "GET", path: "/api/eval/scorers", status: 200, want: []string{`"scorers":[`}, component: "obs"},
 		// process
 		{name: "process status", method: "GET", path: "/api/process/status", status: 200, want: []string{`"backend"`, `"total":0`}},
 		{name: "process stats", method: "GET", path: "/api/process/stats", status: 200, want: []string{`"sessions":[]`, `"budget"`}},
@@ -152,6 +158,12 @@ func TestCLITwinRoutes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, _, raw := f.do(t, tc.method, tc.path, tc.body, tc.noToken)
+			if tc.component != "" && !defaultActive(tc.component) {
+				if status != http.StatusNotFound || !strings.Contains(raw, `"component_not_installed"`) || !strings.Contains(raw, `"detail":"`+tc.component+`"`) {
+					t.Fatalf("%s %s with %s inactive = %d, want the gate's 404 naming it: %s", tc.method, tc.path, tc.component, status, raw)
+				}
+				return
+			}
 			if status != tc.status {
 				t.Fatalf("%s %s = %d, want %d: %s", tc.method, tc.path, status, tc.status, raw)
 			}

@@ -5,8 +5,10 @@ package store
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1869,23 +1871,61 @@ func (s *Store) SecProjects(ctx context.Context) ([]string, error) {
 // w14 hand-back).
 func (s *Store) SecActiveProjectRoots(ctx context.Context, since time.Time) ([]string, error) {
 	ts := timestamp(since)
-	rows, err := s.db.QueryContext(ctx, `SELECT root_path FROM projects
-		WHERE root_path <> '' AND (created_at >= ? OR id IN (
-			SELECT project_id FROM sessions WHERE started_at >= ? OR ended_at >= ?))
-		ORDER BY root_path`, ts, ts, ts)
+	secTS := since.UTC().Format(secTime)
+	// Projects with open security findings or recent scan runs are active
+	// even when agents only touch them cross-session (e.g. a shared knowledge
+	// repo with no direct session of its own), so their signed posture is
+	// never pruned while findings or scans exist.
+	secHashes := map[string]bool{}
+	hRows, err := s.db.QueryContext(ctx, `SELECT DISTINCT project_root_hash FROM sec_findings WHERE status = 'open'
+		UNION SELECT DISTINCT project_root_hash FROM sec_scan_runs WHERE started_at >= ?`, secTS)
+	if err != nil {
+		return nil, fmt.Errorf("store.SecActiveProjectRoots: sec hashes: %w", err)
+	}
+	for hRows.Next() {
+		var h string
+		if err := hRows.Scan(&h); err != nil {
+			_ = hRows.Close()
+			return nil, fmt.Errorf("store.SecActiveProjectRoots: sec hashes: %w", err)
+		}
+		if h != "" {
+			secHashes[h] = true
+		}
+	}
+	if err := hRows.Err(); err != nil {
+		_ = hRows.Close()
+		return nil, fmt.Errorf("store.SecActiveProjectRoots: sec hashes: %w", err)
+	}
+	_ = hRows.Close()
+
+	rows, err := s.db.QueryContext(ctx, `SELECT root_path,
+		(created_at >= ? OR id IN (SELECT project_id FROM sessions WHERE started_at >= ? OR ended_at >= ?))
+		FROM projects WHERE root_path <> '' ORDER BY root_path`, ts, ts, ts)
 	if err != nil {
 		return nil, fmt.Errorf("store.SecActiveProjectRoots: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var out []string
+	seen := map[string]bool{}
 	for rows.Next() {
 		var r string
-		if err := rows.Scan(&r); err != nil {
+		var activeBySession bool
+		if err := rows.Scan(&r, &activeBySession); err != nil {
 			return nil, fmt.Errorf("store.SecActiveProjectRoots: %w", err)
 		}
-		if !projectRootIsPath(r) {
+		if !projectRootIsPath(r) || seen[r] {
 			continue
 		}
+		if !activeBySession {
+			if len(secHashes) == 0 {
+				continue
+			}
+			sum := sha256.Sum256([]byte(r))
+			if !secHashes[hex.EncodeToString(sum[:])] {
+				continue
+			}
+		}
+		seen[r] = true
 		out = append(out, r)
 	}
 	return out, rows.Err()

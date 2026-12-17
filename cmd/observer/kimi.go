@@ -41,7 +41,7 @@ func newKimiCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:     "kimi [-- kimi-args...]",
-		Aliases: []string{"kimi-code"},
+		Aliases: launcherAliases("kimi"),
 		Short:   "Launch kimi-code; with --continue-from, write a handover doc and open the TUI (doc-assisted)",
 		Long: "Wraps Moonshot AI's kimi-code CLI (`kimi`). This launcher is\n" +
 			"NON-PROXIED - kimi-code's endpoint config lives in its never-read\n" +

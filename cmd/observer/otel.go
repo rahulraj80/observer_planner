@@ -5,8 +5,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/marmutapp/superbased-observer/internal/config"
@@ -40,8 +38,8 @@ func buildOTelExporter(ctx context.Context, configPath string) (e otelExporterHa
 	if !cfg.Exporter.OTel.Enabled {
 		return nil, func() {}, false, nil
 	}
-	if err := os.MkdirAll(filepath.Dir(cfg.Observer.DBPath), 0o755); err != nil {
-		return nil, func() {}, false, fmt.Errorf("ensure db dir: %w", err)
+	if err := ensureDBDir(cfg.Observer.DBPath); err != nil {
+		return nil, func() {}, false, err
 	}
 	// No integrity probe here: this is a long-running daemon open reached
 	// synchronously from `observer start` BEFORE the dashboard listener

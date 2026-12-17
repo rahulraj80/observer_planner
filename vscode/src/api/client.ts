@@ -4,6 +4,8 @@
 // directly. Uses the global `fetch` (Node >= 18 — VS Code 1.90+ ships
 // Node 20).
 
+import { randomBytes } from 'node:crypto';
+
 import type { AppsStatusLite, EnableReportLite } from '../apps-internals';
 import type { ComponentsStateLite } from '../components-internals';
 import type { SecurityEditorResponse } from '../security-internals';
@@ -18,6 +20,7 @@ import type {
   SessionsResponse,
   WatcherHealthResponse,
 } from './types';
+import type { TelemetryNoticeLite } from '../telemetryNotice-internals';
 
 /**
  * EditorChangeRequest is the body of POST /api/loc/editor-change.
@@ -224,6 +227,57 @@ export class Client {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ version }),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * telemetryNotice is GET /api/telemetry/notice: whether the one-time usage
+   * telemetry notice is waiting to be shown (TEL-S1). Undefined from a daemon
+   * without the route (404) or on any failure.
+   */
+  async telemetryNotice(): Promise<TelemetryNoticeLite | undefined> {
+    try {
+      const res = await this.fetchWithTimeout(this.url('/api/telemetry/notice'), { method: 'GET' });
+      return res.ok ? ((await res.json()) as TelemetryNoticeLite) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** recordTelemetryNoticeShown is POST /api/telemetry/notice/shown: the
+   *  person saw the notice in VS Code. Returns whether it was recorded. */
+  async recordTelemetryNoticeShown(): Promise<boolean> {
+    return this.postTelemetry('/api/telemetry/notice/shown', { via: 'vscode' });
+  }
+
+  /** telemetryConsentOff is POST /api/telemetry/consent {"tier":"off"}, the
+   *  notice's "Turn off". Returns whether the daemon took it. */
+  async telemetryConsentOff(): Promise<boolean> {
+    return this.postTelemetry('/api/telemetry/consent', { tier: 'off' });
+  }
+
+  /**
+   * postTelemetry posts to a telemetry card route with the dashboard's
+   * double-submit confirm token, which every telemetry write checks (TEL-S7):
+   * the same fresh token in the X-Observer-Confirm header and the
+   * sb_remote_confirm cookie, as the CLI's dashboard client sends it. The
+   * daemon compares the two; it issues nothing to check against.
+   */
+  private async postTelemetry(path: string, body: unknown): Promise<boolean> {
+    const token = randomBytes(32).toString('hex');
+    try {
+      const res = await this.fetchWithTimeout(this.url(path), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Observer-Confirm': token,
+          Cookie: `sb_remote_confirm=${token}`,
+        },
+        body: JSON.stringify(body),
       });
       return res.ok;
     } catch {

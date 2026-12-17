@@ -9,17 +9,19 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/sandboxremote/sandhold"
 )
 
-// sandbox_sandhold_alias_test.go: SandHold's public node moved to
-// sandhold.superbased.app and keeps sandhold-sb.dynv6.net as an alias
-// (2026-12-14). A machine that connected under the old name keeps its saved
+// sandbox_sandhold_alias_test.go: when SandHold's public node keeps a former
+// name as an alias (none in production since 2026-12-16; these tests
+// install one). A machine that connected under the old name keeps its saved
 // connection and its device key as they are, and they count as the default
 // node's.
 
 const (
 	sandholdNewDefault = "https://sandhold.superbased.app:48000"
-	sandholdOldDefault = "https://sandhold-sb.dynv6.net:48000"
+	sandholdOldDefault = "https://sandhold-old.example:48000"
 	sandholdOtherNode  = "https://node.example:48000"
 )
+
+func init() { sandhold.DefaultNodeAliases = []string{sandholdOldDefault} }
 
 // TestSandholdDeviceKeyAcrossNames: a device key made under the old name is
 // found for the new one (the same account), its record is not rewritten,

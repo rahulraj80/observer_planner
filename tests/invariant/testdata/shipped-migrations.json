@@ -5,8 +5,8 @@
       "name": "archive",
       "dir": "internal/archivestore/migrations",
       "head": 3,
-      "ref": "v1.48.1",
-      "commit": "00ec483b1311dee3c9e1c76b5713e133217b2acd",
+      "ref": "v1.49.2",
+      "commit": "9840fe97c620eda3f6149aaec126daaf0489d279",
       "steps": [
         {
           "file": "001_archive_codeintel.sql",
@@ -25,9 +25,9 @@
     {
       "name": "cloud",
       "dir": "internal/cloudserver/db/migrations",
-      "head": 165,
-      "ref": "v1.48.1",
-      "commit": "00ec483b1311dee3c9e1c76b5713e133217b2acd",
+      "head": 171,
+      "ref": "v1.49.2",
+      "commit": "9840fe97c620eda3f6149aaec126daaf0489d279",
       "steps": [
         {
           "file": "0001_roles.sql",
@@ -500,6 +500,55 @@
         {
           "file": "0165_availability_issue_error_detail.sql",
           "blob": "6fcfe0ad917ae593ad06400a0a8cee3f2ce4db2e"
+        },
+        {
+          "file": "0166_portal_signin_time_and_provider_session.sql",
+          "blob": "93757e07b0fdd5bee9e8cbe8cda6de74ba2deb51"
+        },
+        {
+          "file": "0167_portal_earlier_provider_sessions.sql",
+          "blob": "dd8b28a182106e372f30faac468dec6f22bfa392"
+        },
+        {
+          "file": "0168_usage_credits.sql",
+          "blob": "b1159fb736d1fe271ef154bf89b84f551340d12c"
+        },
+        {
+          "file": "0171_signup_outbox_sweep.sql",
+          "blob": "a51d983fdab711e42da23439a79ac61a83240387"
+        }
+      ]
+    },
+    {
+      "name": "cloud-fork",
+      "dir": "internal/cloudserver/db/forkmigrations",
+      "head": 6,
+      "ref": "v1.49.2",
+      "commit": "9840fe97c620eda3f6149aaec126daaf0489d279",
+      "steps": [
+        {
+          "file": "F001_telemetry_lane.sql",
+          "blob": "97ec00046aaa456f8bf721442c2c1a03f72b6d2e"
+        },
+        {
+          "file": "F002_signup_acceptance.sql",
+          "blob": "b9893caae7be8ec33b00795e90be1a2ff79aa1d1"
+        },
+        {
+          "file": "F003_staff_device_login.sql",
+          "blob": "e20b96e0a19cc3251819c7c8e5b992d6e74a04cd"
+        },
+        {
+          "file": "F004_staff_deletion_resume.sql",
+          "blob": "53def4d95f2f2ff33d56bb9c0ab5f864a0f3e9d0"
+        },
+        {
+          "file": "F005_telemetry_install_rls.sql",
+          "blob": "5b3ce8a95efe9e5a64b55d335cea21ce69b466b3"
+        },
+        {
+          "file": "F006_telemetry_link_view.sql",
+          "blob": "11ceca248831d8eb8eec589f7f7e7abfb400961c"
         }
       ]
     },
@@ -507,8 +556,8 @@
       "name": "edge-wal",
       "dir": "internal/edge/wal/migrations",
       "head": 1,
-      "ref": "v1.48.1",
-      "commit": "00ec483b1311dee3c9e1c76b5713e133217b2acd",
+      "ref": "v1.49.2",
+      "commit": "9840fe97c620eda3f6149aaec126daaf0489d279",
       "steps": [
         {
           "file": "001_edge_wal.sql",
@@ -519,9 +568,9 @@
     {
       "name": "node",
       "dir": "internal/db/migrations",
-      "head": 263,
-      "ref": "v1.48.1",
-      "commit": "00ec483b1311dee3c9e1c76b5713e133217b2acd",
+      "head": 271,
+      "ref": "v1.49.2",
+      "commit": "9840fe97c620eda3f6149aaec126daaf0489d279",
       "steps": [
         {
           "file": "001_initial.sql",
@@ -1446,6 +1495,31 @@
         {
           "file": "263_org_enrolment_grant_owner_managed.sql",
           "blob": "82b381c3fcdcf1cb44f949f02259b1496fff3290"
+        },
+        {
+          "file": "270_file_changes_source_index.sql",
+          "blob": "5432a7c80a7a0f5f37ad5bfa5aa9d706688a1b0c"
+        },
+        {
+          "file": "271_telemetry_stage_keys.sql",
+          "blob": "7f5edb6e5bc342a66cefb4934702537eacf5ed8b"
+        }
+      ]
+    },
+    {
+      "name": "node-fork",
+      "dir": "internal/db/forkmigrations",
+      "head": 2,
+      "ref": "v1.49.2",
+      "commit": "9840fe97c620eda3f6149aaec126daaf0489d279",
+      "steps": [
+        {
+          "file": "F001_telemetry_staging.sql",
+          "blob": "f882365ca76cfae16f283050dee95e17ce6d5ef7"
+        },
+        {
+          "file": "F002_telemetry_staged_dedup.sql",
+          "blob": "0757dfbd984a71b2347e686ceeecab9d12bb21f7"
         }
       ]
     },
@@ -1453,8 +1527,8 @@
       "name": "obs",
       "dir": "internal/obs/store/migrations",
       "head": 30,
-      "ref": "v1.48.1",
-      "commit": "00ec483b1311dee3c9e1c76b5713e133217b2acd",
+      "ref": "v1.49.2",
+      "commit": "9840fe97c620eda3f6149aaec126daaf0489d279",
       "steps": [
         {
           "file": "0001_init.sql",
@@ -1569,9 +1643,9 @@
     {
       "name": "org-pg",
       "dir": "internal/orgserver/db/pgmigrations",
-      "head": 671,
-      "ref": "v1.48.1",
-      "commit": "00ec483b1311dee3c9e1c76b5713e133217b2acd",
+      "head": 711,
+      "ref": "v1.49.2",
+      "commit": "9840fe97c620eda3f6149aaec126daaf0489d279",
       "steps": [
         {
           "file": "0001_baseline.sql",
@@ -3080,6 +3154,139 @@
         {
           "file": "0671_gw_cap_lease_sdk_holders_validate.sql",
           "blob": "b621e529cb8b1af64a0b917c6e6d11ccac454b97"
+        },
+        {
+          "file": "0672_role_shared_counters.sql",
+          "blob": "f66556cb4328a02e719687c1960fa46d614c8251"
+        },
+        {
+          "file": "0673_tenancy_policies.sql",
+          "blob": "19da12c5173c6da1d617d3220f91c95469325b16"
+        },
+        {
+          "file": "0674_admission_input_detail.sql",
+          "blob": "1b5650538165a988136d620e61b5e863f344964d"
+        },
+        {
+          "file": "0675_obs_admission_direction.sql",
+          "blob": "74b4c48040a1ef4144434c262a700514e18c7198"
+        },
+        {
+          "file": "0676_obs_spans_cache_reported.sql",
+          "blob": "c6c4ec97b5e18d9ef69581e7b24ca25904c8f31a"
+        },
+        {
+          "file": "0678_admission_baseline_notice.sql",
+          "blob": "d80fb6ff3f4a9f6547891ae670ad765a3504eed6"
+        },
+        {
+          "file": "0679_admission_replay_filter_trace.sql",
+          "blob": "33dfa6f5a0008d20c8bced0974b3f3f23ef9d912"
+        },
+        {
+          "file": "0680_gw_file_reading.sql",
+          "blob": "7a9237376d0882a15f0287a4515a04281b541ea5"
+        },
+        {
+          "file": "0683_gw_customer_api_keep_off.sql",
+          "blob": "26cec5f16a3f5abe6ab3c9a014c3d788bf4afbba"
+        },
+        {
+          "file": "0685_gw_reservation_requested_model.sql",
+          "blob": "684c0f362764713bf05c429680c04de1603c3467"
+        },
+        {
+          "file": "0687_org_apps.sql",
+          "blob": "bff4a07d7bcd04ffd072c4ae3de08017fffc3c40"
+        },
+        {
+          "file": "0688_tenancy_policies.sql",
+          "blob": "cfe46f4b475ec7ce80d35fa1bf8d7ef7a6bfefa4"
+        },
+        {
+          "file": "0696_gw_audit_request_c_idx.sql",
+          "blob": "648b457fc6a44c1b3df4ad0f6f8c68e04d30b6a6"
+        },
+        {
+          "file": "0697_gw_provider_state.sql",
+          "blob": "f4b21fbe4c0ce54ae15ade87401f9858fead96d9"
+        },
+        {
+          "file": "0698_tenancy_policies.sql",
+          "blob": "d18381b95ac761f68d22d868a0971f998cb97024"
+        },
+        {
+          "file": "0699_sandbox_nodes.sql",
+          "blob": "eda0ae1fd5e9bd08683ec6225db6bc86178ac321"
+        },
+        {
+          "file": "0700_tenancy_policies.sql",
+          "blob": "584b1fd2ec5a7bb325e6f8456afc7f227c6e7690"
+        },
+        {
+          "file": "0701_obs_admission_models.sql",
+          "blob": "3c82171d63d6ddddf7c94dc584988c50131731d2"
+        },
+        {
+          "file": "0702_sandbox_usage.sql",
+          "blob": "68710d5ccc5fcad2a84487627fc5a4bad3396f84"
+        },
+        {
+          "file": "0703_tenancy_policies.sql",
+          "blob": "5d00b79886623086b3d1bef0ff78e4f29890ab95"
+        },
+        {
+          "file": "0704_sandbox_gateway_route.sql",
+          "blob": "f1f84b12836d40cd400025f6817844e13c5db4e9"
+        },
+        {
+          "file": "0705_tenancy_policies.sql",
+          "blob": "8732b7a79af35add3b94c1a27487304eb5e636b0"
+        },
+        {
+          "file": "0711_gw_upstream_request_settings.sql",
+          "blob": "a101c7d23fa96947e9b450d32ade66c9c76d3173"
+        }
+      ]
+    },
+    {
+      "name": "org-pg-fork",
+      "dir": "internal/orgserver/db/pgforkmigrations",
+      "head": 8,
+      "ref": "v1.49.2",
+      "commit": "9840fe97c620eda3f6149aaec126daaf0489d279",
+      "steps": [
+        {
+          "file": "F001_sandbox_nodes.sql",
+          "blob": "64cec714169c89c627ced4dad29ef81f8fd484d7"
+        },
+        {
+          "file": "F002_tenancy_policies.sql",
+          "blob": "d1fbb270b5c5426f96eabaf21ad835f38117c740"
+        },
+        {
+          "file": "F003_sandbox_nodes_org_key_idx.sql",
+          "blob": "997d1096ea3ba627945e8a996295840466b3197a"
+        },
+        {
+          "file": "F004_sandbox_nodes_org_pkey.sql",
+          "blob": "b64ece017b920fae50c0c15c55ca3f34167c0653"
+        },
+        {
+          "file": "F005_tenancy_policies.sql",
+          "blob": "f80718f00f7fb46d98df54972aaa29fb40a1ec6e"
+        },
+        {
+          "file": "F006_tenancy_policies.sql",
+          "blob": "e0b24cd7e40911de989a190fe729d2bf11aaa48c"
+        },
+        {
+          "file": "F007_tenancy_policies.sql",
+          "blob": "2c27779dccd473c595b2593d8198d7223da072cc"
+        },
+        {
+          "file": "F008_sandbox_nodes_upstream_shape.sql",
+          "blob": "9a85a16f88566a5f753c958a96574f88bf2bd51f"
         }
       ]
     },
@@ -3087,8 +3294,8 @@
       "name": "org-sqlite",
       "dir": "internal/orgserver/db/migrations",
       "head": 423,
-      "ref": "v1.48.1",
-      "commit": "00ec483b1311dee3c9e1c76b5713e133217b2acd",
+      "ref": "v1.49.2",
+      "commit": "9840fe97c620eda3f6149aaec126daaf0489d279",
       "steps": [
         {
           "file": "001_initial.sql",

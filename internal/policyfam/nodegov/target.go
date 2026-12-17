@@ -267,6 +267,12 @@ var capabilityEra = map[int]struct{ MaxSchema, KeyGen int }{
 	// Level 14 (Your apps > Model calls, hosted AI gateway lane L9): same as
 	// level 13.
 	14: {3, 4},
+	// Level 15 (Terminals > Sandboxes, SandHold lane P5-TAB): same as
+	// level 14.
+	15: {3, 4},
+	// Level 16 (Approvals, approvals plan 4.1, on the floor): same as
+	// level 15.
+	16: {3, 4},
 }
 
 // TargetForCapabilities resolves the Target a node advertises, and false when

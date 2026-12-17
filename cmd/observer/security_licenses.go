@@ -61,7 +61,7 @@ func walkProjectLicences(ctx context.Context, root string) licenceWalk {
 	var w licenceWalk
 	visited, read, bytes := 0, 0, 0
 	stop := errors.New("stop")
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error { //nolint:gosec // G703: false positive; the project root the person chose (the CLI flag or the owner-local dashboard route), walked read-only to find dependency files
 		if err != nil {
 			return nil
 		}

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/marmutapp/superbased-observer/internal/config"
 	"github.com/marmutapp/superbased-observer/internal/sandboxremote/sandhold"
 )
 
@@ -273,7 +274,7 @@ func TestSandholdUseOneClick(t *testing.T) {
 		t.Fatalf("account view: %+v", a)
 	}
 	lines := strings.Join(a.Lines, "\n")
-	for _, want := range []string{"Creates a SandHold account for this machine on " + f.srv.URL, "Start free with no card: $10 of credit", "Pressing it accepts SandHold's Terms (" + f.srv.URL + "/legal/terms) and DPA (" + f.srv.URL + "/legal/dpa)."} {
+	for _, want := range []string{"Creates a SandHold account for this machine on " + f.srv.URL, "paid from your SuperBased usage credits: $10 of credit with no card", "Pressing it accepts SandHold's Terms (" + f.srv.URL + "/legal/terms) and DPA (" + f.srv.URL + "/legal/dpa)."} {
 		if !strings.Contains(lines, want) {
 			t.Errorf("account lines lack %q:\n%s", want, lines)
 		}
@@ -479,8 +480,13 @@ func TestSandholdSilentRenewal(t *testing.T) {
 		d.observerDir = dir
 		return d
 	}
-	sandholdSetNodeDir(deps.observerDir)
-	t.Cleanup(func() { sandholdLookupEnv, sandholdRenewDeps = savedEnv, savedRenew; sandholdSetNodeDir("") })
+	sandholdSetState(deps.observerDir, config.Default().Terminal.Sandbox.SandHold)
+	t.Cleanup(func() {
+		sandholdLookupEnv, sandholdRenewDeps = savedEnv, savedRenew
+		sandholdDirMu.Lock()
+		sandholdDirSet, sandholdCfgSet = "", nil
+		sandholdDirMu.Unlock()
+	})
 
 	k, _, err := sandholdRegisterKeep(context.Background(), deps, f.srv.URL, &sandhold.Accept{Terms: f.terms, DPA: f.dpa}, nil)
 	if err != nil {
@@ -550,7 +556,7 @@ func TestSandholdRenewRows(t *testing.T) {
 	}{
 		{"none", nil, false},
 		{"browser key, expired", &sandhold.Connection{URL: "https://n", ExpiresAt: now.Add(-time.Hour)}, false},
-		{"org member", &sandhold.Connection{URL: "https://n", DeviceKey: "abc", OrgToken: &sandhold.OrgToken{Issuer: "x"}, ExpiresAt: now.Add(-time.Hour)}, false},
+		{"org member", &sandhold.Connection{URL: "https://n", DeviceKey: "abc", OrgIssuer: "x", ExpiresAt: now.Add(-time.Hour)}, false},
 		{"no expiry", dev(time.Time{}), false},
 		{"expired", dev(now.Add(-time.Hour)), true},
 		{"within a day", dev(now.Add(23 * time.Hour)), true},
@@ -642,3 +648,17 @@ func TestSandholdConnectCLIOneStep(t *testing.T) {
 		t.Fatalf("connection: %+v", conn)
 	}
 }
+
+// sandholdTestStarter and sandholdTestVerified are a node's free grants
+// at SandHold's defaults (2026-12-06), as its device sign-up offers them.
+var (
+	sandholdTestStarter = map[string]any{
+		"kind": "starter", "creditUsd": 10, "days": 14, "tiers": []string{"sealed"}, "network": "allowlist",
+		"maxRunMinutes": 30, "cpu": "1", "memory": "2Gi", "disk": "10Gi", "atOnce": 2, "perDay": 20,
+		"cpuThrottle": map[string]any{"abovePercent": 80, "afterMinutes": 10, "toPercent": 25},
+	}
+	sandholdTestVerified = map[string]any{
+		"kind": "verified", "creditUsd": 80, "days": 30, "tiers": []string{"shared", "shielded", "sealed", "vault"}, "network": "per_domain",
+		"maxRunMinutes": 120, "cpu": "2", "memory": "4Gi", "disk": "20Gi", "atOnce": 4,
+	}
+)

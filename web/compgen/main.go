@@ -118,6 +118,8 @@ var pages = []page{
 	{"privacy", "privacy", "Privacy", "PrivacyPage", "core"},
 	{"messages", "messages", "Messages", "MessagesPage", "org.client"},
 	{"requests", "requests", "Requests", "RequestsPage", "org.client"},
+	// Approvals (approvals plan 4.1): what Observer holds for the person.
+	{"approvals", "approvals", "Approvals", "ApprovalsPage", "core"},
 	{"licenses", "licenses", "Licenses", "LicensesPage", "core"},
 	{"settings", "settings", "Settings", "SettingsPage", "core"},
 	{"", "settings/components", "Components", "ComponentsPage", "core"},
@@ -150,9 +152,12 @@ var features = []feature{
 	// The Terminals page's refused connections card (OpenShell lane N5),
 	// the module's like the settings card.
 	{"SANDBOX_REFUSALS_CARD", "components/SandboxRefusals", "SandboxRefusalsCard", "terminals.sandbox"},
-	// The Terminals page's Sandboxes tab (the planner fork's places,
-	// node advisor and recent sandboxed runs), the module's like the cards.
+	// The Terminals > Sandboxes tab (lane SANDHOLD-P5-TAB): where runs can
+	// go, the SandHold advisor and plan, the Apps card and recent runs.
 	{"SANDBOXES_TAB", "components/SandboxesTab", "SandboxesTab", "terminals.sandbox"},
+	// A hosted sandboxed run's return in its terminal (lane hostret): the
+	// diff and apply step LaunchTerminal shows when the run has changes.
+	{"SANDBOX_RUN_RETURN", "components/SandboxRunReturn", "SandboxRunReturn", "terminals.sandbox"},
 }
 
 // packages maps an npm package that only a component's pages and features

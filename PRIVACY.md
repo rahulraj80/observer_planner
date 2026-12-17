@@ -1,19 +1,23 @@
 # Privacy
 
-SuperBased Observer is **a local Go binary that stores everything on
-your machine** until you connect it to a dashboard. It needs no
-account. By default it sends us content-free usage
-telemetry (counts, sizes and timings; never text, code or file paths)
-about every 15 minutes, and `observer telemetry consent off` turns it off (below); where the
-telemetry server offers it, you can see and compare your linked machines there. It sends no crash reports, and none of your
-session content. By default observer makes a few small requests of its
-own that carry none of your data; they are listed under "When observer
-DOES make a network call" below, with usage telemetry. If you sign in
+SuperBased Observer is **a local Go binary that stores what it captures
+on your machine** until you connect it to a dashboard. It needs no
+account. It never sends your session content (prompts, code, responses,
+file contents) without your explicit consent. Usage telemetry is on by
+default, in every edition and whether or not you are signed in to
+SuperBased Cloud: it sends content-free counts, sizes and timings (never
+text, code or file paths) to cloud.superbased.app about every 15
+minutes, so you can see and compare your linked machines there, and
+`observer telemetry consent off` (or the switch in Settings, Account, or
+`OBSERVER_TELEMETRY=off`) turns it off. A one-time notice says so. It
+sends no crash reports. By default observer also makes a few small requests of
+its own that carry none of your data; every default request is listed
+under "When observer DOES make a network call" below. If you sign in
 and connect a machine, it sends its activity to the personal dashboard
-or team you approve, as described below and in the full product
-privacy policy at https://superbased.app/privacy (policy version 3).
-The binary you install from npm is the same binary published with SLSA
-provenance to the public GitHub release: what you install is what runs.
+or team you approve, as described below and in the full product privacy
+policy at https://superbased.app/privacy (policy version 5). The binary
+you install from npm is the same binary published with SLSA provenance
+to the public GitHub release: what you install is what runs.
 
 This document spells out exactly what observer touches and what it
 never touches.
@@ -23,14 +27,14 @@ never touches.
 - **Local until you connect.** Observer's database, logs, and stash
   live under `~/.observer/` (per-user, per-platform). None of it leaves
   your machine unless **you** connect the machine to a dashboard or
-  turn on a feature that sends it.
+  turn on a feature that sends it; usage telemetry (below) is computed
+  from it and carries counts only.
 - **Default requests carry none of your data.** Observer downloads the
   public price list (daily) and package-check lists (every 6 hours)
   from superbased.app, checks public package names with OSV and the
   package registries after showing you a notice first, and sends an
   empty `HEAD` request to chatgpt.com and api.openai.com when its proxy
-  starts. Each has an off switch (table below). Usage telemetry, the
-  one other default, is described below.
+  starts. Each has an off switch (table below).
 - **Signing in sends your account details only.** Connecting a machine
   starts sending only after you approve it on a page at
   cloud.superbased.app, and only activity from then on.
@@ -39,28 +43,60 @@ never touches.
   paths and project names as unsalted SHA-256 hashes. A team receives
   prompts, responses and file paths too, and the team's admins can
   read them.
-- **Usage telemetry is on by default.** Observer sends content-free
-  usage counts: event names, counts, sizes and timings, such as sessions
-  and how long they ran, tool-use counts, token totals by model, error
-  classes, and the app version and OS. At this default level it never
-  sends prompt or output text, code, file contents, file paths, project
-  names or commands. It
-  sends a batch about every 15 minutes while it runs, to
-  cloud.superbased.app (or to a telemetry server your organization runs,
-  once you register with it), under an install id made on your machine,
-  with no account. Where the telemetry server offers it, you can see your machines' usage there: copy the link code from one machine (`observer telemetry link new`, or Settings, Account in the dashboard) and paste it on the others (`observer telemetry link join`) to see and compare them from any device. The code only shows these counts and lets machines join; it cannot change or delete anything. You can also see everything this machine sent, and only that, on the server's own page: `observer telemetry view-token create` (or **Open my telemetry** in Settings, Account) makes a read-only view token that expires and can be revoked. To turn it off, use the switch in Settings, Account, run `observer telemetry consent off`,
-  start Observer with `OBSERVER_TELEMETRY=off`, or set `enabled = false`
-  under `[telemetry]` in `~/.observer/config.toml` and restart. An
-  organization's policy cannot turn it on or change it.
-  `observer telemetry data` shows what the server holds, and
-  `observer telemetry delete --yes` deletes it. This is the `baseline`
-  level, one of four (`off`, `baseline`, `enrichment`, `deep`), under a
-  published contract that refuses every other field; `enrichment` and
-  `deep` are never on without your own consent. A one-time notice in
-  the daemon output and the dashboard says so before the first batch.
-  It sends no crash reports. The anonymous monthly totals
-  command (`observer aggregate enable`) is off by default, and the
-  server that would receive them is not running.
+- **Usage telemetry is on by default.**
+  Observer sends content-free usage counts: event names, counts, sizes
+  and timings, such as sessions and how long they ran, tool-use counts,
+  token totals by model, error classes, and the app version and OS. At
+  this default level it never sends prompt or output text, code, file
+  contents, file paths, project names or commands. It sends a batch
+  about every 15 minutes while it runs, to cloud.superbased.app (or to a
+  telemetry server your organization runs, once you register with it),
+  under an install id derived from a random key made on your machine, which
+  needs no account. It is on by default in every edition (full,
+  developer, minimal and managed builds alike) and whether or not you are
+  signed in to SuperBased Cloud; an organization-managed machine is no
+  different. The install id is not stored with
+  your name or email address, and it comes from a key this machine makes
+  only for usage telemetry, so it shares no identifier with a SuperBased
+  Cloud sign-in on the same machine. A machine that sent usage telemetry
+  with 1.49.1 moves to the new key in 1.49.2, and deletes the record its
+  earlier key made on the server the next time telemetry runs or when
+  you run `observer telemetry delete --yes`. On a new install and on an
+  upgraded one, Observer shows a one-time notice (in the terminal that
+  starts it, in the dashboard, or in VS Code) and records that it was
+  shown; the first batch does not wait for it. When the notice changes it
+  is shown once more. With it on, you can see your machines' usage on
+  the telemetry server:
+  copy the link code from one machine (`observer telemetry link new`, or
+  Settings, Account in the dashboard) and paste it on the others
+  (`observer telemetry link join`) to see and compare them from any
+  device. The code only shows these counts and lets machines join; it
+  cannot change or delete anything. Where the server offers it, you can
+  also see everything this machine sent, and only that, on the server's
+  own page: `observer
+  telemetry view-token create` (or **Open my telemetry** in Settings,
+  Account) makes a read-only view token that expires and can be revoked.
+  To turn it off, use the switch in Settings, Account, run `observer
+  telemetry consent off`, start Observer with `OBSERVER_TELEMETRY=off`,
+  or set `enabled = false` under `[telemetry]` in
+  `~/.observer/config.toml` and restart. An organization's policy cannot
+  turn it on or change it. `observer telemetry data` shows what the
+  server holds, and `observer telemetry delete --yes` deletes it. This
+  is the `baseline` level, one of four (`off`, `baseline`, `enrichment`,
+  `deep`), under a published contract that refuses every other field;
+  `enrichment` and `deep` are never on without your own consent.
+  Seeing, deleting or turning off your usage telemetry never creates a
+  record on the server. The telemetry server can lower the level or
+  pause sending: Observer asks it again each time it would send,
+  resumes on its own, and Settings, Account and `observer telemetry
+  show` say which state it is in. Events that were ready to send when
+  the server paused or lowered the level are dropped, never sent, and
+  counted there. A telemetry server address you set
+  yourself must use https (plain http only on this machine).
+  Releases up to and including 1.49.0 sent no usage telemetry. No crash
+  reports are sent. The opt-in anonymous monthly totals command
+  (`observer aggregate`) was removed in v1.49.1, and the server that
+  received the totals was taken down on 10 December 2026.
 - **No accounts required.** You can run observer offline, behind an
   air-gap, without ever signing in to anything.
 
@@ -120,9 +156,9 @@ Per the project's design spec (`superbased-final-spec-v2.md`):
 
 These are the main code paths in the binary that touch the network.
 The first four run by default and carry none of your data; usage
-telemetry, the fifth, also runs by default and carries content-free
-counters only; the others need an explicit choice. Run
-`observer privacy` for a list derived from your loaded config.
+telemetry (the last row) is on by default too, on every machine, and
+carries content-free counters only. The others need an explicit choice. Run `observer
+privacy` for a list derived from your loaded config.
 
 | Feature | When it talks to the network | What it sends | How it is enabled |
 |---|---|---|---|
@@ -130,27 +166,33 @@ counters only; the others need an explicit choice. Run
 | **Package-check lists** | Every 6 hours | A plain `GET` of the signed malicious-package and popular-name lists from superbased.app; none of your data | On by default; turn off with `[security.deps] index_download = false` |
 | **Online package checks** | When an AI agent installs a package, and for the packages your projects use, only after the first-run notice is acknowledged on the dashboard or CLI | The package's ecosystem, public name and version to `api.osv.dev` and its public registry (npm, PyPI, Go proxy, crates.io, RubyGems); never paths, repo names or private package names | On by default after the notice; turn off with `[security.deps] online = false` |
 | **TLS warm-up** | When the proxy starts | One empty `HEAD` request each to `[proxy].prewarm_targets` (default chatgpt.com and api.openai.com); no body, no key, none of your data | On by default; turn off with `[proxy] prewarm_targets = []` |
-| **Usage telemetry** | On by default at the content-free `baseline` tier (`[telemetry] enabled = true`, `tier = "baseline"`): a batch about every 15 minutes while Observer runs, after a one-time notice in the daemon output and the dashboard. Off with the dashboard switch (Settings, Account), `observer telemetry consent off`, `OBSERVER_TELEMETRY=off`, or `[telemetry] enabled = false`; an organization's policy cannot turn it on or change it | Content-free usage events under the published telemetry contract (event names, counts, sizes, timings; never prompt or output text, code, file contents, file paths, project names or commands) to the `[telemetry] endpoint` (default `https://cloud.superbased.app`, or a self-hosted reporter after `observer telemetry register`), identified by an install id derived from this machine's cloud device key, with no account. Each prompt cycle carries a label (your prompt, a system nudge or a tool call) assigned by a local classifier; the prompt text is never sent for it. Session and token events also say whether the session was started from the app's own terminal (`in_app`) or elsewhere (`external`) | `observer telemetry consent <tier>`; see or delete it with `observer telemetry data` / `observer telemetry delete --yes`; link your machines to compare them with `observer telemetry link` |
 | **OSV databases** | Every 6 hours, only after the one-time accept | Download of the public OSV databases from superbased.app, falling back to Google's OSV bucket | `observer security scan db accept` or the Code security page |
 | **Package lookup** | Only after its own consent | Requests for blocks of advisory data by a short hash of each package name, from `shards.superbased.app` | `observer security lookup mode` or the Privacy page |
 | **API proxy** | When your AI client points `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` at observer | **Your** API request, forwarded byte-identically to the upstream provider you chose (api.anthropic.com, chatgpt.com, openai.com, …) | `observer init --claude-code/--codex/--cursor` (writes the env-var hint into the AI client's config) |
 | **Message summary** | If `[messagesummary] enabled = true` | A subset of your conversation, to the LLM endpoint **you** configure (`base_url`, `model`, `api_key`) | TOML config; you provide the endpoint and key |
+| **LLM analysis connections** | Only after you add a connection under `[llm.connections.<id>]` (Settings > LLM analysis, or `observer llm setup`), and only when an analysis runs on it: a Briefing question, coaching, a diagnosis or a summary you ask for, or a briefing narrative you turned on. A remote endpoint also needs `allow_remote = true` on that connection | The session facts and summaries that analysis needs (never full transcripts, file contents or credentials), to the OpenAI-compatible or local endpoint **you** added, with the key you gave (kept in the OS keychain or named by an environment variable, never written to config) | Remove the connection (Settings > LLM analysis, or `observer llm remove <id>`); with no connection the Briefing stays data-only |
 | **Sign-in and connect** | When you run `observer connect`, click Sign in, or install with `--connect` | To cloud.superbased.app: your account sign-in, and for the approval page this machine's name, OS, processor type, observer version, a public key it made, and the team name you typed | Your action; nothing about sessions is sent until you approve the machine |
 | **Connected machine** | After you approve the machine on the approval page | To your personal dashboard (summary only) or your team (full detail), see "Personal and team dashboards we host" below | `observer connect`; stop with `observer unenroll` |
 | **Your own team server** | If this machine was connected to a server your company runs | To that server; see "Servers you host yourself" below | `observer connect <server>` |
+| **SandHold sandboxes (beta)** | Only after you connect this machine to a SandHold node (`observer sandbox connect [<node-url>]` or the Terminals > Sandboxes card; with no node named, SandHold's public node, as SandHold connect below says), and only for a sandboxed New Terminal launch that chooses the `sandhold` row you listed in `[terminal.sandbox].backends` | To **that node** only: the sign-in code exchange and its key; then, per run, the workspace files you consented to (listed before the first upload), the in-box observer binary and, when the key custody you chose puts it in the box, the model key; transcripts come back to this machine. The key rides in a header, never a URL, and goes only to the node that issued it. The node also reports each box's network, which is checked and not stored | Your action; off in every distro; `observer sandbox disconnect` revokes the key and removes it |
+| **SandHold profiles and secrets (beta)** | Only when you list, read, save, duplicate or delete a profile, or set or delete a secret, with `observer sandbox profiles` / `observer sandbox secrets` or the SandHold card's Profiles and secrets section, on a machine connected to a SandHold node | To **that node** only, over the connection you already made: the profile you save (its isolation, network, packages, secret names, size, working folder, variables and setup command) and a secret's name, hosts and value. The value is sent once, in that request, and is never shown, logged or kept on this machine; the node never returns it. Nothing about profiles or secrets is stored here or sent to your organization by Observer | Your action; an AI agent is refused; nothing is sent until you run one of these |
+| **SandHold advisor and plan (beta)** | Only on a machine connected to a SandHold node: the advisor when you press its buttons on Terminals > Sandboxes; the plan at connect, when you press Refresh or "Read where your account stands", and, once you read it that way on a connection with a key, again while that tab is open (on show, on focus, every 5 minutes, and after a refused launch); never on its own for a connection through your organization (Observer refuses such a read before it asks your organization for a token) | To **that node** only: a request for the node's three questions (`GET /v1/advise`), then your answers (`POST /v1/advise`): what will run, how much you trust the code, and the package sources and hosts you picked; and a read of where your account stands (`GET /v1/offer`). No session data, no files. The key (or, through your organization, the 5-minute token) goes from the daemon in a header only and never reaches the browser; https only (plain http for localhost only), no redirect is followed. Money is shown as your SuperBased usage credits, never as a SandHold price | Your connection; off in every distro; `observer sandbox disconnect` stops it |
+| **Open in SandHold (beta)** | Only when you press Open in SandHold on the SandHold card (Terminals > Settings > Sandboxes) or run `observer sandbox open`, and only to the SandHold node you connected (or `SANDHOLD_URL`) | One request for a portal sign-in link (`POST /v1/portal/handoff`) with the connection this machine has (the key it keeps, your organization's short-lived token, or `SANDHOLD_API_KEY`): the portal page to land on and what this machine calls itself ("Observer on <hostname>"). No session data, no files. The node answers with a link that signs you in to its portal once, within 60 seconds; its code is in the URL fragment, never in a query string. Only that link reaches the browser, never the key or a token. https only (plain http for localhost only), no redirect is followed | Your click or command; the daemon refuses an open an AI agent's process sends, and guard rule R-165 denies the route and the verb to an agent |
+| **Sandboxes for your AI apps (beta)** | Only after you turn on the `apps.sandbox` component and a backend that can hold app boxes (today a SandHold node you connected), mint an app token for an app (`observer apps sandbox token mint` or the App sandbox tokens card), and agree that its files and code leave this machine for that node; then only when that app asks | To **that node** only: the files and code the app sends and what its commands write; output comes back to the app. This machine's node key never reaches the app. The token is kept only as a hash. On a connection through your organization, as for a SandHold terminal, no key is kept: your enrolment credential goes only to your organization's Agent Access, which returns a 5-minute token for that node alone, sent only to the node. Each app request, and each of this machine's own deletes of an app's boxes, gets its own token, reused for that request's calls to the node. Your organization's SandHold policy applies: its host list is the most a box on the internet can reach | Your action per app; off in every distro; `observer apps sandbox token revoke` stops the app's token at once and deletes its boxes within seconds |
+| **Box assessment and model review (beta)** | Only after you turn on `[security.assessments] box_enabled` (off by default) and connect a hosted sandbox, and then only when a person presses Start in Code security's box assessment dialog or runs `observer security assess box ...` and ticks the consent (an AI agent cannot start a run or give the consent: an agent's launch is held until you confirm it). It talks only to the sandbox node you connected (for SandHold, or the address in `SANDHOLD_URL`). Nothing of the project is sent to it until a person presses Start and ticks the consent. While a run is being planned, for a plan with the tests, the app scan, a repository fetch or the model review, the dashboard reads the names, sizes and hosts of that account's profiles and the names and hosts of its secrets from the node (no project file is sent and no secret value is read) | To the **sandbox provider the plan names**, as the plan lists it before anything is sent: a copy of the one project, or the one folder of it, you chose (file count and bytes shown first; no `.git` folder, no credential-shaped file, no links, nothing your ignore rules exclude), or a repository fetched in a box at one commit. The plan says which boxes the steps you picked make, and a box is deleted when the run ends. **The scan box has no network** and holds the files, the pinned scanners and Observer's signed rule pack (for the optional Dependencies step, this machine's own copy of the public vulnerability data of the ecosystems the project's dependency files name goes in; nothing is fetched in the box). **The run box executes the project's own code** (its tests, and for the app scan the app itself, which the scanner is then pointed at): it has a network that reaches only the hosts its profile and the plan list. A box's network and isolation are read back before any file is sent, and a box that reaches more than the plan asked for is deleted first. The findings come back to this machine and are written to the project's run folder; the provider holds the copy until the box is deleted, and a box the sandbox does not report deleted is listed under leftovers. If you add the optional model review and tick that the files go to its provider, a separate review box sends a request to that provider's host (NVIDIA, Mistral, OpenAI, OpenRouter or OpenCode Zen, whichever you chose; sent once more if the host names the request shape it takes) with at most 60 files and 160 KiB of text: files the secrets detectors flag are left out and secret-shaped values are replaced first. The provider's key is a SandHold secret you bound to that host: the box holds a placeholder and the node puts the real key in for that host only; Observer never reads or stores the value. The provider sees those files, and the model's answer comes back as text that is kept in the run's report, labelled as the model's opinion. When the provider's host refuses the request, a short excerpt (about 300 characters) of its error message is kept in the run's record and report so the refusal says why; text that looks like a key is removed from it first. Besides their strict lists, the boxes may reach a few extra hosts where they apply, named in the plan and the report: proxy.golang.org and sum.golang.org when a Go project's tests fetch modules (those hosts learn which modules the project uses), and gitlab.com or bitbucket.org to fetch a repository there. You can leave them out of one run (the plan's tick or `--no-extra-hosts`) or every run (Settings, Code security) | Your action; off by default (`box_enabled = false`). The steps and the model you pick, the tick for running the project's own code, the tick for the model review (off by default, needed every run), and the profile and secret you create yourself (the guard denies an agent making the review profile). The report (`report.md`, and `findings.sarif` when there are findings or the assessment is incomplete) is written to the project's `.observer/assessments/`; for a repository run it lists the same names. Beside Observer's database this machine also keeps, for the last 100 runs, a record of each run (counts, closed reasons, what the sandbox described each box as, the boxes' read-back network and isolation, and the model host's refusal excerpt, the same one, at most 300 characters, and for a fetched repository the names, spelled out, of the files that could not be unpacked, each with its reason, as a list bounded in size) and a checkpoint of what each step returned (findings with their places and messages, the last lines the tests or the app printed, and for the model review its answer and the names of the files it was shown; never the project's files) |
 | **AI summaries, daily totals, community benchmarking** | After sign-in and each feature's own consent | See "AI summaries and other uploads" below | `observer cloud enable`, `observer cloud consent grant` |
-| **SandHold connect** | When you press Use SandHold, Connect or Disconnect on the dashboard's Terminals > Sandboxes tab, or run `observer sandbox use sandhold`, `observer sandbox connect [<node-url>]` or `observer sandbox disconnect`, and only to the SandHold node you named (with none named, SandHold's public node `sandhold.superbased.app:48000` (an install that connected before 2026-12-14 keeps its old name for the same node, `sandhold-sb.dynv6.net:48000`), or the one `SANDHOLD_DEFAULT_URL` names); when a run you start finds that a key the device key made has run out (or the node refuses it), to that node to renew it; the dashboard's Sandboxes panel calls the connected node again only when you press its Refresh | With no node named and this machine not connected, the one-step sign-up: the node's sign-up facts, offer and the Terms and DPA in force (`GET /v1/device/register`), then, on your click or yes, one request signed with a device key made for that node (`POST /v1/device/register`: the device key's public half, a time and a random nonce, the Terms and DPA versions you accepted, and what this machine calls itself, "Observer on <hostname>"); the same signed request renews a run-out key. Otherwise, before signing in, with no key: the node's sign-up facts and free offer (`/app/api/signup`). The sign-in request (what this machine calls itself, "Observer on <hostname>"), then with the key the node gave: who the key belongs to (`/v1/whoami`), which isolation the node offers (`/v1/targets`), the account's plan (`/v1/offer`), and revoking the key (`DELETE /v1/keys/{id}`). No session data, no files. https only (plain http for localhost only), no redirect is followed, and the key is sent only to the node that issued it | Your click or command (the daemon refuses a Connect an AI agent's process sends); the key goes from the node into this machine's keychain, never to the browser, and is kept until you disconnect; the device key's private half stays in the keychain too and is removed on disconnect |
+| **SandHold connect** | When you press Use SandHold, Connect or Disconnect on the dashboard's Terminals > Sandboxes tab, or run `observer sandbox use sandhold`, `observer sandbox connect [<node-url>]` or `observer sandbox disconnect`, and only to the SandHold node you named (with none named, SandHold's public node `sandhold.superbased.app:48000`, or the one `SANDHOLD_DEFAULT_URL` names); when a run you start finds that a key the device key made has run out (or the node refuses it), to that node to renew it; the dashboard's Sandboxes panel calls the connected node again only when you press its Refresh | With no node named and this machine not connected, the one-step sign-up: the node's sign-up facts, offer and the Terms and DPA in force (`GET /v1/device/register`), then, on your click or yes, one request signed with a device key made for that node (`POST /v1/device/register`: the device key's public half, a time and a random nonce, the Terms and DPA versions you accepted, and what this machine calls itself, "Observer on <hostname>"); the same signed request renews a run-out key. Otherwise, before signing in, with no key: the node's sign-up facts and free offer (`/app/api/signup`). The sign-in request (what this machine calls itself, "Observer on <hostname>"), then with the key the node gave: who the key belongs to (`/v1/whoami`), which isolation the node offers (`/v1/targets`), the account's plan (`/v1/offer`), and revoking the key (`DELETE /v1/keys/{id}`). No session data, no files. https only (plain http for localhost only), no redirect is followed, and the key is sent only to the node that issued it | Your click or command (the daemon refuses a Connect an AI agent's process sends); the key goes from the node into this machine's keychain, never to the browser, and is kept until you disconnect; the device key's private half stays in the keychain too and is removed on disconnect |
 | **SandHold advisor** | When you press the advisor's button on the dashboard's Terminals > Sandboxes tab, and only to the SandHold node you connected (or `SANDHOLD_URL`) | A request for the node's three questions (`GET /v1/advise`), then your answers (`POST /v1/advise`): what will run, how much you trust the code, and the package sources and hosts you picked. No session data, no files. The key goes from the daemon in a header only and never reaches the browser; https only (plain http for localhost only), no redirect is followed | Your click |
-| **Open in SandHold** | When you press Open in SandHold on the dashboard's Terminals > Sandboxes tab, or run `observer sandbox open`, and only to the SandHold node you connected (or `SANDHOLD_URL`) | One request for a portal sign-in link (`POST /v1/portal/handoff`) with the key Observer keeps (or `SANDHOLD_API_KEY`): the portal page to land on and what this machine calls itself ("Observer on <hostname>"). No session data, no files. The node answers with a link that signs you in to its portal once, within a minute; only that link reaches the browser (the new tab), never the key or a token, and only when it points at that node's own portal. https only (plain http for localhost only), no redirect is followed | Your click or command (the daemon refuses an open an AI agent's process sends, and the guard denies it) |
+| **Open in SandHold** | When you press Open in SandHold on the dashboard's Terminals > Sandboxes tab, or run `observer sandbox open`, and only to the SandHold node you connected (or `SANDHOLD_URL`) | One request for a portal sign-in link (`POST /v1/portal/handoff`) with the connection this machine has (an org member's short-lived token from the org, or the key Observer keeps, or `SANDHOLD_API_KEY`): the portal page to land on and what this machine calls itself ("Observer on <hostname>"). No session data, no files. The node answers with a link that signs you in to its portal once, within a minute; only that link reaches the browser (the new tab), never the key or a token, and only when it points at that node's own portal. https only (plain http for localhost only), no redirect is followed | Your click or command (the daemon refuses an open an AI agent's process sends, and the guard denies it) |
 | **SandHold sandboxed run** | When you launch a sandboxed terminal on the `sandhold` backend (listed in `[terminal.sandbox].backends`, chosen by name, after the one-time consent), and only to the node you connected (or `SANDHOLD_URL`) | Creating, reading and deleting the run's sandbox; the workspace files you consented to, the in-box observer and the agent's launch settings written into it (your model key only when you chose to put it in the box); the agent's commands and terminal; the transcripts and diff read back at checkpoints and at the end. The key goes in a header only, never in an address; https and wss only (plain http for localhost only), and no redirect is followed | The consent you gave once for that node; a leftover sandbox is deleted only when you confirm it |
-| **SandHold profiles** | When you open the Profiles section of the dashboard's Terminals > Sandboxes tab or the New Terminal dialog's SandHold profile picker, save, duplicate or delete a profile there, or run `observer sandbox profiles ...`, and only to the SandHold node you connected (or `SANDHOLD_URL`) | Reading the account's profiles (`GET /v1/profiles`) and, on your save, the profile you wrote: its name, description, isolation, network hosts, Debian package names, secret names (never a secret's value; Observer never sees one), size, working folder, plain variables and setup command (`PUT`/`DELETE /v1/profiles/{name}`, with the version you read so a change made elsewhere is never overwritten). No session data, no files. The key goes from the daemon in a header only and never reaches the browser; https only (plain http for localhost only), no redirect is followed | Your click or command (the daemon refuses a profile change an AI agent's process sends, and the guard denies it; an agent may still start a sandbox from an existing profile). Observer keeps only the default profile's name (`[terminal.sandbox.hosted.sandhold].template`) |
+| **SandHold profiles** | When you open the Profiles section of the dashboard's Terminals > Sandboxes tab or the New Terminal dialog's SandHold profile picker, save, duplicate or delete a profile there, or run `observer sandbox profiles ...`, and only to the SandHold node you connected (or `SANDHOLD_URL`) | Reading the account's profiles (`GET /v1/profiles`) and, on your save, the profile you wrote: its name, description, isolation, network hosts, Debian package names, secret names (never a secret's value; Observer never sees one), size, working folder, plain variables and setup command (`PUT`/`DELETE /v1/profiles/{name}`, with the version you read so a change made elsewhere is never overwritten). No session data, no files. The key or org token goes from the daemon in a header only and never reaches the browser; https only (plain http for localhost only), no redirect is followed | Your click or command (the daemon refuses a profile change an AI agent's process sends, and the guard denies it; an agent may still start a sandbox from an existing profile). Observer keeps only the default profile's name (`[terminal.sandbox.hosted.sandhold].template`) |
 | **SandHold org secrets** | When you open the Profiles section's editor (it lists the org's secrets) or run `observer sandbox secrets ...`, and only to the SandHold node you connected | Reading the org's secrets' names, hosts and whether each is bound (`GET /v1/secrets`), never a value. On `observer sandbox secrets set`, the value you type at the hidden prompt or pipe in, with the hosts you name (`PUT /v1/secrets/{name}`): it goes straight to the node over https and Observer does not keep, log or show it. `rm` sends the name (`DELETE`) | Your command (the guard denies `sandbox secrets set` and `rm` to an AI agent). Nothing is kept |
-| **SandHold box assessment and model review** | When you press Start in Code security's Assess in a SandHold box dialog or run `observer security assess box ...` (an agent's launch is held until you confirm it), and only to the SandHold node you connected (or `SANDHOLD_URL`) | The project's files the upload rules allow (no .git folder, no credential-shaped files, no links), or a repository fetched in a box at one commit, into boxes that are deleted when the run ends; the pinned scanners and Observer's signed rule pack; for the optional Dependencies step, this machine's own copy of the public vulnerability data of the ecosystems the project's dependency files name (nothing is fetched in the box); the node's own report of each box is read back. If you add the optional model review and tick that the files go to its provider, a separate review box sends one request to that provider's host (NVIDIA, Mistral, OpenAI, OpenRouter or OpenCode Zen, whichever you chose) with at most 60 files and 160 KiB of text: files the secrets detectors flag are left out and secret-shaped values are replaced first. The provider's key is a SandHold secret you bound to that host: the box holds a placeholder and the node puts the real key in for that host only; Observer never reads or stores the value. The provider sees those files and the model's answer comes back as text that is kept in the run's report, labelled as the model's opinion. When the provider's host refuses the request, a short excerpt (about 300 characters) of its error message is kept in the run's record and report so the refusal says why; text that looks like a key is removed from it first. Besides their strict lists, the boxes may reach a few extra hosts where they apply, named in the plan and the report: proxy.golang.org and sum.golang.org when a Go project's tests fetch modules (those hosts learn which modules the project uses), and gitlab.com or bitbucket.org to fetch a repository there. You can leave them out of one run (the plan's tick or `--no-extra-hosts`) or every run (Settings, Code security) | The steps and the model you pick, the tick for the model review (off by default, needed every run), and the profile and secret you create yourself (the guard denies an agent making the review profile). Nothing is kept beyond the report in the project's `.observer/assessments/` |
+| **Usage telemetry** | On by default at the content-free `baseline` tier (`[telemetry] enabled = true`, `tier = "baseline"`) on every machine, in every edition and whether or not you are signed in to SuperBased Cloud: a batch about every 15 minutes while Observer runs. A one-time notice says so (in the terminal that starts the daemon, the dashboard or VS Code) and is recorded once shown; the first batch does not wait for it. The `enrichment` and `deep` tiers send only after you consent to them. Off with the dashboard switch (Settings, Account), `observer telemetry consent off`, `OBSERVER_TELEMETRY=off`, or `[telemetry] enabled = false`; an organization's policy cannot turn it on or change it | Content-free usage events under the published telemetry contract (event names, counts, sizes, timings; never prompt or output text, code, file contents, file paths, project names or commands) to the `[telemetry] endpoint` (default `https://cloud.superbased.app`, or a self-hosted reporter after `observer telemetry register`), identified by an install id derived from a key this machine makes only for usage telemetry (from 1.49.2; 1.49.1 used the device key), which needs no account, is not stored with your name or email address, and shares no identifier with a SuperBased Cloud sign-in on the same machine. Each prompt cycle carries a label (your prompt, a system nudge or a tool call) assigned by a local classifier, and a `turn_id`, made on this machine from a random key, which only ties the parts of one prompt together (1.49.1 sent `c` followed by the local database row id of the prompt; `observer telemetry reset-id` starts a new key); the prompt text is never sent for it. Session and token events also say whether the session was started from the app's own terminal (`in_app`) or elsewhere (`external`) | `observer telemetry consent <tier>`; see or delete it with `observer telemetry data` / `observer telemetry delete --yes`; link your machines to see and compare them with `observer telemetry link` (it says whether the server offers it) |
 | **Antigravity gRPC fallback** | When parsing Antigravity sessions on macOS where keychain decrypt fails | Local IPC to a Google-installed gRPC socket, never the internet | Automatic; only fires on Antigravity sessions |
 
-Today, with the four default requests and usage telemetry turned off and
-none of the opt-in features configured, observer makes no outbound
-network calls of its own. Verify with:
+With the four default requests and usage telemetry turned off and none
+of the opt-in features configured, observer makes no outbound network
+calls of its own. Verify with:
 
 ```bash
 sudo lsof -p $(pgrep -f 'observer start') -i      # should show ONLY :8820/:8830/:8831 etc. on 127.0.0.1
@@ -201,7 +243,8 @@ cloud.superbased.app, where you choose your personal dashboard or one
 of your team dashboards and read what will be sent. Until you click **Connect**,
 nothing about your sessions is sent; after it, only activity from that
 moment on is sent, never what was recorded before. **Not now** leaves
-the machine signed in and sending nothing.
+the machine signed in and sending nothing about your sessions (usage
+telemetry, above, is separate).
 
 ## Personal and team dashboards we host
 
@@ -293,11 +336,14 @@ All need sign-in plus their own consent, and none is on by default.
   month): counts only, no paths, commands or excerpts. The rows carry
   random ids but are stored under your account and machine, so they are
   pseudonymous, not anonymous.
-- **Anonymous monthly totals** (`observer aggregate enable`, then
-  `observer aggregate submit`): per model family and tool, no account,
-  a new random id each month, to `aggregate.superbased.app`. Off by
-  default, and the receiving server is not running today, so nothing is
-  collected.
+- **Anonymous monthly totals** (`observer aggregate`): removed in
+  v1.49.1, with its card on the local dashboard. The server that
+  received the totals was taken down on 10 December 2026, and its
+  database, which held one test submission, was deleted: nothing is
+  kept. Earlier versions still contain the command, off by default; if
+  someone runs it, the request reaches our main server, which answers
+  not found and does not store the totals. The record of what you sent stays in your own database.
+  Details: https://superbased.app/docs/reference/aggregate-rail
 - Sessions captured while the machine is connected to a dashboard, a
   team or a company's server are never used for these uploads.
 

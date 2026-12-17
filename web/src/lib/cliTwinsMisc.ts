@@ -1,18 +1,12 @@
 // cliTwinsMisc.ts - more web twins of CLI verbs that had no dashboard route
 // (T18.3, cliTwins.ts's sibling). Each route runs the same function its verb
-// runs (cmd/observer cliparity_routes_{aggregate,routing,misc}.go). All
+// runs (cmd/observer cliparity_routes_{cloud,routing,misc}.go). All
 // are owner-local; a POST carries the confirm token (postTwin).
 
 // ---- routes (spelled out: the parity test scans for these literals) ----
 
-/** GET ?month: `observer aggregate preview` (plus the disclosure `enable` shows). */
-export const AGGREGATE_PREVIEW_PATH = "/api/me/aggregate-share/preview";
-/** POST {disclosure_hash}: `observer aggregate enable`. A person only. */
-export const AGGREGATE_ENABLE_PATH = "/api/me/aggregate-share/enable";
-/** POST {}: `observer aggregate disable`. */
-export const AGGREGATE_DISABLE_PATH = "/api/me/aggregate-share/disable";
-/** POST {month, dry_run}: `observer aggregate submit`. A person only (unless dry_run). */
-export const AGGREGATE_SUBMIT_PATH = "/api/me/aggregate-share/submit";
+/** GET: `observer cloud job <id>`. */
+export const cloudJobPath = (id: string) => `/api/cloud/jobs/${encodeURIComponent(id)}`;
 
 /** POST {name, content}: `observer routing import-benchmark <file>` (a dry run). */
 export const ROUTING_BENCHMARK_CHECK_PATH = "/api/routing/benchmark/check";
@@ -32,47 +26,15 @@ export const SERVICE_LOGS_PATH = "/api/service/logs";
 
 // ---- shapes ----
 
-export type AggregateCell = {
-  model_family: string;
-  tool: string;
-  turns_acc: number;
-  turns_est: number;
-  cost_usd_acc: number;
-  cost_usd_est: number;
-  [k: string]: unknown;
-};
-
-export type AggregatePreview = {
-  submission: { month: string; submission_id: string; schema_version: number; cells: AggregateCell[]; [k: string]: unknown };
-  enabled: boolean;
-  endpoint: string;
-  turns_accurate: number;
-  turns_estimated: number;
-  cost_usd_accurate: number;
-  cost_usd_estimated: number;
-  disclosure: string;
-  disclosure_hash: string;
-};
-
-export type AggregateSubmitReply = {
-  month: string;
-  status: string;
-  submission_id?: string;
-  endpoint?: string;
-  cells: number;
-  bytes: number;
+export type CloudJob = {
+  id: string;
+  state: string;
+  terminal_reason?: string;
+  feature: string;
   attempts: number;
-  sent: boolean;
-  dry_run: boolean;
-  skipped?: string;
+  created_at: string;
+  updated_at: string;
 };
-
-/** aggregateSubmitWords says what a submit did, in one line. */
-export function aggregateSubmitWords(r: AggregateSubmitReply): string {
-  if (r.skipped) return `${r.month} was already sent (${r.attempts} attempt${r.attempts === 1 ? "" : "s"}). Nothing to do.`;
-  if (r.dry_run) return `Dry run for ${r.month}: consent is ${r.status}; it would send ${r.bytes} bytes (${r.cells} rows) to ${r.endpoint ?? "the collector"}. Nothing was sent.`;
-  return `Sent ${r.month} (${r.cells} rows) to ${r.endpoint ?? "the collector"}.`;
-}
 
 export type BenchmarkCheckReply = {
   name: string;
@@ -96,13 +58,15 @@ export type ConfigMigrateReply = {
   skip_reason: string;
   from_version: number;
   to_version: number;
-  changes: { kind: string; from?: string; to?: string; note?: string }[];
+  changes: { kind: string; from?: string; to?: string; item?: string; note?: string }[];
 };
 
 /** migrateChangeWords renders one change as the CLI does. */
 export function migrateChangeWords(c: ConfigMigrateReply["changes"][number]): string {
-  if (c.kind === "rename") return `${c.from} -> ${c.to}${c.note ? ` (${c.note})` : ""}`;
-  if (c.kind === "remove") return `${c.from} removed${c.note ? ` (${c.note})` : ""}`;
+  const why = c.note ? ` (${c.note})` : "";
+  if (c.kind === "rename") return `${c.from} -> ${c.to}${why}`;
+  if (c.kind === "remove") return `${c.from} removed${why}`;
+  if (c.kind === "remove-item") return `${c.item} removed from ${c.from}${why}`;
   return c.note ?? c.kind;
 }
 
@@ -112,3 +76,15 @@ export function migrateNeeded(r: ConfigMigrateReply): boolean {
 }
 
 export type ServiceCapture = { command: string; output: string; exit_code: number };
+
+/** GET /api/service/status: the capture, or available=false with the reason
+ *  where this machine has no service manager Observer can use (a normal
+ *  state, answered 200 since v1.49.2; an older daemon answered 409 and sends
+ *  no available field). */
+export type ServiceStatus = ServiceCapture & { available?: boolean; code?: string; reason?: string };
+
+/** serviceManagerMissing reports a status answer that says there is no
+ *  service manager here; an older daemon's answer (no field) is not one. */
+export function serviceManagerMissing(s: ServiceStatus | null | undefined): boolean {
+  return s?.available === false;
+}

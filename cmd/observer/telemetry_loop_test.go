@@ -33,6 +33,27 @@ func telemetryLoopTestDB(t *testing.T) *sql.DB {
 	return database
 }
 
+// recordTelemetryNoticeForTest records the notice as shown beside cfg's
+// store, as a person seeing it does: without it nothing is collected or sent
+// (TEL-S1, telemetry_notice_gate_test.go).
+func recordTelemetryNoticeForTest(t *testing.T, cfg config.Config) {
+	t.Helper()
+	if err := recordTelemetryNoticeShown(cfg, telemetryViaTerminal, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// recordTelemetryNoticeForConfigFile records the notice beside the store
+// the config file names.
+func recordTelemetryNoticeForConfigFile(t *testing.T, cfgPath string) {
+	t.Helper()
+	cfg, err := config.Load(config.LoadOptions{GlobalPath: cfgPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordTelemetryNoticeForTest(t, cfg)
+}
+
 // telemetryLoopConfigFile writes the on-disk config the running loop
 // re-reads each cycle, carrying the given consent tier.
 func telemetryLoopConfigFile(t *testing.T, tier string) string {
@@ -49,56 +70,75 @@ func telemetryLoopConfigFile(t *testing.T, tier string) string {
 // `observer telemetry consent off` it kept deriving and staging. The loop
 // must re-read the tier before it stages anything, drop what was staged but
 // not sent, and send nothing.
+//
+// The loop only runs with a sender: with no stored install token it is the
+// cloud lane, with one the self-hosted reporter lane. Both run here, in
+// every build: every edition compiles the cloud lane (fork delta,
+// 2026-12-14 ruling).
 func TestRunTelemetryLoopHonoursConsentLoweredWhileRunning(t *testing.T) {
-	database := telemetryLoopTestDB(t)
-	c := telemetry.NewCollector(database, telemetry.CollectorConfig{
-		Tier: contract.TierUsage, ClientVersion: "test",
-	})
-	ctx := context.Background()
-	if _, err := c.Derive(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if n, _ := c.StagedCount(ctx); n == 0 {
-		t.Fatal("setup: nothing staged at tier usage")
-	}
+	for _, lane := range []struct {
+		name  string
+		token bool
+	}{
+		{name: "cloud lane"},
+		{name: "reporter lane", token: true},
+	} {
+		t.Run(lane.name, func(t *testing.T) {
+			t.Parallel()
+			database := telemetryLoopTestDB(t)
+			c := telemetry.NewCollector(telemetryStoreFor(database), telemetry.CollectorConfig{
+				Tier: contract.TierUsage, ClientVersion: "test",
+			})
+			ctx := context.Background()
+			if _, err := c.Derive(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if n, _ := c.StagedCount(ctx); n == 0 {
+				t.Fatal("setup: nothing staged at tier usage")
+			}
 
-	var sends atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		sends.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"accepted":1,"last_seq":1,"duplicate":false}`))
-	}))
-	t.Cleanup(srv.Close)
+			var sends atomic.Int64
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sends.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"accepted":1,"last_seq":1,"duplicate":false}`))
+			}))
+			t.Cleanup(srv.Close)
 
-	cfg := config.Config{}
-	// The watermark lives beside the database; without a path it would land
-	// in the package directory (it was once committed from there).
-	cfg.Observer.DBPath = filepath.Join(t.TempDir(), "obs.db")
-	cfg.Telemetry.Tier = contract.TierUsage
-	cfg.Telemetry.Enabled = true
-	cfg.Telemetry.Endpoint = srv.URL
-	cfg.Telemetry.BatchIntervalSeconds = 1
+			cfg := config.Config{}
+			// The watermark lives beside the database; without a path it would land
+			// in the package directory (it was once committed from there).
+			cfg.Observer.DBPath = filepath.Join(t.TempDir(), "obs.db")
+			cfg.Telemetry.Tier = contract.TierUsage
+			cfg.Telemetry.Enabled = true
+			cfg.Telemetry.Endpoint = srv.URL
+			cfg.Telemetry.BatchIntervalSeconds = 1
+			if lane.token {
+				cfg.Telemetry.InstallTokenFile = writeTestInstallToken(t)
+			}
 
-	// The daemon started at usage; the operator has since set consent off.
-	cfgPath := telemetryLoopConfigFile(t, contract.TierOff)
-	loopCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
-	defer cancel()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = runTelemetryLoop(loopCtx, c, cfg, cfgPath, logger)
-	}()
-	<-done
+			// The daemon started at usage; the operator has since set consent off.
+			cfgPath := telemetryLoopConfigFile(t, contract.TierOff)
+			loopCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+			defer cancel()
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_ = runTelemetryLoop(loopCtx, c, cfg, cfgPath, logger)
+			}()
+			<-done
 
-	if got := sends.Load(); got != 0 {
-		t.Errorf("sent %d batches after consent off, want 0", got)
-	}
-	if n, _ := c.StagedCount(ctx); n != 0 {
-		t.Errorf("staged rows = %d after consent off, want 0 (dropped and nothing new staged)", n)
-	}
-	if got := c.Tier(); got != contract.TierOff {
-		t.Errorf("collector tier = %q, want off", got)
+			if got := sends.Load(); got != 0 {
+				t.Errorf("sent %d batches after consent off, want 0", got)
+			}
+			if n, _ := c.StagedCount(ctx); n != 0 {
+				t.Errorf("staged rows = %d after consent off, want 0 (dropped and nothing new staged)", n)
+			}
+			if got := c.Tier(); got != contract.TierOff {
+				t.Errorf("collector tier = %q, want off", got)
+			}
+		})
 	}
 }
 
@@ -121,7 +161,7 @@ func TestApplyTelemetryConsentDropsStagedRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := telemetry.NewCollector(database, telemetry.CollectorConfig{Tier: contract.TierUsage, ClientVersion: "test"})
+	c := telemetry.NewCollector(telemetryStoreFor(database), telemetry.CollectorConfig{Tier: contract.TierUsage, ClientVersion: "test"})
 	if _, err := c.Derive(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +194,7 @@ func TestApplyTelemetryConsentDropsStagedRows(t *testing.T) {
 // dedup key prevents re-staging and the watermark prevents re-sending).
 func TestRunTelemetryLoopSendsOnceAndAcks(t *testing.T) {
 	database := telemetryLoopTestDB(t)
-	c := telemetry.NewCollector(database, telemetry.CollectorConfig{
+	c := telemetry.NewCollector(telemetryStoreFor(database), telemetry.CollectorConfig{
 		Tier: contract.TierUsage, ClientVersion: "test",
 	})
 	ctx := context.Background()
@@ -184,6 +224,7 @@ func TestRunTelemetryLoopSendsOnceAndAcks(t *testing.T) {
 	// fake /v1/ingest above); without one the loop uses the cloud lane.
 	cfg.Telemetry.InstallTokenFile = writeTestInstallToken(t)
 	cfg.Telemetry.BatchIntervalSeconds = 1 // jittered to ~0.9-1.1s per tick
+	recordTelemetryNoticeForTest(t, cfg)
 
 	loopCtx, cancel := context.WithTimeout(ctx, 11*time.Second)
 	defer cancel()
@@ -228,7 +269,7 @@ func TestRunTelemetryLoopSendsOnceAndAcks(t *testing.T) {
 // making progress.
 func TestRunTelemetryLoopDropsPermanentlyRejectedBatch(t *testing.T) {
 	database := telemetryLoopTestDB(t)
-	c := telemetry.NewCollector(database, telemetry.CollectorConfig{
+	c := telemetry.NewCollector(telemetryStoreFor(database), telemetry.CollectorConfig{
 		Tier: contract.TierUsage, ClientVersion: "test",
 	})
 	ctx := context.Background()
@@ -257,6 +298,7 @@ func TestRunTelemetryLoopDropsPermanentlyRejectedBatch(t *testing.T) {
 	// fake /v1/ingest above); without one the loop uses the cloud lane.
 	cfg.Telemetry.InstallTokenFile = writeTestInstallToken(t)
 	cfg.Telemetry.BatchIntervalSeconds = 1
+	recordTelemetryNoticeForTest(t, cfg)
 	origBackoff := telemetryInitialBackoff
 	telemetryInitialBackoff = 100 * time.Millisecond
 	t.Cleanup(func() { telemetryInitialBackoff = origBackoff })
@@ -318,15 +360,19 @@ func TestClampTierToCeiling(t *testing.T) {
 	cases := []struct {
 		local, ceiling, want string
 	}{
-		{"usage", "deep", "usage"},  // ceiling above local: unchanged
-		{"deep", "usage", "usage"},  // local above ceiling: clamped
-		{"deep", "error", "error"},  // clamped two steps
-		{"usage", "usage", "usage"}, // equal: unchanged
-		{"error", "usage", "error"}, // ceiling never upgrades
-		{"deep", "off", "off"},      // server forbids everything
-		{"deep", "", "off"},         // empty ceiling fails closed
-		{"deep", "garbage", "off"},  // invalid ceiling fails closed
-		{"off", "deep", "off"},      // off stays off
+		{"usage", "deep", "usage"},                 // ceiling above local: unchanged
+		{"deep", "usage", "baseline"},              // local above ceiling: clamped
+		{"deep", "error", "error"},                 // clamped two steps
+		{"usage", "usage", "usage"},                // equal: unchanged
+		{"error", "usage", "error"},                // ceiling never upgrades
+		{"deep", "off", "off"},                     // server forbids everything
+		{"deep", "", "off"},                        // empty ceiling fails closed
+		{"deep", "garbage", "off"},                 // invalid ceiling fails closed
+		{"off", "deep", "off"},                     // off stays off
+		{"enrichment", "deep", "baseline"},         // TEL-4: the ceiling is never adopted
+		{"deep", "enrichment", "baseline"},         // nor across the other branch
+		{"enrichment", "enrichment", "enrichment"}, // equal branch: unchanged
+		{"baseline", "deep", "baseline"},           // the server's usual answer
 	}
 	for _, tc := range cases {
 		if got := clampTierToCeiling(tc.local, tc.ceiling); got != tc.want {

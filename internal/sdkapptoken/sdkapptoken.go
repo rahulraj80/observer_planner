@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,6 +18,16 @@ import (
 // scanners) and never mistaken for an SDK key (sbk_) or a key grant (sbsk1.).
 const Prefix = "sbat1_"
 
+// EnvName is the environment variable an app reads its token from (the
+// SDKs' SUPERBASED_APP_TOKEN).
+const EnvName = "SUPERBASED_APP_TOKEN"
+
+// tokenBytes is the secret's entropy (256 bits).
+const tokenBytes = 32
+
+// idBytes is the app id's length in bytes (16 hex characters).
+const idBytes = 8
+
 // ScopeSandbox lets an app create, use and delete sandboxes through the node.
 const ScopeSandbox = "sdk:sandbox"
 
@@ -24,33 +35,26 @@ const ScopeSandbox = "sdk:sandbox"
 var scopes = []string{ScopeSandbox}
 
 // Scopes returns the scope vocabulary (a copy).
-func Scopes() []string { return append([]string(nil), scopes...) }
+func Scopes() []string { return slices.Clone(scopes) }
 
 // Status is an app's state.
 type Status string
 
 // The app states.
 const (
-	StatusPending  Status = "pending"
-	StatusApproved Status = "approved"
-	StatusDenied   Status = "denied"
-	StatusRevoked  Status = "revoked"
+	StatusActive  Status = "active"
+	StatusRevoked Status = "revoked"
 )
 
 // Event moves an app between states.
 type Event string
 
-// The events.
-const (
-	EventApprove Event = "approve"
-	EventDeny    Event = "deny"
-	EventRevoke  Event = "revoke"
-)
+// EventRevoke ends an app's token for good.
+const EventRevoke Event = "revoke"
 
 // transitions is the lifecycle table.
 var transitions = map[Status]map[Event]Status{
-	StatusPending:  {EventApprove: StatusApproved, EventDeny: StatusDenied},
-	StatusApproved: {EventRevoke: StatusRevoked},
+	StatusActive: {EventRevoke: StatusRevoked},
 }
 
 // ErrTransition refuses an event the table does not allow.
@@ -64,36 +68,61 @@ func Transition(s Status, ev Event) (Status, error) {
 	return s, fmt.Errorf("%w (%s an app that is %s)", ErrTransition, ev, s)
 }
 
+// Who minted a token: a person at the CLI or on the dashboard.
+const (
+	MintedByCLI       = "cli"
+	MintedByDashboard = "dashboard"
+)
+
 // App is one app's record. It never holds the token, only its hash.
 type App struct {
 	// ID is the node's name for the app ("app_" and 16 hex).
 	ID string `json:"id"`
-	// Name is what the app called itself (its service name).
+	// Name is what the person called the app.
 	Name string `json:"name"`
-	// Scopes are what the app asked for and, once approved, may use.
+	// Scopes are what the token may do.
 	Scopes []string `json:"scopes"`
+	// Profiles are the sandbox profiles a person allowed the app (profile
+	// keys: a profile name, or DefaultProfileKey for the backend's default).
+	Profiles []string `json:"profiles"`
 	// TokenHash is the SHA-256 (hex) of the token.
-	TokenHash string `json:"token_hash"`
+	TokenHash string `json:"-"`
 	Status    Status `json:"status"`
-	// RequestedAt, DecidedAt: when it asked and when a person decided.
-	RequestedAt time.Time `json:"requested_at"`
-	DecidedAt   time.Time `json:"decided_at,omitempty"`
-	// DecidedBy says where the decision came from ("dashboard").
-	DecidedBy string `json:"decided_by,omitempty"`
+	// MintedBy is MintedByCLI or MintedByDashboard.
+	MintedBy  string    `json:"minted_by"`
+	CreatedAt time.Time `json:"created_at"`
+	RevokedAt time.Time `json:"revoked_at,omitzero"`
 }
 
 // HasScope reports whether the app holds scope.
-func (a App) HasScope(scope string) bool {
-	for _, s := range a.Scopes {
-		if s == scope {
-			return true
-		}
-	}
-	return false
+func (a App) HasScope(scope string) bool { return slices.Contains(a.Scopes, scope) }
+
+// AllowsProfile reports whether a person allowed the app the profile ("" is
+// the backend's default).
+func (a App) AllowsProfile(profile string) bool {
+	return slices.Contains(a.Profiles, ProfileKey(profile))
 }
 
-// nameRE is an app name: what a service name usually is.
-var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$`)
+// DefaultProfileKey names the backend's default profile in an app's
+// allowed profiles.
+const DefaultProfileKey = "(default)"
+
+// ProfileKey is the key of a profile in an app's allowed list.
+func ProfileKey(profile string) string {
+	if profile == "" {
+		return DefaultProfileKey
+	}
+	return profile
+}
+
+var (
+	// nameRE is an app name: what a service name usually is.
+	nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._ -]{0,63}$`)
+	// profileRE is a profile name kept on a sandbox backend.
+	profileRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	// idRE is an app id.
+	idRE = regexp.MustCompile(`^app_[0-9a-f]{16}$`)
+)
 
 // CheckName refuses an app name the dashboard could not show plainly.
 func CheckName(name string) error {
@@ -103,44 +132,102 @@ func CheckName(name string) error {
 	return nil
 }
 
-// CheckScopes refuses an empty list or a scope outside the vocabulary.
+// CheckProfileName refuses a profile name a backend could not hold.
+func CheckProfileName(p string) error {
+	if !profileRE.MatchString(p) {
+		return fmt.Errorf("the profile name %q is not 1 to 64 letters, digits or . _ - (starting with a letter or digit)", p)
+	}
+	return nil
+}
+
+// ValidID reports whether id is an app id.
+func ValidID(id string) bool { return idRE.MatchString(id) }
+
+// CheckScopes refuses a scope outside the vocabulary; an empty list is the
+// sandbox scope.
 func CheckScopes(asked []string) ([]string, error) {
 	if len(asked) == 0 {
-		return nil, fmt.Errorf("name at least one scope (%s)", strings.Join(scopes, ", "))
+		return []string{ScopeSandbox}, nil
 	}
-	seen := map[string]bool{}
 	var out []string
 	for _, s := range asked {
-		if !contains(scopes, s) {
+		if !slices.Contains(scopes, s) {
 			return nil, fmt.Errorf("%q is not a scope an app token can hold (%s)", s, strings.Join(scopes, ", "))
 		}
-		if !seen[s] {
-			seen[s] = true
+		if !slices.Contains(out, s) {
 			out = append(out, s)
 		}
 	}
 	return out, nil
 }
 
-// Mint makes a token and its app record (pending) from 32 random bytes and
-// an 8-byte id read from random. The token is returned once; the record
-// holds its hash.
-func Mint(random io.Reader, name string, asked []string, now time.Time) (token string, app App, err error) {
+// CheckProfiles turns the profiles a person allows into keys: none is the
+// backend's default profile only; "" and DefaultProfileKey both name it.
+func CheckProfiles(asked []string) ([]string, error) {
+	if len(asked) == 0 {
+		return []string{DefaultProfileKey}, nil
+	}
+	if len(asked) > 32 {
+		return nil, fmt.Errorf("%d profiles is more than the 32 one app may be allowed", len(asked))
+	}
+	var out []string
+	for _, p := range asked {
+		p = strings.TrimSpace(p)
+		if p != "" && p != DefaultProfileKey {
+			if err := CheckProfileName(p); err != nil {
+				return nil, err
+			}
+		}
+		if k := ProfileKey(p); !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// MintRequest is what a person asks for at mint.
+type MintRequest struct {
+	Name     string
+	Scopes   []string
+	Profiles []string
+	// By is MintedByCLI or MintedByDashboard.
+	By string
+}
+
+// Mint makes a token and its app record (active) from the random source
+// (32 bytes of secret and 8 of id). The token is returned once; the record
+// holds its hash. existing are the apps on the node: an active app of the
+// same name is refused, so one name always means one token.
+func Mint(random io.Reader, req MintRequest, existing []App, now time.Time) (token string, app App, err error) {
+	name := strings.TrimSpace(req.Name)
 	if err := CheckName(name); err != nil {
 		return "", App{}, err
 	}
-	sc, err := CheckScopes(asked)
+	for _, a := range existing {
+		if a.Status == StatusActive && strings.EqualFold(a.Name, name) {
+			return "", App{}, fmt.Errorf("an app named %q already has a token (%s); revoke it first or pick another name", name, a.ID)
+		}
+	}
+	if req.By != MintedByCLI && req.By != MintedByDashboard {
+		return "", App{}, fmt.Errorf("a token is minted from the CLI or the dashboard, not %q", req.By)
+	}
+	sc, err := CheckScopes(req.Scopes)
 	if err != nil {
 		return "", App{}, err
 	}
-	buf := make([]byte, 40)
+	pr, err := CheckProfiles(req.Profiles)
+	if err != nil {
+		return "", App{}, err
+	}
+	buf := make([]byte, tokenBytes+idBytes)
 	if _, err := io.ReadFull(random, buf); err != nil {
 		return "", App{}, fmt.Errorf("sdkapptoken.Mint: %w", err)
 	}
-	token = Prefix + base64.RawURLEncoding.EncodeToString(buf[:32])
+	token = Prefix + base64.RawURLEncoding.EncodeToString(buf[:tokenBytes])
 	app = App{
-		ID: "app_" + hex.EncodeToString(buf[32:]), Name: name, Scopes: sc,
-		TokenHash: Hash(token), Status: StatusPending, RequestedAt: now.UTC(),
+		ID: "app_" + hex.EncodeToString(buf[tokenBytes:]), Name: name, Scopes: sc, Profiles: pr,
+		TokenHash: Hash(token), Status: StatusActive, MintedBy: req.By, CreatedAt: now.UTC(),
 	}
 	return token, app, nil
 }
@@ -151,19 +238,26 @@ func Hash(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// tokenRE is the whole shape of a token.
+var tokenRE = regexp.MustCompile(`^sbat1_[A-Za-z0-9_-]{43}$`)
+
 // Bearer reads an app token from an Authorization header value ("" when it
-// holds none).
+// holds none, or holds something that is not an app token).
 func Bearer(header string) string {
 	h := strings.TrimSpace(header)
 	if len(h) < 7 || !strings.EqualFold(h[:7], "bearer ") {
 		return ""
 	}
 	t := strings.TrimSpace(h[7:])
-	if !strings.HasPrefix(t, Prefix) {
+	if !tokenRE.MatchString(t) {
 		return ""
 	}
 	return t
 }
+
+// LooksLikeToken reports whether s carries an app token anywhere (a token
+// pasted into a URL's query is refused, never used).
+func LooksLikeToken(s string) bool { return strings.Contains(s, Prefix) }
 
 // Refusal is why Check refused: an HTTP status, a closed code and one plain
 // sentence.
@@ -176,62 +270,33 @@ type Refusal struct {
 // The refusal codes.
 const (
 	CodeUnauthorized      = "unauthorized"
-	CodeAppPending        = "app_pending"
-	CodeAppDenied         = "app_denied"
 	CodeAppRevoked        = "app_revoked"
 	CodeInsufficientScope = "insufficient_scope"
 )
 
 // Check finds the app the token belongs to and decides whether it may use
-// scope. A nil refusal admits.
+// scope. A nil refusal admits. Every record is compared, so the time taken
+// does not say which record matched.
 func Check(apps []App, token, scope string) (App, *Refusal) {
 	if token == "" {
-		return App{}, &Refusal{Status: 401, Code: CodeUnauthorized, Message: "This call needs an app token. Ask the node for one (POST /api/sdk/apps/token) and have a person approve it on the Observer dashboard."}
+		return App{}, &Refusal{Status: 401, Code: CodeUnauthorized, Message: "This call needs an app token in the Authorization header. A person mints one for this app with `observer apps sandbox token mint <name>` or on the Observer dashboard (Terminals > Settings > Sandboxes, the App sandbox tokens card)."}
 	}
-	h := Hash(token)
-	for _, a := range apps {
-		if subtle.ConstantTimeCompare([]byte(a.TokenHash), []byte(h)) != 1 {
-			continue
-		}
-		switch a.Status {
-		case StatusPending:
-			return a, &Refusal{Status: 403, Code: CodeAppPending, Message: fmt.Sprintf("The app %q is waiting for a person to approve it on the Observer dashboard (Terminals > Sandboxes > Apps).", a.Name)}
-		case StatusDenied:
-			return a, &Refusal{Status: 403, Code: CodeAppDenied, Message: fmt.Sprintf("A person declined the app %q on the Observer dashboard. Ask for a new token if that was a mistake.", a.Name)}
-		case StatusRevoked:
-			return a, &Refusal{Status: 403, Code: CodeAppRevoked, Message: fmt.Sprintf("The app %q was revoked on the Observer dashboard. Ask for a new token.", a.Name)}
-		}
-		if !a.HasScope(scope) {
-			return a, &Refusal{Status: 403, Code: CodeInsufficientScope, Message: fmt.Sprintf("The app %q was not given the %s scope.", a.Name, scope)}
-		}
-		return a, nil
-	}
-	return App{}, &Refusal{Status: 401, Code: CodeUnauthorized, Message: "This node does not know that app token. Ask the node for a new one."}
-}
-
-// PendingCap bounds the apps waiting for a decision, so a local process
-// cannot flood the dashboard.
-const PendingCap = 20
-
-// CanRequest refuses a new request while PendingCap apps already wait.
-func CanRequest(apps []App) error {
-	n := 0
-	for _, a := range apps {
-		if a.Status == StatusPending {
-			n++
+	h := []byte(Hash(token))
+	found := -1
+	for i, a := range apps {
+		if subtle.ConstantTimeCompare([]byte(a.TokenHash), h) == 1 {
+			found = i
 		}
 	}
-	if n >= PendingCap {
-		return fmt.Errorf("%d apps are already waiting for a person to approve them on the Observer dashboard; decide those first", n)
+	if found < 0 {
+		return App{}, &Refusal{Status: 401, Code: CodeUnauthorized, Message: "This node does not know that app token. A person mints a new one with `observer apps sandbox token mint <name>`."}
 	}
-	return nil
-}
-
-func contains(list []string, s string) bool {
-	for _, v := range list {
-		if v == s {
-			return true
-		}
+	a := apps[found]
+	if a.Status != StatusActive {
+		return a, &Refusal{Status: 403, Code: CodeAppRevoked, Message: fmt.Sprintf("The app token of %q was revoked. A person mints a new one.", a.Name)}
 	}
-	return false
+	if !a.HasScope(scope) {
+		return a, &Refusal{Status: 403, Code: CodeInsufficientScope, Message: fmt.Sprintf("The app %q was not given the %s scope.", a.Name, scope)}
+	}
+	return a, nil
 }

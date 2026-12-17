@@ -864,12 +864,17 @@ type terminalLaunchRequest struct {
 	WorkspaceCloneWhere string `json:"workspace_clone_where,omitempty"`
 	// SandboxProfile is the SandHold profile the New Terminal dialog's
 	// picker chose for this launch (SandHold decision 2026-12-01): a name
-	// the node keeps; "" takes [terminal.sandbox.hosted.sandhold].template.
-	// Only a name's shape is checked here; the hosted driver uses it on the
-	// SandHold row only and the node decides the rest. Choosing an existing
-	// profile is open to agents (changing one is not: R-165). Ignored when
-	// Sandbox is false.
+	// the node keeps; "" takes [terminal.sandbox.sandhold].template. Only
+	// a name's shape is checked (by the hosted driver, on the SandHold row
+	// only); the node decides the rest. Choosing an existing profile is
+	// open to agents (changing one is not: R-165). Ignored when Sandbox is
+	// false.
 	SandboxProfile string `json:"sandbox_profile,omitempty"`
+	// SandboxIsolation is the isolation class this launch asks of a hosted
+	// row whose node offers several, re-validated by the hosted driver
+	// against the node's tiers and the min_isolation floor. Ignored when
+	// Sandbox is false.
+	SandboxIsolation string `json:"sandbox_isolation,omitempty"`
 	// Backend is the isolation row the New Terminal picker chose for this
 	// launch (sandbox plan v2 section 9, rulings P-062 and P-067): absent,
 	// "" or "auto" lets selection pick exactly as before (it never takes a
@@ -935,7 +940,7 @@ func (s *Server) handleTerminalLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.opts.LaunchManager == nil {
-		http.Error(w, "launch unavailable - this dashboard runs without the embedded-terminal launcher (run via `observer start`)", http.StatusServiceUnavailable)
+		http.Error(w, s.noLauncherWords("launch"), http.StatusServiceUnavailable)
 		return
 	}
 	var body terminalLaunchRequest
@@ -1028,6 +1033,12 @@ func (s *Server) startFreshTerminal(w http.ResponseWriter, r *http.Request, body
 	if workspaceSource == "" {
 		workspaceSource = "live"
 	}
+	if !body.Sandbox && strings.TrimSpace(body.SandboxProfile) != "" {
+		// A SandHold profile is read by a sandboxed launch on the SandHold
+		// row only; an unsandboxed launch refuses it, never drops it.
+		http.Error(w, "sandbox_profile names a SandHold profile, which only a sandboxed launch on the SandHold row reads; turn the sandbox on or leave the profile empty", http.StatusBadRequest)
+		return terminalLaunchResponse{}, false
+	}
 	if body.Sandbox && !s.sandboxRequestOK(w, r, body, workspaceSource) {
 		return terminalLaunchResponse{}, false
 	}
@@ -1053,6 +1064,7 @@ func (s *Server) startFreshTerminal(w http.ResponseWriter, r *http.Request, body
 	// SBXD-5: where a hosted row clones a clone-remote URL.
 	spec.WorkspaceCloneWhere = body.WorkspaceCloneWhere
 	spec.SandboxProfile = strings.TrimSpace(body.SandboxProfile)
+	spec.SandboxIsolation = strings.TrimSpace(body.SandboxIsolation)
 	res, err := s.createFreshLaunch(spec)
 	if err != nil {
 		var consent *termcore.SignInConsentError
@@ -1253,6 +1265,10 @@ var sandboxVerdictStatus = map[string]int{
 	"tool_unmapped":        http.StatusNotImplemented,
 	"disabled_by_config":   http.StatusForbidden,
 	VerdictNotInBuild:      http.StatusNotImplemented,
+	// The SandHold backend: the member may not use sandboxes (no
+	// use:sandbox, not enrolled) vs SandHold or the STS not answering.
+	"sandhold_denied":      http.StatusForbidden,
+	"sandhold_unreachable": http.StatusServiceUnavailable,
 	// A choice the person makes (how a hosted run's model key reaches the
 	// agent), not a capability this daemon lacks.
 	"custody_unsatisfiable": http.StatusConflict,
@@ -1481,7 +1497,7 @@ func (s *Server) handleTerminalPreflight(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if s.opts.ToolPreflight == nil {
-		writeErrStatus(w, errors.New("preflight unavailable - this dashboard runs without the tool-resolution seam (run via `observer start`)"), http.StatusNotImplemented)
+		writeErrStatus(w, errors.New("preflight unavailable - this dashboard cannot look up installed tools. Open the dashboard the Observer daemon serves."), http.StatusNotImplemented)
 		return
 	}
 	tool := strings.TrimSpace(r.URL.Query().Get("tool"))
@@ -1697,12 +1713,93 @@ func sandboxReadoptArgv(exe, run string) []string {
 // stack (503); the run id's shape (400); the piece's own offer check (409).
 // One terminal per run: a second click returns the live PTY's handle.
 func (s *Server) handleSandboxReadoptTerminal(w http.ResponseWriter, r *http.Request) {
+	s.serveReattachTerminal(w, r, reattachTerminal{
+		check:   sandboxReadoptCheck.Load(),
+		absent:  "re-adopting a container run is not in this build or not on this OS",
+		valid:   sandboxRunIDRE.MatchString,
+		argv:    sandboxReadoptArgv,
+		label:   "sandbox-readopt:",
+		command: "observer sandbox readopt ",
+		logMsg:  "dashboard: sandbox run re-adoption terminal spawned",
+	})
+}
+
+// sandboxHostedAdoptCheck is the hosted re-adoption's check of a run (lane
+// SANDHOLD reattach): nil error means `observer sandbox hosted adopt <run>`
+// can re-attach it now. cmd/observer installs it from a build-tagged init,
+// the container re-adoption's way; nil means the route answers 404.
+var sandboxHostedAdoptCheck atomic.Pointer[func(ctx context.Context, run string) error]
+
+// SetSandboxHostedAdoptCheck installs the hosted re-adoption's run check
+// (nil removes it).
+func SetSandboxHostedAdoptCheck(check func(ctx context.Context, run string) error) {
+	if check == nil {
+		sandboxHostedAdoptCheck.Store(nil)
+		return
+	}
+	sandboxHostedAdoptCheck.Store(&check)
+}
+
+// hostedRunIDRE is the shape of a hosted run id (the alphabet
+// sandboxrelay.ValidRunID accepts, at most 64 bytes); the check reads the
+// run's record too, this only keeps the argv to one fixed shape.
+var hostedRunIDRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// sandboxHostedAdoptArgv is the fixed command the hosted re-adoption
+// terminal runs: the daemon's own binary and `sandbox hosted adopt <run>`.
+func sandboxHostedAdoptArgv(exe, run string) []string {
+	return []string{exe, "sandbox", "hosted", "adopt", run}
+}
+
+// handleSandboxHostedAdoptTerminal serves POST
+// /api/terminal/sandbox/hosted/adopt: the Hosted sandboxes panel's
+// "Re-attach in a terminal" on an adoptable leftover box (a run whose agent
+// the box still holds and whose helper is gone, as after a daemon restart).
+// It runs `observer sandbox hosted adopt <run>` in a local-writer-only setup
+// PTY, which re-attaches the terminal, keeps the box alive while it is
+// attached, and at the agent's end pulls the transcripts and the staged diff
+// before it deletes the box. LOCAL + confirm token; guard rule R-165 denies
+// the path to an agent. Gates as the container re-adoption's route.
+func (s *Server) handleSandboxHostedAdoptTerminal(w http.ResponseWriter, r *http.Request) {
+	s.serveReattachTerminal(w, r, reattachTerminal{
+		check:   sandboxHostedAdoptCheck.Load(),
+		absent:  "re-adopting a hosted run is not in this build or not on this OS",
+		valid:   hostedRunIDRE.MatchString,
+		argv:    sandboxHostedAdoptArgv,
+		label:   "sandbox-hosted-adopt:",
+		command: "observer sandbox hosted adopt ",
+		logMsg:  "dashboard: hosted sandbox run re-adoption terminal spawned",
+		// One re-adoption per run: a second click answers 409 (the first
+		// tab holds the box), never a second view of the same terminal.
+		exclusive: true,
+	})
+}
+
+// reattachTerminal is one "Re-attach in a terminal" route's fixed parts.
+type reattachTerminal struct {
+	check   *func(ctx context.Context, run string) error
+	absent  string
+	valid   func(string) bool
+	argv    func(exe, run string) []string
+	label   string
+	command string
+	logMsg  string
+	// exclusive refuses a second request for a run whose terminal is still
+	// open (409) instead of returning that terminal's handle.
+	exclusive bool
+}
+
+// serveReattachTerminal is the shared body of the re-attach routes. Gates,
+// in order: confirm token; the piece present (404); the terminal stack
+// (503); the run id's shape (400); the piece's own check (409). One
+// terminal per run: a second click returns the live PTY's handle, or, for
+// an exclusive route, answers 409.
+func (s *Server) serveReattachTerminal(w http.ResponseWriter, r *http.Request, rt reattachTerminal) {
 	if !requireConfirmToken(w, r) {
 		return
 	}
-	check := sandboxReadoptCheck.Load()
-	if check == nil {
-		writeErrStatus(w, errors.New("re-adopting a container run is not in this build or not on this OS"), http.StatusNotFound)
+	if rt.check == nil {
+		writeErrStatus(w, errors.New(rt.absent), http.StatusNotFound)
 		return
 	}
 	if s.opts.LaunchManager == nil {
@@ -1717,11 +1814,11 @@ func (s *Server) handleSandboxReadoptTerminal(w http.ResponseWriter, r *http.Req
 		return
 	}
 	run := strings.TrimSpace(body.Run)
-	if !sandboxRunIDRE.MatchString(run) {
+	if !rt.valid(run) {
 		writeErrStatus(w, errors.New("a run id is required"), http.StatusBadRequest)
 		return
 	}
-	if err := (*check)(r.Context(), run); err != nil {
+	if err := (*rt.check)(r.Context(), run); err != nil {
 		writeErrStatus(w, err, http.StatusConflict)
 		return
 	}
@@ -1731,20 +1828,21 @@ func (s *Server) handleSandboxReadoptTerminal(w http.ResponseWriter, r *http.Req
 		return
 	}
 	handle, err := s.opts.LaunchManager.CreateSetup(SetupSpec{
-		Argv:  sandboxReadoptArgv(exe, run),
-		Label: "sandbox-readopt:" + run,
+		Argv:      rt.argv(exe, run),
+		Label:     rt.label + run,
+		Exclusive: rt.exclusive,
 	})
 	if err != nil {
 		writeSetupSpawnErr(w, err)
 		return
 	}
 	if s.opts.Logger != nil {
-		s.opts.Logger.Info("dashboard: sandbox run re-adoption terminal spawned", slog.String("run", run))
+		s.opts.Logger.Info(rt.logMsg, slog.String("run", run))
 	}
 	writeJSON(w, map[string]any{
 		"handle":  handle,
 		"run":     run,
-		"command": "observer sandbox readopt " + run,
+		"command": rt.command + run,
 	})
 }
 

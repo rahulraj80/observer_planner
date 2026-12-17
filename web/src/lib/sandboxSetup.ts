@@ -455,7 +455,14 @@ export function planHeadline(plan: SandboxSetupPlan): string {
   if (plan.ready) return `${plan.label} is set up and runs here.`;
   if (plan.unconfirmed) return `${plan.label} is set up as far as Observer can see. Press Check this machine to confirm it runs here.`;
   const next = plan.next >= 0 ? plan.steps[plan.next] : undefined;
-  return next ? `${plan.label} is not set up yet. Next: ${next.label}.` : `${plan.label} is not set up yet.`;
+  return next ? `${plan.label} is not set up yet. Next: ${stepTodo(next)}.` : `${plan.label} is not set up yet.`;
+}
+
+/** stepTodo names a step as a step to take: its instruction, or its label
+ *  where an older daemon sends none (the label states a condition, "The
+ *  backend's module selected", which reads wrong after "Next:"). */
+export function stepTodo(step: Pick<SandboxSetupStep, "label" | "todo">): string {
+  return step.todo || step.label;
 }
 
 // ---------------------------------------------------------------------------
@@ -466,7 +473,7 @@ export function planHeadline(plan: SandboxSetupPlan): string {
 export type SetupCandidate = {
   backend: string;
   label: string;
-  /** The next step's label, when the daemon names one. */
+  /** The next step, as a step to take, when the daemon names one. */
   next?: string;
   /** The row's setup is beta (the daemon's sentence). */
   beta?: string;
@@ -564,7 +571,8 @@ export function summaryFromPlan(rows: SandboxSetupSummary[], plan: SandboxSetupP
   if (!plan) return rows;
   return rows.map((r) => {
     if (r.backend !== plan.backend) return r;
-    const next = plan.next >= 0 ? plan.steps[plan.next]?.label : undefined;
+    const step = plan.next >= 0 ? plan.steps[plan.next] : undefined;
+    const next = step ? stepTodo(step) : undefined;
     return { ...r, ready: plan.ready, unconfirmed: plan.unconfirmed, blocked: plan.blocked, beta: plan.beta ?? r.beta, next };
   });
 }
@@ -748,6 +756,7 @@ export const SETUP_DOCS_HELP: Record<string, string> = {
   "sandbox-openshell.md#what-you-need": "glossary.terminals_sandbox_setup_openshell",
   "sandbox-openshell.md#managed-gateway-mode-the-default": "glossary.terminals_sandbox_setup_openshell_gateway",
   "sandbox-openshell-org.md#turning-it-on": "glossary.terminals_sandbox_setup_org_shell",
+  "sandbox-sandhold.md#connecting-a-node": "glossary.terminals_sandbox_setup_sandhold",
   "sandboxed-terminals.md#the-isolation-engine-component-isolation": "glossary.terminals_sandbox_setup_module",
   "sandbox-credential-custody.md#the-four-custody-modes": "glossary.terminals_sandbox_setup_hosted_custody",
 };

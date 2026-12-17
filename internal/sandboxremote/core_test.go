@@ -192,6 +192,11 @@ func TestPlanTimeoutAndLedger(t *testing.T) {
 		{60, 240, 238, 0, true},
 		{60, 240, 300, 0, true},
 		{3, 240, 0, 0, true},
+		// No daily cap (a kept-alive row whose daily_box_minutes nobody
+		// set): only maxRun bounds the box, whatever was used today.
+		{15, 0, 0, 15, false},
+		{15, 0, 5000, 15, false},
+		{3, 0, 0, 0, true},
 	}
 	for _, c := range cases {
 		got, err := PlanTimeout(c.maxRun, c.daily, c.used)

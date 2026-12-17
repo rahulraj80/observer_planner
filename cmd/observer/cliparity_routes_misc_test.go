@@ -1,10 +1,11 @@
-//go:build !sbo_omit_processobs && !sbo_omit_codeintel && !sbo_omit_archive && !sbo_omit_terminals && !sbo_omit_security && !sbo_omit_security_trust && !sbo_omit_egress_aggregate_share && !sbo_omit_proxy_routing
+//go:build !sbo_omit_processobs && !sbo_omit_codeintel && !sbo_omit_archive && !sbo_omit_terminals && !sbo_omit_security && !sbo_omit_security_trust && !sbo_omit_cloud_intelligence && !sbo_omit_proxy_routing
 
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -13,9 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/marmutapp/superbased-observer/internal/aggregate"
 	"github.com/marmutapp/superbased-observer/internal/config"
-	"github.com/marmutapp/superbased-observer/internal/dashapi"
 	"github.com/marmutapp/superbased-observer/internal/service"
 )
 
@@ -31,90 +30,13 @@ func miscTwinMux(t *testing.T, cfgPath string, caller func(context.Context, neti
 	return cliTwinFixture{cfgPath: cfgPath, mux: mux}
 }
 
-func agentCaller(context.Context, netip.AddrPort, netip.AddrPort) (string, string) {
-	return dashapi.InitiatorAgent, "test-agent"
-}
-
-// TestCLITwinAggregateRoutes walks `aggregate preview|enable|disable|submit`
-// through their routes: the disclosure digest gate, the agent refusal and
-// the switch in config.toml.
-func TestCLITwinAggregateRoutes(t *testing.T) {
-	cfgPath := newTagCLIFixture(t)
-	f := miscTwinMux(t, cfgPath, nil)
-
-	if code, _, raw := f.do(t, "GET", "/api/me/aggregate-share/preview?month=2026-13x", "", false); code != 400 {
-		t.Fatalf("bad month: %d %s", code, raw)
-	}
-	code, obj, raw := f.do(t, "GET", "/api/me/aggregate-share/preview", "", false)
-	if code != 200 || obj["disclosure_hash"] == "" || !strings.Contains(raw, "WHAT NEVER LEAVES") {
-		t.Fatalf("preview: %d %s", code, raw)
-	}
-	hash, _ := obj["disclosure_hash"].(string)
-	cfg, err := config.Load(config.LoadOptions{GlobalPath: cfgPath})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := aggregate.HashDisclosure(disclosureText(cfg.AggregateShare.Endpoint)); hash != want {
-		t.Fatalf("preview hash %q, the verb's disclosure hashes to %q", hash, want)
-	}
-
-	for _, tc := range []struct {
-		name, body string
-		noToken    bool
-		status     int
-	}{
-		{"enable without token", `{"disclosure_hash":"` + hash + `"}`, true, 403},
-		{"enable unknown field", `{"hash":"x"}`, false, 400},
-		{"enable stale disclosure", `{"disclosure_hash":"nope"}`, false, 409},
-	} {
-		if code, _, raw := f.do(t, "POST", "/api/me/aggregate-share/enable", tc.body, tc.noToken); code != tc.status {
-			t.Errorf("%s: %d %s", tc.name, code, raw)
-		}
-	}
-	// A non-JSON write is refused before anything else.
-	req := httptest.NewRequest("POST", "/api/me/aggregate-share/enable", strings.NewReader("x"))
-	req.Header.Set("Content-Type", "text/plain")
-	rr := httptest.NewRecorder()
-	f.mux.ServeHTTP(rr, req)
-	if rr.Code != 415 {
-		t.Errorf("non-JSON enable: %d", rr.Code)
-	}
-
-	// An agent can neither agree nor send; it may dry-run and stop.
-	a := miscTwinMux(t, cfgPath, agentCaller)
-	if code, obj, raw := a.do(t, "POST", "/api/me/aggregate-share/enable", `{"disclosure_hash":"`+hash+`"}`, false); code != 403 || obj["code"] != "agent_initiated" {
-		t.Fatalf("agent enable: %d %s", code, raw)
-	}
-	if code, obj, raw := a.do(t, "POST", "/api/me/aggregate-share/submit", `{}`, false); code != 403 || obj["code"] != "agent_initiated" {
-		t.Fatalf("agent submit: %d %s", code, raw)
-	}
-
-	// Before consent a dry run is refused by the consent gate.
-	if code, _, raw := f.do(t, "POST", "/api/me/aggregate-share/submit", `{"dry_run":true}`, false); code != 409 {
-		t.Fatalf("dry run before consent: %d %s", code, raw)
-	}
-
-	if code, _, raw := f.do(t, "POST", "/api/me/aggregate-share/enable", `{"disclosure_hash":"`+hash+`"}`, false); code != 200 || !strings.Contains(raw, `"enabled":true`) {
-		t.Fatalf("enable: %d %s", code, raw)
-	}
-	if cfg, _ := config.Load(config.LoadOptions{GlobalPath: cfgPath}); !cfg.AggregateShare.Enabled {
-		t.Fatal("enable did not switch [aggregate_share].enabled on")
-	}
-	if code, _, raw := a.do(t, "POST", "/api/me/aggregate-share/submit", `{"dry_run":true}`, false); code != 200 || !strings.Contains(raw, `"dry_run":true`) || strings.Contains(raw, `"sent":true`) {
-		t.Fatalf("dry run: %d %s", code, raw)
-	}
-	if code, _, raw := a.do(t, "POST", "/api/me/aggregate-share/disable", `{}`, false); code != 200 || !strings.Contains(raw, `"enabled":false`) {
-		t.Fatalf("disable: %d %s", code, raw)
-	}
-	if cfg, _ := config.Load(config.LoadOptions{GlobalPath: cfgPath}); cfg.AggregateShare.Enabled {
-		t.Fatal("disable did not switch [aggregate_share].enabled off")
-	}
-}
-
-// TestCLITwinMiscRoutes covers routing import-benchmark, org
+// TestCLITwinMiscRoutes covers cloud job, routing import-benchmark, org
 // policy repair, org emit-managed-settings and service status/logs.
 func TestCLITwinMiscRoutes(t *testing.T) {
 	cfgPath := newTagCLIFixture(t)
+	// The routes' components are off by default in the developer edition;
+	// the fixture node turns them on, as a node using these pages has.
+	appendSelectionIfInactive(t, cfgPath, "cloud.intelligence", "proxy.routing", "integration.service")
 	f := miscTwinMux(t, cfgPath, nil)
 	cfg, err := config.Load(config.LoadOptions{GlobalPath: cfgPath})
 	if err != nil {
@@ -133,6 +55,9 @@ func TestCLITwinMiscRoutes(t *testing.T) {
 		status                   int
 		want                     []string
 	}{
+		// cloud job
+		{name: "cloud job local id", method: "GET", path: "/api/cloud/jobs/job_abc", status: 400, want: []string{"LOCAL outbox id"}},
+		{name: "cloud job no grant", method: "GET", path: "/api/cloud/jobs/cj-1", status: 409, want: []string{"no live consent grant"}},
 		// routing import-benchmark
 		{name: "benchmark without token", method: "POST", path: "/api/routing/benchmark/check", body: string(benchBody), noToken: true, status: 403},
 		{name: "benchmark empty", method: "POST", path: "/api/routing/benchmark/check", body: `{"name":"x"}`, status: 400},
@@ -182,10 +107,27 @@ func TestCLITwinServiceRoutes(t *testing.T) {
 	launchdAvailable = func() bool { return false }
 
 	systemdAvailable = func() bool { return false }
+	// No service manager is a normal state: the status read answers 200
+	// with available=false and the reason (v1.49.2 N5), never a 409 a
+	// browser logs as an error; the click-only logs read keeps the 409.
 	rr := httptest.NewRecorder()
 	serviceStatusHandler(rr, httptest.NewRequest("GET", "/api/service/status", nil))
-	if rr.Code != 409 || !strings.Contains(rr.Body.String(), "no_service_manager") {
+	var view map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &view); rr.Code != 200 || err != nil {
 		t.Fatalf("no systemd: %d %s", rr.Code, rr.Body.String())
+	}
+	if view["available"] != false || view["code"] != "no_service_manager" || !strings.Contains(fmt.Sprint(view["reason"]), "no supported service manager") {
+		t.Fatalf("no systemd: want available=false with the reason, got %s", rr.Body.String())
+	}
+	// A capture keeps the verb's fields flat beside available=true.
+	b, _ := json.Marshal(serviceStatusView{serviceCapture: serviceCapture{Command: "systemctl --user status x", Output: "ok", ExitCode: 3}, Available: true})
+	if got := string(b); got != `{"command":"systemctl --user status x","output":"ok","exit_code":3,"available":true}` {
+		t.Errorf("status shape: %s", got)
+	}
+	rr = httptest.NewRecorder()
+	serviceLogsHandler(rr, httptest.NewRequest("GET", "/api/service/logs", nil))
+	if rr.Code != 409 || !strings.Contains(rr.Body.String(), "no_service_manager") {
+		t.Fatalf("no systemd logs: %d %s", rr.Code, rr.Body.String())
 	}
 
 	systemdAvailable = func() bool { return true }

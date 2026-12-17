@@ -66,14 +66,14 @@ func BenefitText(kind TurnKind, original, selected string, b BenefitBreakdown) s
 		fmt.Fprintf(&sb, "keep %s", selected)
 	}
 	if b.NetUSD < 0 {
-		// no-bare-usd:allow (observer_planner fork; not yet masked under the token display, see CONTINUATION.md)
+		// no-bare-usd:allow (rendered only by `observer routing savings`, which the costtext writer masks under the token display)
 		fmt.Fprintf(&sb, ": -$%.2f/prompt", -b.NetUSD)
 	} else {
-		// no-bare-usd:allow (observer_planner fork; not yet masked under the token display, see CONTINUATION.md)
+		// no-bare-usd:allow (rendered only by `observer routing savings`, which the costtext writer masks under the token display)
 		fmt.Fprintf(&sb, ": $%.2f/prompt", b.NetUSD)
 	}
 	if b.CacheForfeit > 0 {
-		// no-bare-usd:allow (observer_planner fork; not yet masked under the token display, see CONTINUATION.md)
+		// no-bare-usd:allow (rendered only by `observer routing savings`, which the costtext writer masks under the token display)
 		fmt.Fprintf(&sb, ", forfeits $%.2f warm prefix", b.CacheForfeit)
 	}
 	sb.WriteString(", ")

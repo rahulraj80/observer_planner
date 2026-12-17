@@ -143,24 +143,23 @@ from ._approvals import (
     request_approval,
     wait_for_approval,
 )
-
-# SDK sandbox: run code in a sandbox on the machine's SandHold node (sdk/contract/sandbox-cases.json).
+# Sandboxes for your app (beta): run code in a sandbox through this machine's
+# Observer node (sdk/contract/sandbox-cases.json).
 from ._sandbox import (
-    APP_TOKEN_ENV,
+    SANDBOX_APP_TOKEN_ENV,
     SANDBOX_SCOPE,
-    Box,
-    BoxInfo,
-    FileContent,
-    RunEvent,
-    RunResult,
-    RunStream,
+    SandboxBox,
+    SandboxBoxInfo,
     SandboxClient,
     SandboxError,
-    request_app_token,
+    SandboxFileContent,
+    SandboxRunEvent,
+    SandboxRunResult,
+    SandboxRunStream,
     sandbox,
 )
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 __all__ = [
     "init",
@@ -278,20 +277,6 @@ __all__ = [
 
 # W2-RUN: runs, usage limits, tool guards and pre-send token counting.
 __all__ += [
-    "APP_TOKEN_ENV",
-    "SANDBOX_SCOPE",
-    "Box",
-    "BoxInfo",
-    "FileContent",
-    "RunEvent",
-    "RunResult",
-    "RunStream",
-    "SandboxClient",
-    "SandboxError",
-    "request_app_token",
-    "sandbox",
-]
-__all__ += [
     "run_headers",
     "run_start_body",
     "UsageLimits",
@@ -311,6 +296,21 @@ __all__ += [
     "ToolRetry",
     "count_tokens",
     "count_request_tokens",
+]
+
+# Sandboxes for your app (beta).
+__all__ += [
+    "SANDBOX_APP_TOKEN_ENV",
+    "SANDBOX_SCOPE",
+    "SandboxBox",
+    "SandboxBoxInfo",
+    "SandboxClient",
+    "SandboxError",
+    "SandboxFileContent",
+    "SandboxRunEvent",
+    "SandboxRunResult",
+    "SandboxRunStream",
+    "sandbox",
 ]
 
 # W3-APPROVALS: app approvals (park a tool call for a person, wait, redeem once).

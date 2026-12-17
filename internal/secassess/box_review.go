@@ -6,14 +6,14 @@ import (
 	"strings"
 )
 
-// box_review.go is the pure core of the model-generated code review lane (W3 of
-// the sandbox build, survey phase 5): a step of the box assessment in which a
+// box_review.go is the pure core of the model-generated code review lane: a step of the box assessment in which a
 // model reads a bounded selection of the project's files and writes a review.
 //
 // What it is, in one place.
 //
-//   - The review runs in its own box, the review box: a Vault box (Sealed on the
-//     person's tick) made from a profile that links ONE secret, the provider's
+//   - The review runs in its own box, the review box: a box that meets the
+//     isolation floor (box_min_isolation, read back before anything is sent)
+//     made from a profile that links ONE secret, the provider's
 //     model key, bound to the provider's host. The box never sees the key: its
 //     environment holds a placeholder and the node's egress gateway swaps in the
 //     real value for requests to that host only. The scan, run and fetch boxes
@@ -37,14 +37,9 @@ import (
 // The review step.
 const (
 	// BoxReview: a model's review of a bounded selection of the files, in the review
-	// box.
+	// box (its profile links the model key; it holds the request and nothing of the
+	// project's code runs in it). BoxInReviewBox and BoxTrustModel are in box.go.
 	BoxReview BoxStep = "review"
-	// BoxInReviewBox: the review box (its profile links the model key; it holds the
-	// request and nothing of the project's code runs in it).
-	BoxInReviewBox BoxWhere = "review_box"
-	// BoxTrustModel: a model wrote it. It is an opinion from a program that can be
-	// wrong and that read untrusted text; nothing here takes its word for a verdict.
-	BoxTrustModel BoxTrust = "model"
 	// BoxStatusReviewed: the model answered and the daemon kept its answer, cleaned
 	// and checked against the files it was shown. It says nothing about the code
 	// being free of weaknesses.
@@ -57,19 +52,25 @@ const (
 	BoxReviewMinutes = 10
 	// BoxReviewProfilePrefix starts the name of a review profile: one per provider.
 	BoxReviewProfilePrefix = "assess-review-"
-	// BoxPlaceholderPrefix is what the node puts in a box's environment for a secret
-	// bound to hosts. A key that does not start with it is a plain secret, whose real
-	// value the box would hold, and the step does not run.
-	BoxPlaceholderPrefix = "sandhold-ph-"
 	// BoxReviewMaxBytes is the most file text one review sends, BoxReviewMaxFileBytes
 	// the most of one file, BoxReviewMaxFiles the most files.
 	BoxReviewMaxBytes     = 160 << 10
 	BoxReviewMaxFileBytes = 24 << 10
 	BoxReviewMaxFiles     = 60
 	// BoxReviewMaxComments is the most comments kept; BoxReviewMaxReplyTokens the
-	// reply cap asked of the model.
+	// reply cap asked of the model. The cap also covers a model's hidden reasoning, so
+	// it leaves room for a model that thinks to finish and then answer (the answer
+	// itself is small: at most BoxReviewMaxComments short comments and a summary). A
+	// cap of 3000 was spent whole on reasoning and left the answer empty. 16000 is
+	// inside what every model the provider table names accepts (the NVIDIA catalog
+	// takes up to 32768 for Nemotron 3 Ultra and 3.5 Lightning, 131072 for 3.5 Super).
+	// The prompt (up to BoxReviewMaxBytes of text, about 57000 tokens) plus this cap
+	// must also fit the model's context window. If a provider ever takes less, give
+	// its table row its own limit; do not lower this number for all. The plan's cost
+	// sentence, the dashboard's dollar ceiling and the reply-limit check
+	// (emptyAnswerReason) all read this value.
 	BoxReviewMaxComments    = 30
-	BoxReviewMaxReplyTokens = 3000
+	BoxReviewMaxReplyTokens = 16000
 )
 
 // BoxReviewModel is a model a provider offers, as a suggestion: a person may type
@@ -98,11 +99,18 @@ type BoxReviewProvider struct {
 	// model answers only the client the provider ships (a plain request is refused),
 	// so a review box cannot call it: the plan says so.
 	Free bool
+	// ThinkingOff marks a provider whose models think by default and take a request
+	// field that turns it off (the NVIDIA catalog's Nemotron models). On the review's
+	// large prompt such a model can spend the whole reply cap reasoning and write no
+	// answer, so the review asks for no thinking. It is set per provider and never
+	// guessed from a model name: another host may reject the field as unknown. The
+	// request's own wire name is the caller's (internal/llmwire), not this table's.
+	ThinkingOff bool
 }
 
 var boxReviewProviders = []BoxReviewProvider{
 	{ //nolint:gosec // G101: the name of a secret, not a value
-		ID: "nvidia", Title: "NVIDIA API catalog", Host: "integrate.api.nvidia.com", Base: "/v1", Secret: "NVIDIA_API_KEY",
+		ID: "nvidia", Title: "NVIDIA API catalog", Host: "integrate.api.nvidia.com", Base: "/v1", Secret: "NVIDIA_API_KEY", ThinkingOff: true,
 		Models: []BoxReviewModel{
 			{ID: "nvidia/nemotron-3-ultra-550b-a55b", Label: "Nemotron 3 Ultra"},
 			{ID: "nvidia/nemotron-3.5-super-vl-120b-a12b", Label: "Nemotron 3.5 Super"},
@@ -160,6 +168,9 @@ var (
 	boxSecretVar = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 	boxHostName  = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$`)
 	boxURLPath   = regexp.MustCompile(`^/[A-Za-z0-9._~/-]{0,100}$`)
+	// boxPlaceholderPrefix is the shape of the prefix a sandbox gives a bound secret's
+	// placeholder: plain characters a shell pattern takes literally.
+	boxPlaceholderPrefix = regexp.MustCompile(`^[A-Za-z0-9._-]{1,40}$`)
 )
 
 // BoxReviewChoice is a model a request names: its provider row and the model id.
@@ -197,19 +208,20 @@ func (c BoxReviewChoice) Free() bool {
 }
 
 // BoxReviewScript is the one program the review box runs: it checks that the key
-// variable holds the node's placeholder (and not a real key), posts request.json to
+// variable holds the sandbox's placeholder (the prefix it puts in a box's
+// environment for a secret it keeps bound to a host, and not a real key), posts request.json to
 // the provider's host with the variable as the bearer token, writes the answer to
 // response.json and prints one line with the HTTP status and curl's exit status. It
 // prints no body and never the variable's value. The second result is false when a
-// name or path is not one a script may carry.
-func BoxReviewScript(host, path, secretVar string) (string, bool) {
-	if !boxHostName.MatchString(host) || !boxURLPath.MatchString(path) || !boxSecretVar.MatchString(secretVar) {
+// name, path or prefix is not one a script may carry.
+func BoxReviewScript(host, path, secretVar, placeholderPrefix string) (string, bool) {
+	if !boxHostName.MatchString(host) || !boxURLPath.MatchString(path) || !boxSecretVar.MatchString(secretVar) || !boxPlaceholderPrefix.MatchString(placeholderPrefix) {
 		return "", false
 	}
 	v := "${" + secretVar + "-}"
 	return `cd "$1" || exit 125
 case "` + v + `" in
-  ` + BoxPlaceholderPrefix + `*) ;;
+  ` + placeholderPrefix + `*) ;;
   '') echo "observer-review key=absent"; exit 126;;
   *) echo "observer-review key=not_placeholder"; exit 127;;
 esac
@@ -303,6 +315,9 @@ type BoxReviewCost struct {
 	// reported none, as when a call was refused).
 	PromptTokens     int64 `json:"prompt_tokens,omitempty"`
 	CompletionTokens int64 `json:"completion_tokens,omitempty"`
+	// ReasoningTokens is the part of CompletionTokens the provider says the model
+	// spent reasoning (0 when it did not say).
+	ReasoningTokens int64 `json:"reasoning_tokens,omitempty"`
 	// Priced says USD is a figure from Observer's price table; it is false for a
 	// model the table does not know, and no figure is then made up.
 	Priced bool    `json:"priced,omitempty"`
@@ -366,9 +381,9 @@ func BoxReviewPlanCost(c BoxReviewChoice, inputBytes int64, priced bool, perMill
 
 // BoxReviewFact is what the node says about a provider's key and review profile.
 type BoxReviewFact struct {
-	// SecretExists says the org has a secret under the provider's name; SecretBound
-	// says the box sees a placeholder for it; SecretHosts are the hosts it is bound
-	// to.
+	// SecretExists says the sandbox holds a secret under the provider's name;
+	// SecretBound says the box sees a placeholder for it; SecretHosts are the hosts it
+	// is bound to.
 	SecretExists bool
 	SecretBound  bool
 	SecretHosts  []string
@@ -377,6 +392,9 @@ type BoxReviewFact struct {
 	Profile BoxProfileFact
 	Linked  []string
 }
+
+// boxRefusal is a gate rule's refusal, the sentence and the code under the rule's id.
+type boxRefusal struct{ Rule, Code, Reason string }
 
 // The refusal codes of the review's rules.
 const (
@@ -391,58 +409,59 @@ const (
 	BoxRefusalReviewConfirm      = "box_review_needs_confirm"
 )
 
-// BoxReviewGate is what the rules B14 to B16 decided: the choice and the names the
+// BoxReviewGate is what the rules B14 and B15 decided: the choice and the names the
 // run uses.
 type BoxReviewGate struct {
 	Choice  BoxReviewChoice
 	Profile string
 }
 
-// boxCheckReview is rules B14 to B16, read when the review step will run:
+// boxCheckReview is rules B14 and B15, read when the review step will run:
 //
 //	B14 a model is named and is a known provider's: a free model that only the
 //	    provider's own client can call is refused with a sentence
-//	B15 the model's key is an org secret bound to the model's host (a plain secret
-//	    would put the real key in the box; one bound elsewhere would not be swapped
-//	    for this host)
-//	B16 the provider's review profile exists, links that one secret and nothing
-//	    else, reaches the model's host and is not open
+//	B15 the model's key is a secret bound to the model's host (a plain secret would
+//	    put the real key in the box; one bound elsewhere would not be swapped for
+//	    this host), and the provider's review profile exists, links that one secret
+//	    and nothing else, reaches the model's host and is not open
 //
-// B17 (the person's tick that the selected files go to the host) is read with the
-// launch's other ticks, in boxCheckLaunch.
-func boxCheckReview(f BoxFacts, req BoxRequest) (BoxReviewGate, *BoxGate) {
-	refuse := func(rule, code, reason string) (BoxReviewGate, *BoxGate) {
-		g := boxRefuse(rule, code, reason, req)
-		return BoxReviewGate{}, &g
+// The person's tick that the selected files go to the host is read with the launch's
+// other ticks (rule B16).
+func boxCheckReview(sf BoxSetupFacts, req BoxRequest) (BoxReviewGate, *boxRefusal) {
+	refuse := func(rule, code, reason string) (BoxReviewGate, *boxRefusal) {
+		return BoxReviewGate{}, &boxRefusal{Rule: rule, Code: code, Reason: reason}
 	}
 	choice, code := BoxParseReviewModel(req.ReviewModel)
 	switch code {
 	case BoxRefusalReviewNoModel:
-		return refuse("B14", code, "Pick the model for the review: a provider and a model id, such as nvidia:nvidia/nemotron-3.5-lightning-30b-a3b. The model's key must be a SandHold secret bound to the provider's host.")
+		return refuse("B14", code, "Pick the model for the review: a provider and a model id, such as nvidia:nvidia/nemotron-3.5-lightning-30b-a3b. The model's key must be a secret held by the sandbox and bound to the provider's host.")
 	case BoxRefusalReviewBadModel:
 		return refuse("B14", code, "That is not a model Observer can send a review to. Write it as provider:model with one of the providers listed in the plan; the model id uses letters, digits and . _ : / + - only.")
 	}
 	p := choice.Provider
 	if p.Free {
-		return refuse("B14", BoxRefusalReviewUnsupported, p.Title+" answer only the client the provider ships, and a request made from a box is refused, so a review box cannot call them. Pick a model that needs a key, bound to its host in a SandHold secret.")
+		return refuse("B14", BoxRefusalReviewUnsupported, p.Title+" answer only the client the provider ships, and a request made from a box is refused, so a review box cannot call them. Pick a model that needs a key, bound to its host in a secret the sandbox holds.")
 	}
-	rf, known := f.Review[p.ID]
+	if sf.ReviewErr != "" {
+		return refuse("B15", BoxRefusalSetupUnreadable, "The sandbox's secrets could not be read, so the plan cannot tell whether the key for "+p.Title+" is there: "+CleanText(sf.ReviewErr, 200))
+	}
+	rf, known := sf.Review[p.ID]
 	switch {
 	case !known || !rf.SecretExists:
-		return refuse("B15", BoxRefusalReviewKeyMissing, "The node has no secret named "+p.Secret+". Add it in the SandHold portal (Secrets) with the value of your "+p.Title+" key, bound to "+p.Host+", then plan again.")
+		return refuse("B15", BoxRefusalReviewKeyMissing, "The sandbox has no secret named "+p.Secret+". Add it in the sandbox provider's portal (Secrets) with the value of your "+p.Title+" key, bound to "+p.Host+", then plan again.")
 	case !rf.SecretBound:
 		return refuse("B15", BoxRefusalReviewKeyPlain, "The secret "+p.Secret+" is a plain secret: a box that links it would hold the real key. Set it again bound to "+p.Host+", so the box sees only a placeholder.")
 	case !boxHostIn(rf.SecretHosts, p.Host):
-		return refuse("B15", BoxRefusalReviewKeyHosts, "The secret "+p.Secret+" is bound to "+boxJoin(rf.SecretHosts)+", not to "+p.Host+", so the node would not put the key in for requests to "+p.Host+". Set it again bound to "+p.Host+".")
+		return refuse("B15", BoxRefusalReviewKeyHosts, "The secret "+p.Secret+" is bound to "+boxJoin(rf.SecretHosts)+", not to "+p.Host+", so the sandbox would not put the key in for requests to "+p.Host+". Set it again bound to "+p.Host+".")
 	}
 	name := BoxReviewProfileName(p.ID)
 	switch {
 	case !rf.Profile.Exists:
-		return refuse("B16", BoxRefusalReviewProfile, "The sandbox profile \""+name+"\" does not exist on the node yet. Create it from this plan (it links "+p.Secret+" and reaches only "+p.Host+"), then plan again.")
+		return refuse("B15", BoxRefusalReviewProfile, "The sandbox profile \""+name+"\" does not exist yet. Create it from this plan (it links "+p.Secret+" and reaches only "+p.Host+"), then plan again.")
 	case len(rf.Linked) != 1 || rf.Linked[0] != p.Secret:
-		return refuse("B16", BoxRefusalReviewProfileWrong, "The sandbox profile \""+name+"\" must link "+p.Secret+" and no other secret; it links "+boxLinked(rf.Linked)+". Fix it (Terminals, Sandboxes, Profiles), then plan again.")
+		return refuse("B15", BoxRefusalReviewProfileWrong, "The sandbox profile \""+name+"\" must link "+p.Secret+" and no other secret; it links "+boxLinked(rf.Linked)+". Fix it (Terminals, Sandboxes, Profiles), then plan again.")
 	case rf.Profile.Network == "open" || !boxHostIn(rf.Profile.Hosts, p.Host) || len(rf.Profile.Hosts) != 1:
-		return refuse("B16", BoxRefusalReviewProfileWrong, "The sandbox profile \""+name+"\" must reach only "+p.Host+"; a box from it reaches "+boxReach(rf.Profile)+". Fix it (Terminals, Sandboxes, Profiles), then plan again.")
+		return refuse("B15", BoxRefusalReviewProfileWrong, "The sandbox profile \""+name+"\" must reach only "+p.Host+"; a box from it reaches "+boxReach(rf.Profile)+". Fix it (Terminals, Sandboxes, Profiles), then plan again.")
 	}
 	return BoxReviewGate{Choice: choice, Profile: name}, nil
 }
@@ -469,7 +488,7 @@ func boxReach(p BoxProfileFact) string {
 }
 
 // BoxReviewProfileSpec is the review profile Observer offers for a provider: a
-// Vault box that reaches the provider's host and links the provider's secret,
+// profile that reaches the provider's host and links the provider's secret,
 // nothing else (no package, no other host).
 func BoxReviewProfileSpec(p BoxReviewProvider) (BoxProfileSpec, bool) {
 	if p.Free || p.Secret == "" {

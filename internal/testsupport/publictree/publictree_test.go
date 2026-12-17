@@ -64,3 +64,35 @@ func TestSkipAt(t *testing.T) {
 		t.Error("SkipAt skipped on a tree with the marker")
 	}
 }
+
+func TestSkipWithoutAt(t *testing.T) {
+	mk := func(t *testing.T, rels ...string) string {
+		t.Helper()
+		root := t.TempDir()
+		for _, rel := range rels {
+			if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(rel)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return root
+	}
+	for _, tc := range []struct {
+		name string
+		root string
+		skip bool
+	}{
+		{"public tree without the path", mk(t), true},
+		{"public tree with the path", mk(t, "cmd/observer-cloud"), false},
+		{"private tree without the path", mk(t, Marker), false},
+		{"private tree with the path", mk(t, Marker, "cmd/observer-cloud"), false},
+	} {
+		ran := false
+		t.Run(tc.name, func(t *testing.T) {
+			SkipWithoutAt(t, tc.root, "cmd/observer-cloud")
+			ran = true
+		})
+		if ran == tc.skip {
+			t.Errorf("%s: ran = %v, want skip = %v", tc.name, ran, tc.skip)
+		}
+	}
+}

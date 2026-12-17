@@ -6,24 +6,26 @@
 // view-token create`) and opens the server's page with the token in the URL
 // fragment, which the browser never sends to the server. The list and Revoke
 // are the twins of `view-token ls` and `view-token revoke`.
+//
+// The card mounts this panel only while usage telemetry is on, and the panel
+// asks the daemon for nothing until the person clicks (TEL-1): listing the
+// tokens talks to the telemetry server, so opening Settings never does.
 
 import { useState } from "react";
 import { BarChart3, ExternalLink } from "lucide-react";
 import { Button, ConfirmButton, Icon, Pill, SegmentedControl } from "@/components/primitives";
 import { useApi } from "@/lib/useApi";
 import { fmtRelative } from "@/lib/format";
-import {
-  TELEMETRY_VIEW_PATH,
-  endpointHost,
-  telemetryPost,
-  type TelemetryViewMinted,
-  type TelemetryViewState,
-} from "@/lib/telemetryApi";
+import { TELEMETRY_VIEW_PATH, endpointHost, type TelemetryViewMinted, type TelemetryViewState } from "@/lib/telemetryApi";
+import { telemetryPost } from "@/lib/telemetryWrite";
 
 type Line = { tone: "success" | "danger" | "warn"; text: string } | null;
 
 export function TelemetryViewTokens({ readOnly }: { readOnly: boolean }) {
-  const st = useApi<TelemetryViewState>(TELEMETRY_VIEW_PATH, undefined, [], { retainErrorOnRefresh: true });
+  // listed: the person asked to see the tokens (or made one); only then is
+  // the list fetched.
+  const [listed, setListed] = useState(false);
+  const st = useApi<TelemetryViewState>(listed ? TELEMETRY_VIEW_PATH : null, undefined, [listed], { retainErrorOnRefresh: true });
   const [scope, setScope] = useState<"install" | "group">("install");
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState<Line>(null);
@@ -57,7 +59,8 @@ export function TelemetryViewTokens({ readOnly }: { readOnly: boolean }) {
       setLine({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
-      st.reload();
+      if (listed) st.reload();
+      else setListed(true);
     }
   };
 
@@ -83,16 +86,16 @@ export function TelemetryViewTokens({ readOnly }: { readOnly: boolean }) {
         <Icon icon={BarChart3} size="xs" />
         See your own telemetry
       </div>
-      {st.loading && !v ? (
+      {listed && st.loading && !v ? (
         <p className="text-fg-3">Checking…</p>
-      ) : st.error && !v ? (
+      ) : listed && st.error && !v ? (
         <p className="text-danger">{st.error.message}</p>
       ) : v && !v.supported ? (
         <p className="text-fg-3">{v.reason}</p>
-      ) : v ? (
+      ) : v || !listed ? (
         <>
           <p className="text-fg-3">
-            Open a page on {endpointHost(v.endpoint)} with your own usage telemetry: your machines, models and tools,
+            Open a page on {v ? endpointHost(v.endpoint) : "the telemetry server"} with your own usage telemetry: your machines, models and tools,
             errors, your raw events, and reports you can export. It uses a read-only token this machine makes; it shows
             only your telemetry and expires after a day.
           </p>
@@ -109,6 +112,11 @@ export function TelemetryViewTokens({ readOnly }: { readOnly: boolean }) {
             <Button size="sm" variant="primary" iconRight={ExternalLink} loading={busy} disabled={busy || readOnly} onClick={() => void open()}>
               Open my telemetry
             </Button>
+            {!listed && (
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setListed(true)} data-testid="telemetry-view-list">
+                Show my view tokens
+              </Button>
+            )}
             {live.length > 1 && (
               <ConfirmButton
                 size="sm"
@@ -133,7 +141,7 @@ export function TelemetryViewTokens({ readOnly }: { readOnly: boolean }) {
               Open my telemetry <Icon icon={ExternalLink} size={11} />
             </a>
           )}
-          {v.tokens.length > 0 && (
+          {v && v.tokens.length > 0 && (
             <div className="overflow-x-auto">
               <table className="w-full text-[11px]" data-testid="telemetry-view-tokens">
                 <thead className="text-fg-3">

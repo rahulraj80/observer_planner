@@ -87,11 +87,6 @@ func (env cliTwinEnv) depsCheckHandler(w http.ResponseWriter, r *http.Request) {
 	cliTwinOK(w, depsCheckCommand(r.Context(), resolved, command, wd))
 }
 
-// cliTwinDirBody is the body of a verb whose argument is a directory.
-type cliTwinDirBody struct {
-	Dir string `json:"dir"`
-}
-
 func (env cliTwinEnv) depsImportHandler(w http.ResponseWriter, r *http.Request) {
 	var body cliTwinDirBody
 	if !cliTwinWrite(w, r, &body) {

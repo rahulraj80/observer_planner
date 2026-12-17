@@ -46,7 +46,7 @@ $(error Makefile.private is missing on the private tree — restore it; \
 endif
 endif
 
-all: fmt vet lint test build
+all: fmt vet lint test verify-telemetry-contract build
 
 build: build-observer build-antigravity-bridge $(PRIVATE_BUILD_TARGETS)
 
@@ -163,6 +163,27 @@ fmt:
 vet:
 	$(GO) vet ./...
 
+# Telemetry-contract golden gate (telemetry rail W1, plan §D1): regenerates
+# the W1 contract artifacts into a temp dir and diffs against the committed
+# copies in internal/telemetry/contract/golden/. Any drift in the envelope /
+# event schema / vocabularies / tier matrix fails the gate. The artifacts are
+# BYTE-IDENTICAL to observer_reporter's contract/golden/ (the server repo
+# runs the same check from its own generator) — edit both generators in
+# lockstep, then refresh both golden/ dirs from one run.
+verify-telemetry-contract:
+	@tmp=$$(mktemp -d); \
+	python3 internal/telemetry/contract/golden_gen.py $$tmp >/dev/null; \
+	fail=0; \
+	for f in contract.json sample_batch.json.gz sample_batch_invalid.json.gz; do \
+		if ! cmp -s internal/telemetry/contract/golden/$$f $$tmp/$$f; then \
+			echo "CONTRACT DRIFT: $$f differs from committed golden"; \
+			fail=1; \
+		fi; \
+	done; \
+	rm -rf $$tmp; \
+	if [ $$fail -ne 0 ]; then exit 1; fi; \
+	echo "telemetry contract v$(shell grep -o '"contract_version": "[^"]*"' internal/telemetry/contract/golden/contract.json | cut -d'"' -f4): golden artifacts match"
+
 tidy:
 	$(GO) mod tidy
 
@@ -190,14 +211,17 @@ DISTRO_GOARCH ?= $(shell $(GO) env GOARCH)
 components-build:
 	$(GO) run ./cmd/sbo-components gen-docs
 
-# Fork change: the public snapshot lacks docs/components.md (superbasedapp/observer
-# ships a partial docs/), so with no reference there only the catalog is checked,
-# against a reference generated under $(BUILD_DIR).
+# docs/components.md is private-only, so the public snapshot lacks it: there
+# only the catalog is checked, against a reference generated under $(BUILD_DIR).
+# The recipe is silent (@) so the public branch can say why it differs; each
+# branch prints the command it runs, as the target did before (review NIT 6).
 verify-components:
 	@if [ -f docs/components.md ]; then \
+		echo "$(GO) run ./cmd/sbo-components check"; \
 		$(GO) run ./cmd/sbo-components check; \
 	else \
 		echo "verify-components: docs/components.md is absent (the public snapshot lacks it); checking the catalog only"; \
+		echo "$(GO) run ./cmd/sbo-components gen-docs -o $(BUILD_DIR)/components.md && $(GO) run ./cmd/sbo-components check -o $(BUILD_DIR)/components.md"; \
 		mkdir -p $(BUILD_DIR) && \
 		$(GO) run ./cmd/sbo-components gen-docs -o $(BUILD_DIR)/components.md && \
 		$(GO) run ./cmd/sbo-components check -o $(BUILD_DIR)/components.md; \
@@ -459,21 +483,3 @@ reasoning-migration-build:
 # working tree.
 verify-reasoning-migration:
 	@scripts/verify-reasoning-migration.sh
-
-# Drift gate for the telemetry contract mirror under internal/telemetry/contract/.
-# Regenerates the golden artifacts with golden_gen.py into a temp dir and diffs
-# against the committed copies. Mirrors the reporterd verify-telemetry-contract
-# discipline so the same artifact shape is pinned in this repo too.
-verify-telemetry-contract:
-	@tmp=$$(mktemp -d); \
-	python3 internal/telemetry/contract/golden_gen.py $$tmp >/dev/null; \
-	fail=0; \
-	for f in contract.json sample_batch.json.gz sample_batch_invalid.json.gz; do \
-		if ! cmp -s internal/telemetry/contract/golden/$$f $$tmp/$$f; then \
-			echo "CONTRACT DRIFT: $$f differs from committed golden"; \
-			fail=1; \
-		fi; \
-	done; \
-	rm -rf $$tmp; \
-	if [ $$fail -ne 0 ]; then exit 1; fi; \
-	grep -m1 '"contract_version"' internal/telemetry/contract/golden/contract.json | cut -d'"' -f4 | xargs -I{} echo "telemetry contract {}: golden artifacts match"

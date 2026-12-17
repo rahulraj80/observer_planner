@@ -3,161 +3,73 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"io"
-	"log/slog"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"net/netip"
 	"strings"
-	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
 	"github.com/marmutapp/superbased-observer/internal/keystore"
 	"github.com/marmutapp/superbased-observer/internal/sandboxremote/sandhold"
 )
 
-// sandbox_sandhold_dashboard_test.go pins the Terminals > Sandboxes tab's
-// SandHold routes against a fake node: the place view reads local facts
-// only and never carries the key; the advisor sends the key only to the
-// node, in its header; a node refusal comes back in its words; a node that
-// echoes the key gets it scrubbed; nothing works without a connection or
-// (for the POST) the confirm token; and every route is owner-local.
-
-// sandholdDashEnv gives the routes a temporary home (the observer dir is
-// ~/.observer), a file keystore in it, no SANDHOLD_* variables, and a
-// connection to a fake node made through the real connect command. It
-// returns the node's request log and its address.
-func sandholdDashEnv(t *testing.T, adviseRefusal bool) (*[]string, string) {
+// sandholdConnectEnv gives the connect routes a temporary home, a file
+// keystore, no SANDHOLD_* variables, a fresh daemon sign-in, and a sleep the
+// test releases one poll at a time.
+func sandholdConnectEnv(t *testing.T) (release chan struct{}, obs string) {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	t.Setenv("HOME", t.TempDir())
 	obs, err := hostedObserverDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	savedKS, savedEnv, savedActive := sandholdKeystoreOpen, sandholdLookupEnv, sandholdComponentActive
+	savedKS, savedEnv, savedActive, savedDeps, savedFlow := sandholdKeystoreOpen, sandholdLookupEnv, sandholdComponentActive, sandholdDashDeps, sandholdFlow
 	sandholdKeystoreOpen = func(observerDir string) keystore.Store {
 		return keystore.NewFileStore(sandhold.KeystoreService, hostedCredDir(observerDir))
 	}
 	sandholdLookupEnv = func(string) (string, bool) { return "", false }
 	sandholdComponentActive = func(string) bool { return true }
+	sandholdFlow = &sandholdFlows{}
+	release = make(chan struct{}, 16)
+	sandholdDashDeps = func(string) (sandholdDeps, error) {
+		return sandholdDeps{
+			observerDir: obs,
+			sleep: func(ctx context.Context, _ time.Duration) error {
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+			now:       func() time.Time { return time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC) },
+			hostname:  func() (string, error) { return "devbox", nil },
+			lookupEnv: func(string) (string, bool) { return "", false },
+		}, nil
+	}
 	t.Cleanup(func() {
-		sandholdKeystoreOpen, sandholdLookupEnv, sandholdComponentActive = savedKS, savedEnv, savedActive
+		sandholdFlow.stop()
+		sandholdKeystoreOpen, sandholdLookupEnv, sandholdComponentActive, sandholdDashDeps, sandholdFlow = savedKS, savedEnv, savedActive, savedDeps, savedFlow
 	})
-
-	f := newSandholdFakeNode(t, "key_1", "")
-	var calls []string
-	q := loadContractAnswer(t, "advise-questions")
-	a := loadContractAnswer(t, "advise")
-	// The advisor's two calls on the same fake node, through a front that
-	// records each call and its key header.
-	front := http.NewServeMux()
-	front.HandleFunc("/v1/advise", func(w http.ResponseWriter, r *http.Request) {
-		calls = append(calls, r.Method+" "+r.URL.Path+" key="+boolWord(r.Header.Get("X-API-Key") == sandholdTestKey)+" query="+r.URL.RawQuery)
-		if r.Header.Get("X-API-Key") != sandholdTestKey {
-			sandholdWriteJSON(w, 401, map[string]string{"error": "no valid credential", "fix": "sign in again"})
-			return
-		}
-		switch {
-		case r.Method == http.MethodGet:
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(q)
-		case adviseRefusal:
-			// A node that names the key it was sent in its refusal.
-			sandholdWriteJSON(w, 400, map[string]string{"error": "trust \"maybe\" is not one of the answers (key " + r.Header.Get("X-API-Key") + ")", "fix": "say how much you trust the code: own, generated or unknown"})
-		default:
-			body, _ := io.ReadAll(r.Body)
-			calls = append(calls, "body "+string(body))
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(a)
-		}
-	})
-	plan := bytes.ReplaceAll(loadContractAnswer(t, "offer"), []byte("<time>"), []byte("2026-12-09T12:00:00Z"))
-	sandholdOfferCalls.Store(0)
-	front.HandleFunc("GET /v1/offer", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-API-Key") != sandholdTestKey {
-			sandholdWriteJSON(w, 401, map[string]string{"error": "no valid credential"})
-			return
-		}
-		sandholdOfferCalls.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(plan)
-	})
-	// Open in SandHold: the node's portal sign-in link, when a test gives
-	// one (else an older node's 404).
-	front.HandleFunc("POST /v1/portal/handoff", func(w http.ResponseWriter, r *http.Request) {
-		calls = append(calls, r.Method+" "+r.URL.Path+" key="+boolWord(r.Header.Get("X-API-Key") == sandholdTestKey))
-		if sandholdDashHandoff == nil {
-			http.NotFound(w, r)
-			return
-		}
-		sandholdDashHandoff(w, r)
-	})
-	front.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Everything else (the sign-in) goes to the fake node.
-		req, _ := http.NewRequestWithContext(r.Context(), r.Method, f.srv.URL+r.URL.RequestURI(), r.Body)
-		req.Header = r.Header.Clone()
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			w.WriteHeader(502)
-			return
-		}
-		defer res.Body.Close()
-		for k, v := range res.Header {
-			w.Header()[k] = v
-		}
-		w.WriteHeader(res.StatusCode)
-		_, _ = io.Copy(w, res.Body)
-	}))
-	srv := httptest.NewServer(front)
-	t.Cleanup(srv.Close)
-
-	deps, _ := sandholdTestDeps(t)
-	deps.observerDir = obs
-	sandholdKeystoreOpen = func(observerDir string) keystore.Store {
-		return keystore.NewFileStore(sandhold.KeystoreService, hostedCredDir(observerDir))
-	}
-	var out bytes.Buffer
-	if err := runSandholdConnect(context.Background(), &out, deps, srv.URL, true); err != nil {
-		t.Fatalf("connect: %v\n%s", err, out.String())
-	}
-	return &calls, srv.URL
+	return release, obs
 }
 
-// loadContractAnswer is one SandHold contract file's response body.
-func loadContractAnswer(t *testing.T, name string) []byte {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "..", "internal", "sandboxremote", "sandhold", "testdata", "contract", "customer", name+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var v struct {
-		Response json.RawMessage `json:"response"`
-	}
-	if err := json.Unmarshal(b, &v); err != nil {
-		t.Fatal(err)
-	}
-	return v.Response
-}
+const sandholdConnectToken = "abababababababababababababababababababababababababababababababab"
 
-func boolWord(b bool) string {
-	if b {
-		return "yes"
-	}
-	return "no"
-}
-
-// sandholdDashCall calls one of the routes and returns the status and body.
-func sandholdDashCall(t *testing.T, method, path, body, token string) (int, string) {
+// sandholdConnectCall calls a connect route with the confirm token (or
+// none), from a caller the resolver names.
+func sandholdConnectCall(t *testing.T, caller sandholdCaller, method, path, body string, confirm bool) (int, map[string]any, string) {
 	t.Helper()
 	var h http.HandlerFunc
-	for _, rt := range sandholdDashboardRoutes("", nil) {
-		if rt.Pattern == method+" "+path {
+	route, _, _ := strings.Cut(path, "?")
+	for _, rt := range sandholdDashboardRoutes("", caller) {
+		if rt.Pattern == method+" "+route {
 			h = rt.Handler
 		}
 	}
@@ -165,161 +77,207 @@ func sandholdDashCall(t *testing.T, method, path, body, token string) (int, stri
 		t.Fatalf("no route %s %s", method, path)
 	}
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	if body != "" {
+	if method == http.MethodPost {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if token != "" {
-		req.Header.Set(hostedConfirmHeader, token)
-		req.AddCookie(&http.Cookie{Name: hostedConfirmCookie, Value: token})
+	if confirm {
+		req.Header.Set(hostedConfirmHeader, sandholdConnectToken)
+		req.AddCookie(&http.Cookie{Name: hostedConfirmCookie, Value: sandholdConnectToken})
 	}
 	w := httptest.NewRecorder()
 	h(w, req)
-	return w.Code, w.Body.String()
+	raw := w.Body.String()
+	if strings.Contains(raw, sandholdTestKey) {
+		t.Fatalf("%s %s answered with the key: %s", method, path, raw)
+	}
+	var m map[string]any
+	_ = json.Unmarshal([]byte(raw), &m)
+	return w.Code, m, raw
 }
 
-func TestSandholdDashboardPlaceAndAdvisor(t *testing.T) {
-	var logs bytes.Buffer
-	savedLog := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	t.Cleanup(func() { slog.SetDefault(savedLog) })
-
-	calls, node := sandholdDashEnv(t, false)
-
-	code, body := sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold", "", "")
-	if code != 200 {
-		t.Fatalf("place view %d %s", code, body)
+// sandholdWaitState polls the sign-in until it reaches state.
+func sandholdWaitState(t *testing.T, state string) sandholdFlowView {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if v := sandholdFlow.current(); v.State == state {
+			return v
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	var place sandholdPlaceView
-	if err := json.Unmarshal([]byte(body), &place); err != nil {
-		t.Fatal(err)
-	}
-	if !place.Connected || place.Node != node || place.User != "alice" || place.Org != "acme" || !place.ComponentActive || place.ConnectCommand != "observer sandbox connect" {
-		t.Errorf("place view %+v", place)
-	}
-	if len(place.Offers) != 2 || place.Offers[0].Title != "Shared" || place.Offers[1].Title != "Sealed" || len(place.Offers[0].Networks) == 0 {
-		t.Errorf("offers %+v, want Shared then Sealed with their networks", place.Offers)
-	}
-	if strings.Contains(body, "key_1") || place.ConfirmToken == "" {
-		t.Errorf("the view carries the key id or no confirm token: %s", body)
-	}
-	if len(*calls) != 0 {
-		t.Fatalf("the place view called the node: %v", *calls)
-	}
-
-	if code, _ := sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold/advise", "", ""); code != http.StatusForbidden || len(*calls) != 0 {
-		t.Fatalf("questions without the confirm token answered %d and called the node %v", code, *calls)
-	}
-	tok := strings.Repeat("ab", 32)
-	code, body = sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold/advise", "", tok)
-	if code != 200 || !strings.Contains(body, `"ask":"What will run in it?"`) || !strings.Contains(body, `"registry.npmjs.org"`) {
-		t.Fatalf("questions %d %s", code, body)
-	}
-
-	answers := `{"runs":"tests","trust":"generated","reach":{"packages":["pypi"],"hosts":["github.com"]}}`
-	if code, _ := sandholdDashCall(t, http.MethodPost, "/api/terminal/sandbox/sandhold/advise", answers, ""); code != http.StatusForbidden {
-		t.Fatalf("a POST without the confirm token answered %d", code)
-	}
-	if code, _ := sandholdDashCall(t, http.MethodPost, "/api/terminal/sandbox/sandhold/advise", `{"runs":"tests","extra":1}`, tok); code != http.StatusBadRequest {
-		t.Fatalf("an unknown field answered %d", code)
-	}
-	if code, _ := sandholdDashCall(t, http.MethodPost, "/api/terminal/sandbox/sandhold/advise", `{"runs":"a\u0007b","trust":"own","reach":{}}`, tok); code != http.StatusBadRequest {
-		t.Fatalf("a control character answered %d", code)
-	}
-	code, body = sandholdDashCall(t, http.MethodPost, "/api/terminal/sandbox/sandhold/advise", answers, tok)
-	if code != 200 {
-		t.Fatalf("advice %d %s", code, body)
-	}
-	var adv struct {
-		Node   string          `json:"node"`
-		Advice sandhold.Advice `json:"advice"`
-	}
-	if err := json.Unmarshal([]byte(body), &adv); err != nil {
-		t.Fatal(err)
-	}
-	if adv.Node != node || adv.Advice.Isolation != "shielded" || adv.Advice.Network != "limited" || len(adv.Advice.Why) != 3 || !strings.HasPrefix(adv.Advice.Command, "sandhold create") {
-		t.Errorf("advice %+v", adv)
-	}
-
-	want := []string{
-		"GET /v1/advise key=yes query=",
-		"POST /v1/advise key=yes query=",
-		`body {"runs":"tests","trust":"generated","reach":{"packages":["pypi"],"hosts":["github.com"]}}`,
-	}
-	if strings.Join(*calls, "\n") != strings.Join(want, "\n") {
-		t.Errorf("node calls:\n%s\nwant:\n%s", strings.Join(*calls, "\n"), strings.Join(want, "\n"))
-	}
-	if strings.Contains(logs.String(), sandholdTestKey) {
-		t.Errorf("the key reached the log:\n%s", logs.String())
-	}
+	t.Fatalf("the sign-in never reached %q (now %+v)", state, sandholdFlow.current())
+	return sandholdFlowView{}
 }
 
-func TestSandholdDashboardRefusalScrubsTheKey(t *testing.T) {
-	sandholdDashEnv(t, true)
-	tok := strings.Repeat("cd", 32)
-	code, body := sandholdDashCall(t, http.MethodPost, "/api/terminal/sandbox/sandhold/advise", `{"runs":"tests","trust":"maybe","reach":{}}`, tok)
-	if code != http.StatusUnprocessableEntity {
-		t.Fatalf("refusal %d %s", code, body)
+// TestSandholdConnectRouteIndividual is the card's Connect end to end: the
+// code and the page come back, the card polls while the person has not
+// approved, and the approval keeps the key (never shown) and connects.
+func TestSandholdConnectRouteIndividual(t *testing.T) {
+	release, _ := sandholdConnectEnv(t)
+	f := newSandholdFakeNode(t, "key_1", "authorization_pending", "")
+
+	code, m, raw := sandholdConnectCall(t, nil, http.MethodPost, "/api/terminal/sandbox/sandhold/connect", `{"node":"`+f.srv.URL+`"}`, true)
+	if code != http.StatusAccepted || m["state"] != sandholdFlowWaiting || m["user_code"] != "BCDF-GHJK" ||
+		m["page"] != f.srv.URL+"/app/#/device?code=BCDF-GHJK" || m["open_page"] != true || m["same_node"] != true {
+		t.Fatalf("start: %d %s", code, raw)
 	}
-	if strings.Contains(body, sandholdTestKey) {
-		t.Fatalf("the key reached the browser: %s", body)
+	if strings.Contains(raw, "dev-secret") {
+		t.Fatalf("the device code reached the browser: %s", raw)
 	}
-	if !strings.Contains(body, `not one of the answers (key [the key])`) || !strings.Contains(body, "own, generated or unknown") {
-		t.Errorf("the refusal is not in the node's words: %s", body)
+	// A reloaded page shows the code again.
+	_, place, raw := sandholdConnectCall(t, nil, http.MethodGet, "/api/terminal/sandbox/sandhold", "", true)
+	if cv, _ := place["connect"].(map[string]any); cv == nil || cv["user_code"] != "BCDF-GHJK" {
+		t.Fatalf("place while waiting: %s", raw)
+	}
+	// One poll: still pending.
+	release <- struct{}{}
+	code, m, raw = sandholdConnectCall(t, nil, http.MethodGet, "/api/terminal/sandbox/sandhold/connect", "", true)
+	if code != 200 || (m["state"] != sandholdFlowWaiting) {
+		t.Fatalf("state: %d %s", code, raw)
+	}
+	// A second Connect while this one waits is refused.
+	code, _, raw = sandholdConnectCall(t, nil, http.MethodPost, "/api/terminal/sandbox/sandhold/connect", `{}`, true)
+	if code != http.StatusConflict || !strings.Contains(raw, "already running") {
+		t.Fatalf("second start: %d %s", code, raw)
+	}
+	// The approval.
+	release <- struct{}{}
+	v := sandholdWaitState(t, sandholdFlowConnected)
+	if v.UserCode != "" || !strings.Contains(v.Message, "Connected to "+f.srv.URL+" as alice") {
+		t.Fatalf("connected view %+v", v)
+	}
+	code, place, raw = sandholdConnectCall(t, nil, http.MethodGet, "/api/terminal/sandbox/sandhold", "", true)
+	if code != 200 || place["connected"] != true || place["via"] != "key" || place["user"] != "alice" || place["connect"] != nil {
+		t.Fatalf("place after connect: %d %s", code, raw)
+	}
+
+	// Disconnect revokes the key and forgets the connection.
+	code, m, raw = sandholdConnectCall(t, nil, http.MethodPost, "/api/terminal/sandbox/sandhold/disconnect", `{}`, true)
+	if code != 200 || m["connected"] != false || !strings.Contains(raw, "revoked at the node") {
+		t.Fatalf("disconnect: %d %s", code, raw)
+	}
+	if len(f.revoked) != 1 || f.revoked[0] != sandholdTestKey+"|key_1" {
+		t.Fatalf("revoked %v", f.revoked)
+	}
+	_, place, raw = sandholdConnectCall(t, nil, http.MethodGet, "/api/terminal/sandbox/sandhold", "", true)
+	if place["connected"] != false {
+		t.Fatalf("place after disconnect: %s", raw)
 	}
 }
 
-// TestSandholdDashboardPlan: the account's free offer (the node's Starter
-// grant, wiki free-offer-canonical-text) is kept at connect and shown in the
-// place view; the refresh reads it from the node only with the confirm
-// token, and keeps it.
-func TestSandholdDashboardPlan(t *testing.T) {
-	_, node := sandholdDashEnv(t, false)
-	code, body := sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold", "", "")
-	if code != 200 || !strings.Contains(body, `"grant":"starter"`) || !strings.Contains(body, `"days_left":12`) || strings.Contains(body, `"offer":"`) ||
-		!strings.Contains(body, `"add_card_url":"`+node+`/app/#/billing"`) ||
-		!strings.Contains(body, "Starter: $10 of credit until 9 Dec 2026; Sealed, 2 at a time, up to 1 vCPU and 2 GiB each") ||
-		!strings.Contains(body, "Add a card for a verified month (checked with a $1 charge, refunded at once): up to $80 of use in your first 30 days, Vault included") ||
-		strings.Contains(body, "before a card is needed") {
-		t.Fatalf("place view %d %s", code, body)
+// TestSandholdConnectRouteEnds walks how a sign-in ends, one row each.
+func TestSandholdConnectRouteEnds(t *testing.T) {
+	cases := []struct {
+		name   string
+		tokens []string
+		cancel bool
+		state  string
+		msg    string
+	}{
+		{name: "refused on the page", tokens: []string{"access_denied"}, state: sandholdFlowDenied, msg: "refused"},
+		{name: "the code ran out", tokens: []string{"expired_token"}, state: sandholdFlowExpired, msg: "not approved in time"},
+		{name: "stopped", tokens: []string{"authorization_pending"}, cancel: true, state: sandholdFlowCancelled, msg: "stopped"},
 	}
-	if code, _ := sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold/plan", "", ""); code != http.StatusForbidden || sandholdOfferCalls.Load() != 1 {
-		t.Fatalf("plan without the confirm token: %d, node calls %d (want only connect's)", code, sandholdOfferCalls.Load())
-	}
-	code, body = sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold/plan", "", strings.Repeat("ab", 32))
-	if code != 200 || !strings.Contains(body, `"grant":"starter"`) || !strings.Contains(body, `"checked_at":"`) || strings.Contains(body, sandholdTestKey) {
-		t.Fatalf("plan %d %s", code, body)
-	}
-	if sandholdOfferCalls.Load() != 2 {
-		t.Errorf("node calls %d, want 2", sandholdOfferCalls.Load())
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			release, obs := sandholdConnectEnv(t)
+			f := newSandholdFakeNode(t, "key_1", tc.tokens...)
+			code, m, raw := sandholdConnectCall(t, nil, http.MethodPost, "/api/terminal/sandbox/sandhold/connect", `{"node":"`+f.srv.URL+`"}`, true)
+			if code != http.StatusAccepted || m["state"] != sandholdFlowWaiting {
+				t.Fatalf("start: %d %s", code, raw)
+			}
+			if tc.cancel {
+				code, m, raw = sandholdConnectCall(t, nil, http.MethodPost, "/api/terminal/sandbox/sandhold/connect/cancel", `{}`, true)
+				if code != 200 || m["state"] != tc.state {
+					t.Fatalf("cancel: %d %s", code, raw)
+				}
+			} else {
+				release <- struct{}{}
+			}
+			v := sandholdWaitState(t, tc.state)
+			if !strings.Contains(v.Message, tc.msg) || v.Fix == "" || v.UserCode != "" {
+				t.Fatalf("end view %+v", v)
+			}
+			if conn, err := sandholdLoadConnection(obs); err != nil || conn != nil {
+				t.Fatalf("a connection was kept: %+v %v", conn, err)
+			}
+		})
 	}
 }
 
-// sandholdOfferCalls counts GET /v1/offer at the dashboard tests' node.
-var sandholdOfferCalls atomic.Int32
+// TestSandholdFlowEndTable pins the table, one case per row, including the
+// bounded lifetime (a deadline reads as the code running out).
+func TestSandholdFlowEndTable(t *testing.T) {
+	cases := []struct {
+		err   error
+		state string
+	}{
+		{nil, sandholdFlowConnected},
+		{fmt.Errorf("x: %w", sandhold.ErrNoBrowserSignIn), sandholdFlowNoSignIn},
+		{fmt.Errorf("%w: no", sandhold.ErrDenied), sandholdFlowDenied},
+		{sandhold.ErrExpired, sandholdFlowExpired},
+		{context.DeadlineExceeded, sandholdFlowExpired},
+		{context.Canceled, sandholdFlowCancelled},
+		{errors.New("the node is down"), sandholdFlowFailed},
+	}
+	if len(cases) != len(sandholdFlowEnds) {
+		t.Fatalf("%d cases for %d rows", len(cases), len(sandholdFlowEnds))
+	}
+	for _, tc := range cases {
+		state, msg, _ := sandholdFlowEndOf(tc.err)
+		if state != tc.state {
+			t.Errorf("%v: state %q, want %q", tc.err, state, tc.state)
+		}
+		if tc.err != nil && msg == "" {
+			t.Errorf("%v: no message", tc.err)
+		}
+	}
+	if sandholdFlowMax <= 0 || sandholdFlowMax > 30*time.Minute {
+		t.Errorf("sandholdFlowMax %v is not a bounded lifetime", sandholdFlowMax)
+	}
+}
 
-func TestSandholdDashboardNotConnected(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	savedKS, savedEnv, savedActive := sandholdKeystoreOpen, sandholdLookupEnv, sandholdComponentActive
-	sandholdKeystoreOpen = func(observerDir string) keystore.Store {
-		return keystore.NewFileStore(sandhold.KeystoreService, hostedCredDir(observerDir))
+// TestSandholdConnectRouteRefusals: no confirm token, an agent's process,
+// a bad body or node, and the routes' class.
+func TestSandholdConnectRouteRefusals(t *testing.T) {
+	_, _ = sandholdConnectEnv(t)
+	f := newSandholdFakeNode(t, "key_1", "")
+	agent := func(context.Context, netip.AddrPort, netip.AddrPort) (string, string) {
+		return dashapi.InitiatorAgent, "sess-1"
 	}
-	sandholdLookupEnv = func(string) (string, bool) { return "", false }
-	sandholdComponentActive = func(string) bool { return false }
-	t.Cleanup(func() {
-		sandholdKeystoreOpen, sandholdLookupEnv, sandholdComponentActive = savedKS, savedEnv, savedActive
-	})
-	code, body := sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold", "", "")
-	if code != 200 || !strings.Contains(body, `"connected":false`) || !strings.Contains(body, `"component_active":false`) || !strings.Contains(body, `"offers":[]`) ||
-		!strings.Contains(body, `"offer":"Start free with no card: $10 of credit for 14 days on Sealed sandboxes.`) || !strings.Contains(body, `"default_node":"https://`) {
-		t.Fatalf("place view %d %s", code, body)
+	human := func(context.Context, netip.AddrPort, netip.AddrPort) (string, string) {
+		return "human", ""
 	}
-	code, body = sandholdDashCall(t, http.MethodGet, "/api/terminal/sandbox/sandhold/advise", "", strings.Repeat("ef", 32))
-	if code != http.StatusConflict || !strings.Contains(body, "observer sandbox connect") {
-		t.Fatalf("questions without a connection %d %s", code, body)
+	body := `{"node":"` + f.srv.URL + `"}`
+	for _, path := range []string{"/api/terminal/sandbox/sandhold/connect", "/api/terminal/sandbox/sandhold/disconnect"} {
+		code, m, raw := sandholdConnectCall(t, agent, http.MethodPost, path, body, true)
+		if code != http.StatusForbidden || m["code"] != "agent_initiated" {
+			t.Fatalf("%s for an agent: %d %s", path, code, raw)
+		}
+		if code, _, raw := sandholdConnectCall(t, human, http.MethodPost, path, body, false); code != http.StatusForbidden {
+			t.Fatalf("%s without the confirm token: %d %s", path, code, raw)
+		}
+	}
+	if s := sandholdFlow.current().State; s != sandholdFlowIdle {
+		t.Fatalf("a refused connect started a sign-in: %s", s)
+	}
+	for _, path := range []string{"/api/terminal/sandbox/sandhold/connect/cancel", "/api/terminal/sandbox/sandhold/disconnect"} {
+		if code, _, raw := sandholdConnectCall(t, nil, http.MethodPost, path, `{}`, false); code != http.StatusForbidden {
+			t.Fatalf("%s without the confirm token: %d %s", path, code, raw)
+		}
+	}
+	if code, _, raw := sandholdConnectCall(t, nil, http.MethodGet, "/api/terminal/sandbox/sandhold/connect", "", false); code != http.StatusForbidden {
+		t.Fatalf("state without the confirm token: %d %s", code, raw)
+	}
+	if code, _, raw := sandholdConnectCall(t, human, http.MethodPost, "/api/terminal/sandbox/sandhold/connect", `{"node":"ftp://x","extra":1}`, true); code != http.StatusBadRequest {
+		t.Fatalf("unknown field: %d %s", code, raw)
+	}
+	if code, _, raw := sandholdConnectCall(t, human, http.MethodPost, "/api/terminal/sandbox/sandhold/connect", `{"node":"http://node.example"}`, true); code != http.StatusBadRequest {
+		t.Fatalf("plain http to a remote node: %d %s", code, raw)
 	}
 	for _, rt := range sandholdDashboardRoutes("", nil) {
-		if rt.Capability != dashapi.CapabilityLocal || rt.Section != dashapi.Section("terminals") || !strings.Contains(rt.Pattern, "/api/terminal/sandbox/sandhold") {
-			t.Errorf("route %s: class %v section %q, want Local under terminals", rt.Pattern, rt.Capability, rt.Section)
+		if rt.Capability != dashapi.CapabilityLocal {
+			t.Errorf("route %s is not owner-local", rt.Pattern)
 		}
 	}
 }

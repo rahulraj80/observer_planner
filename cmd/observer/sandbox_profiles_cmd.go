@@ -3,62 +3,82 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 
-	"github.com/marmutapp/superbased-observer/internal/config"
+	"github.com/marmutapp/superbased-observer/internal/sandboxremote"
 	"github.com/marmutapp/superbased-observer/internal/sandboxremote/sandhold"
 )
 
 // `observer sandbox profiles ls|show|create|edit|dup|rm`: the connected
-// SandHold node's sandbox profiles (decision 2026-12-01), over the shared
-// client in internal/sandboxremote/sandhold that the dashboard's Profiles
-// section uses too. SandHold keeps them; Observer keeps only the default
-// profile's name ([terminal.sandbox.hosted.sandhold].template). An edit reads
-// the profile, applies the options given and saves it with the ETag it
-// read, so a change made elsewhere in between is refused ("reload"), never
-// overwritten. Creating, changing, copying and deleting a profile is the
-// person's call (guard rule R-165); ls and show only read.
+// SandHold node's sandbox profiles (SandHold decision 2026-12-01), over the
+// shared client in internal/sandboxremote/sandhold that the dashboard's
+// Profiles card uses too. SandHold keeps them; Observer keeps only the
+// default profile's name ([terminal.sandbox.sandhold].template). An edit
+// reads the profile, applies the options given and saves it with the ETag
+// it read, so a change made elsewhere in between is refused ("reload"),
+// never overwritten. Creating, changing, copying and deleting a profile is
+// the person's call (guard rule R-165); ls and show only read. A profile
+// links org secrets by name only: no command here shows a secret's value.
 
 func init() {
-	f := &profilesCLIFlags{}
-	sandboxSubcommands = append(sandboxSubcommands, func() *cobra.Command {
-		cmd := newSandboxProfilesCmd(f)
-		f.register(cmd)
-		return cmd
-	})
+	sandboxSubcommands = append(sandboxSubcommands, newSandboxProfilesCmd)
 }
 
-// profilesCLIFlags are the endpoint flags the profiles commands share:
-// SANDHOLD_API_KEY, else this machine's connection (`observer sandbox
-// connect`).
-type profilesCLIFlags struct {
-	configPath string
+// sandholdCLIConn is one command's connection to the node: the API and the
+// credential's secrets, which every error is redacted against.
+type sandholdCLIConn struct {
+	api     *sandhold.Client
+	secrets []string
 }
 
-func (f *profilesCLIFlags) register(cmd *cobra.Command) {
-	cmd.PersistentFlags().StringVar(&f.configPath, "config", "", "observer config file (default: the standard location)")
-}
-
-// box is the connected node's client (see profilesCLIFlags).
-func (f *profilesCLIFlags) box(_ context.Context) (*sandhold.Client, error) {
-	cfg, err := config.Load(config.LoadOptions{GlobalPath: f.configPath})
+// sandholdCLIConnect opens the node for a profiles or secrets command, over
+// the row's own credential (SANDHOLD_API_KEY with SANDHOLD_URL, the org
+// connection, or the saved sign-in), as `observer sandbox whoami` does.
+func sandholdCLIConnect(cfgPath, verb string) (sandholdCLIConn, error) {
+	deps, err := sandholdDefaultDeps(cfgPath)
 	if err != nil {
-		return nil, fmt.Errorf("observer sandbox: load config: %w", err)
+		return sandholdCLIConn{}, fmt.Errorf("sandbox %s: %w", verb, err)
 	}
-	c, _, err := sandholdConnectedClient(sandboxObserverDirFor(cfg))
+	api, cred, err := sandholdAPIFor(deps.observerDir)
 	if err != nil {
-		return nil, fmt.Errorf("observer sandbox: %w; %s", err, sandholdConnectHow)
+		return sandholdCLIConn{}, fmt.Errorf("sandbox %s: %w", verb, err)
 	}
-	return c, nil
+	return sandholdCLIConn{api: api, secrets: cred.Secrets()}, nil
+}
+
+// out is the command's output with the node's strings made plain and the
+// credential taken out, should the node ever echo it.
+func (c sandholdCLIConn) out(cmd *cobra.Command) io.Writer {
+	return sandhold.PlainWriter(sandholdRedactWriter{w: cmd.OutOrStdout(), secrets: c.secrets})
+}
+
+// sandholdRedactWriter writes through w with every secret redacted. A
+// secret is never split across writes here: each line, and each tabwriter
+// cell, is one write.
+type sandholdRedactWriter struct {
+	w       io.Writer
+	secrets []string
+}
+
+func (r sandholdRedactWriter) Write(b []byte) (int, error) {
+	if _, err := io.WriteString(r.w, sandboxremote.Redact(string(b), r.secrets)); err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+// fail says a node call's failure, never the credential.
+func (c sandholdCLIConn) fail(verb string, err error) error {
+	return fmt.Errorf("sandbox %s: %s", verb, sandboxremote.Redact(err.Error(), c.secrets))
 }
 
 // profileFlags are the setup options create and edit share. An option not
@@ -73,7 +93,7 @@ type profileFlags struct {
 func (p *profileFlags) register(cmd *cobra.Command) {
 	fl := cmd.Flags()
 	fl.StringVar(&p.about, "about", "", "what the profile is for, in a few words")
-	fl.StringVar(&p.isolation, "isolation", "", "shared, shielded, sealed or vault (the node may offer fewer)")
+	fl.StringVar(&p.isolation, "isolation", "", "shared, shielded, sealed or vault (see 'observer sandbox targets')")
 	fl.StringVar(&p.image, "image", "", "the image to start from (default: the node's)")
 	fl.StringSliceVar(&p.allow, "allow", nil, "a host the sandbox may reach (repeatable; replaces the profile's list)")
 	fl.BoolVar(&p.open, "open", false, "an open network, where the node and your org allow one")
@@ -125,7 +145,7 @@ func (p *profileFlags) apply(cmd *cobra.Command, s *sandhold.ProfileSave) error 
 		for _, kv := range p.env {
 			k, v, ok := strings.Cut(kv, "=")
 			if !ok || k == "" {
-				return fmt.Errorf("--env %s is not NAME=value", kv)
+				return fmt.Errorf("--env %s is not NAME=value", sandhold.PlainLine(kv))
 			}
 			u.Env[k] = v
 		}
@@ -164,19 +184,27 @@ func (p *profileFlags) apply(cmd *cobra.Command, s *sandhold.ProfileSave) error 
 	return nil
 }
 
-func newSandboxProfilesCmd(f *profilesCLIFlags) *cobra.Command {
+func newSandboxProfilesCmd() *cobra.Command {
+	var cfgPath string
 	cmd := &cobra.Command{
 		Use:   "profiles",
 		Short: "List, show, create, edit, copy and delete the SandHold node's sandbox profiles",
-		// No alias: the guard's rows (R-165) name `sandbox profiles <verb>`.
+		// No alias: the guard's rows (R-165) name "sandbox profiles <verb>".
 		Long: "A profile is a sandbox setup SandHold keeps under a name: isolation, network, packages,\n" +
 			"secrets (by name), size, working folder and variables. Org admins keep the org's profiles;\n" +
 			"every member can keep their own. A launch names one (the New Terminal dialog's profile\n" +
-			"picker, or [terminal.sandbox.hosted.sandhold].template as the default).",
+			"picker, or [terminal.sandbox.sandhold].template as the default), and its box gets the\n" +
+			"profile's network: its hosts plus the hosts of the secrets it links, narrowed by any\n" +
+			"host list this machine or your organization sets.",
 	}
-	cmd.AddCommand(newProfilesLsCmd(f), newProfilesShowCmd(f), newProfilesCreateCmd(f), newProfilesEditCmd(f), newProfilesDupCmd(f), newProfilesRmCmd(f))
+	cmd.PersistentFlags().StringVar(&cfgPath, "config", "", "config file (default ~/.observer/config.toml)")
+	conn := func(verb string) (sandholdCLIConn, error) { return sandholdCLIConnect(cfgPath, "profiles "+verb) }
+	cmd.AddCommand(newProfilesLsCmd(conn), newProfilesShowCmd(conn), newProfilesCreateCmd(conn), newProfilesEditCmd(conn), newProfilesDupCmd(conn), newProfilesRmCmd(conn))
 	return cmd
 }
+
+// sandholdConnFunc opens the node for one verb.
+type sandholdConnFunc func(verb string) (sandholdCLIConn, error)
 
 func profilesJSON(w io.Writer, v any) error {
 	enc := json.NewEncoder(w)
@@ -184,30 +212,31 @@ func profilesJSON(w io.Writer, v any) error {
 	return enc.Encode(v)
 }
 
-func newProfilesLsCmd(f *profilesCLIFlags) *cobra.Command {
+func newProfilesLsCmd(conn sandholdConnFunc) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "ls",
 		Short: "List the profiles you may start: yours and your org's",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			b, err := f.box(cmd.Context())
+			c, err := conn("ls")
 			if err != nil {
 				return err
 			}
-			ps, err := b.ListProfiles(cmd.Context())
+			ps, err := c.api.ListProfiles(cmd.Context())
 			if err != nil {
-				return err
+				return c.fail("profiles ls", err)
 			}
+			out := c.out(cmd)
 			if asJSON {
-				return profilesJSON(cmd.OutOrStdout(), ps)
+				return profilesJSON(out, ps)
 			}
 			if len(ps) == 0 {
-				fmt.Fprintln(cmd.OutOrStdout(), "No profiles yet. Make one with: observer sandbox profiles create <name> --isolation sealed --allow pypi.org")
+				_, _ = fmt.Fprintln(out, "No profiles yet. Make one with: observer sandbox profiles create <name> --isolation sealed --allow pypi.org")
 				return nil
 			}
-			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 4, 2, ' ', 0)
-			fmt.Fprintln(w, "NAME\tKEPT FOR\tVERSION\tSETUP")
+			w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w, "NAME\tKEPT FOR\tVERSION\tSETUP")
 			for _, p := range ps {
 				kept := "you"
 				if p.Shared {
@@ -215,7 +244,7 @@ func newProfilesLsCmd(f *profilesCLIFlags) *cobra.Command {
 				} else if !p.Mine {
 					kept = p.Owner
 				}
-				fmt.Fprintf(w, "%s\t%s\t%d\t%s\n", p.Name, kept, p.Version, p.Setup.Words())
+				_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%s\n", p.Name, kept, p.Version, p.Setup.Words())
 			}
 			return w.Flush()
 		},
@@ -224,37 +253,42 @@ func newProfilesLsCmd(f *profilesCLIFlags) *cobra.Command {
 	return cmd
 }
 
-func newProfilesShowCmd(f *profilesCLIFlags) *cobra.Command {
+func newProfilesShowCmd(conn sandholdConnFunc) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "show <name>",
-		Short: "Show what one profile sets up",
+		Short: "Show what one profile sets up, with its secrets' names and hosts (never a value)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			b, err := f.box(cmd.Context())
+			c, err := conn("show")
 			if err != nil {
 				return err
 			}
-			p, err := b.GetProfile(cmd.Context(), args[0])
+			p, err := c.api.GetProfile(cmd.Context(), args[0])
 			if err != nil {
-				return err
+				return c.fail("profiles show", err)
 			}
+			out := c.out(cmd)
 			if asJSON {
-				return profilesJSON(cmd.OutOrStdout(), p)
+				return profilesJSON(out, p)
 			}
-			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "%s (%s, version %d)\n  %s\n", p.Name, p.Scope, p.Version, p.Setup.Words())
+			_, _ = fmt.Fprintf(out, "%s (%s, version %d, ETag %s)\n  %s\n", p.Name, p.Scope, p.Version, p.ETag, p.Setup.Words())
 			if p.About != "" {
-				fmt.Fprintf(out, "  For: %s\n", p.About)
+				_, _ = fmt.Fprintf(out, "  For: %s\n", p.About)
 			}
-			for k, v := range p.Setup.Env {
-				fmt.Fprintf(out, "  %s=%s\n", k, v)
+			keys := make([]string, 0, len(p.Setup.Env))
+			for k := range p.Setup.Env {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				_, _ = fmt.Fprintf(out, "  %s=%s\n", k, p.Setup.Env[k])
 			}
 			if p.Setup.Init != "" {
-				fmt.Fprintf(out, "  Setup command: %s\n", sandhold.PlainLine(p.Setup.Init))
+				_, _ = fmt.Fprintf(out, "  Setup command: %s\n", sandhold.PlainLine(p.Setup.Init))
 			}
 			profileLinksSaid(out, p)
-			fmt.Fprintf(out, "  Saved by %s\n", p.Owner)
+			_, _ = fmt.Fprintf(out, "  Saved by %s\n", p.Owner)
 			return nil
 		},
 	}
@@ -264,25 +298,25 @@ func newProfilesShowCmd(f *profilesCLIFlags) *cobra.Command {
 
 // profileSaid prints a saved profile.
 func profileSaid(w io.Writer, verb string, p sandhold.Profile) {
-	fmt.Fprintf(w, "%s profile %s (%s, version %d)\n  %s\n", verb, p.Name, p.Scope, p.Version, p.Setup.Words())
+	_, _ = fmt.Fprintf(w, "%s profile %s (%s, version %d)\n  %s\n", verb, p.Name, p.Scope, p.Version, p.Setup.Words())
 	profileLinksSaid(w, p)
 }
 
 // profileLinksSaid prints a profile's linked secrets with their hosts and
-// bound state, the network a sandbox from it gets, and the node's
-// warnings (a node from before 2026-12-02 sends none of them).
+// bound state (names and hosts only), the network a sandbox from it gets,
+// and the node's warnings (a node from before 2026-12-02 sends none).
 func profileLinksSaid(w io.Writer, p sandhold.Profile) {
 	for _, l := range p.SecretLinks {
-		fmt.Fprintf(w, "  Secret %s: %s\n", l.Name, l.Words())
+		_, _ = fmt.Fprintf(w, "  Secret %s: %s\n", l.Name, l.Words())
 	}
-	if p.Network != nil && (len(p.SecretLinks) > 0 || len(p.Network.FromSecrets) > 0) {
-		fmt.Fprintf(w, "  Network a sandbox gets: %s\n", p.Network.Words())
+	if p.Network != nil {
+		_, _ = fmt.Fprintf(w, "  Network a sandbox gets: %s\n", p.Network.Words())
 	}
 	for _, x := range p.Warnings {
-		fmt.Fprintf(w, "  Warning: %s\n", x)
+		_, _ = fmt.Fprintf(w, "  Warning: %s\n", x)
 	}
 	if p.StartNote != "" {
-		fmt.Fprintf(w, "  Start: %s\n", p.StartNote)
+		_, _ = fmt.Fprintf(w, "  Start: %s\n", p.StartNote)
 	}
 }
 
@@ -290,14 +324,14 @@ func profileLinksSaid(w io.Writer, p sandhold.Profile) {
 func profileConflict(err error, name string) error {
 	switch {
 	case errors.Is(err, sandhold.ErrProfileChanged):
-		return fmt.Errorf("%w\nThe profile %s changed since it was read: run `observer sandbox profiles show %s` and make the change again", err, name, name)
+		return fmt.Errorf("%w\nThe profile %s changed since it was read: run 'observer sandbox profiles show %s' and make the change again", err, name, name)
 	case errors.Is(err, sandhold.ErrProfileExists):
-		return fmt.Errorf("%w\nUse `observer sandbox profiles edit %s` to change it, or another name", err, name)
+		return fmt.Errorf("%w\nUse 'observer sandbox profiles edit %s' to change it, or another name", err, name)
 	}
 	return err
 }
 
-func newProfilesCreateCmd(f *profilesCLIFlags) *cobra.Command {
+func newProfilesCreateCmd(conn sandholdConnFunc) *cobra.Command {
 	var pf profileFlags
 	cmd := &cobra.Command{
 		Use:   "create <name> [options]",
@@ -308,15 +342,15 @@ func newProfilesCreateCmd(f *profilesCLIFlags) *cobra.Command {
 			if err := pf.apply(cmd, &s); err != nil {
 				return err
 			}
-			b, err := f.box(cmd.Context())
+			c, err := conn("create")
 			if err != nil {
 				return err
 			}
-			p, err := b.SaveProfile(cmd.Context(), args[0], s, "")
+			p, err := c.api.SaveProfile(cmd.Context(), args[0], s, "")
 			if err != nil {
-				return profileConflict(err, args[0])
+				return c.fail("profiles create", profileConflict(err, args[0]))
 			}
-			profileSaid(cmd.OutOrStdout(), "Created", p)
+			profileSaid(c.out(cmd), "Created", p)
 			return nil
 		},
 	}
@@ -324,7 +358,7 @@ func newProfilesCreateCmd(f *profilesCLIFlags) *cobra.Command {
 	return cmd
 }
 
-func newProfilesEditCmd(f *profilesCLIFlags) *cobra.Command {
+func newProfilesEditCmd(conn sandholdConnFunc) *cobra.Command {
 	var (
 		pf   profileFlags
 		etag string
@@ -334,26 +368,26 @@ func newProfilesEditCmd(f *profilesCLIFlags) *cobra.Command {
 		Short: "Change a profile: the options given replace its values, the rest stay",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			b, err := f.box(cmd.Context())
+			c, err := conn("edit")
 			if err != nil {
 				return err
 			}
-			cur, err := b.GetProfile(cmd.Context(), args[0])
+			cur, err := c.api.GetProfile(cmd.Context(), args[0])
 			if err != nil {
-				return err
+				return c.fail("profiles edit", err)
 			}
 			if etag != "" && etag != cur.ETag && strings.Trim(etag, `"`) != strings.Trim(cur.ETag, `"`) {
-				return profileConflict(fmt.Errorf("%w: it is at %s now, not %s", sandhold.ErrProfileChanged, cur.ETag, etag), args[0])
+				return c.fail("profiles edit", profileConflict(fmt.Errorf("%w: it is at %s now, not %s", sandhold.ErrProfileChanged, cur.ETag, sandhold.PlainLine(etag)), args[0]))
 			}
 			s := sandhold.ProfileSave{Setup: cur.Setup, About: cur.About, Shared: cur.Shared}
 			if err := pf.apply(cmd, &s); err != nil {
 				return err
 			}
-			p, err := b.SaveProfile(cmd.Context(), args[0], s, cur.ETag)
+			p, err := c.api.SaveProfile(cmd.Context(), args[0], s, cur.ETag)
 			if err != nil {
-				return profileConflict(err, args[0])
+				return c.fail("profiles edit", profileConflict(err, args[0]))
 			}
-			profileSaid(cmd.OutOrStdout(), "Saved", p)
+			profileSaid(c.out(cmd), "Saved", p)
 			return nil
 		},
 	}
@@ -362,27 +396,27 @@ func newProfilesEditCmd(f *profilesCLIFlags) *cobra.Command {
 	return cmd
 }
 
-func newProfilesDupCmd(f *profilesCLIFlags) *cobra.Command {
+func newProfilesDupCmd(conn sandholdConnFunc) *cobra.Command {
 	return &cobra.Command{
 		Use:   "dup <name> <new-name>",
 		Short: "Copy a profile into a new personal one",
 		Args:  cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			b, err := f.box(cmd.Context())
+			c, err := conn("dup")
 			if err != nil {
 				return err
 			}
-			p, err := b.DuplicateProfile(cmd.Context(), args[0], args[1])
+			p, err := c.api.DuplicateProfile(cmd.Context(), args[0], args[1])
 			if err != nil {
-				return profileConflict(err, args[1])
+				return c.fail("profiles dup", profileConflict(err, args[1]))
 			}
-			profileSaid(cmd.OutOrStdout(), "Copied "+args[0]+" to", p)
+			profileSaid(c.out(cmd), "Copied "+args[0]+" to", p)
 			return nil
 		},
 	}
 }
 
-func newProfilesRmCmd(f *profilesCLIFlags) *cobra.Command {
+func newProfilesRmCmd(conn sandholdConnFunc) *cobra.Command {
 	var (
 		etag string
 		yes  bool
@@ -392,26 +426,29 @@ func newProfilesRmCmd(f *profilesCLIFlags) *cobra.Command {
 		Short: "Delete a profile (sandboxes started from it are not touched); asks first unless --yes",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if proceed, err := profileRmConfirm(cmd, args[0], yes); !proceed || err != nil {
+			if !sandhold.ValidProfileName(args[0]) {
+				return fmt.Errorf("sandbox profiles rm: %q cannot be a profile's name", sandhold.PlainLine(args[0]))
+			}
+			if proceed, err := sandholdRmConfirm(cmd, "profiles", "profile", args[0], "Sandboxes started from it are not touched.", yes); !proceed || err != nil {
 				return err
 			}
-			b, err := f.box(cmd.Context())
+			c, err := conn("rm")
 			if err != nil {
 				return err
 			}
 			if etag == "" {
-				cur, err := b.GetProfile(cmd.Context(), args[0])
+				cur, err := c.api.GetProfile(cmd.Context(), args[0])
 				if err != nil {
-					return err
+					return c.fail("profiles rm", err)
 				}
 				etag = cur.ETag
 			} else if !strings.HasPrefix(etag, `"`) {
 				etag = `"` + strings.TrimPrefix(etag, "v") + `"`
 			}
-			if err := b.DeleteProfile(cmd.Context(), args[0], etag); err != nil {
-				return profileConflict(err, args[0])
+			if err := c.api.DeleteProfile(cmd.Context(), args[0], etag); err != nil {
+				return c.fail("profiles rm", profileConflict(err, args[0]))
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Deleted profile %s\n", args[0])
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted profile %s\n", args[0])
 			return nil
 		},
 	}
@@ -420,19 +457,20 @@ func newProfilesRmCmd(f *profilesCLIFlags) *cobra.Command {
 	return cmd
 }
 
-// profileRmConfirm asks before a delete: --yes skips the question, and with
-// no terminal to ask in the delete is refused until --yes is given. ok is
-// false when the person said no (nothing is deleted, and that is no error).
-func profileRmConfirm(cmd *cobra.Command, name string, yes bool) (ok bool, err error) {
+// sandholdRmConfirm asks before a delete: --yes skips the question, and
+// with no terminal to ask in the delete is refused until --yes is given.
+// ok is false when the person said no (nothing is deleted, and that is no
+// error). It runs before the node is contacted.
+func sandholdRmConfirm(cmd *cobra.Command, group, what, name, note string, yes bool) (ok bool, err error) {
 	if yes {
 		return true, nil
 	}
 	if !isInteractiveTerminal(cmd) {
-		return false, fmt.Errorf("sandbox profiles rm: run it again with --yes to delete profile %s (or answer in a terminal)", name)
+		return false, fmt.Errorf("sandbox %s rm: run it again with --yes to delete %s %s (or answer in a terminal)", group, what, name)
 	}
-	ok, err = promptYesNo(cmd, "Delete profile "+name+"? Sandboxes started from it are not touched. [y/N] ")
+	ok, err = promptYesNo(cmd, "Delete "+what+" "+name+"? "+note+" [y/N] ")
 	if err == nil && !ok {
-		fmt.Fprintln(cmd.OutOrStdout(), "Nothing was deleted.")
+		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "Nothing was deleted.")
 	}
 	return ok, err
 }

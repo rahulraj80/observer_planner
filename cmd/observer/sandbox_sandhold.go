@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,10 +24,12 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/sandboxbackend"
 	"github.com/marmutapp/superbased-observer/internal/sandboxremote"
 	"github.com/marmutapp/superbased-observer/internal/sandboxremote/sandhold"
+	"github.com/marmutapp/superbased-observer/internal/sandboxroute"
 	"github.com/marmutapp/superbased-observer/internal/sandboxselect"
+	vocab "github.com/marmutapp/superbased-observer/internal/sandboxvocab"
 )
 
-// sandbox_sandhold.go is the SandHold row (SandHold notes 41 D2 and D3, 42):
+// sandbox_sandhold.go is the SandHold row (SandHold phase 1):
 // `observer sandbox connect <node-url>` signs this machine in to a SandHold
 // node by the node's browser sign-in, `observer sandbox disconnect` revokes
 // the key and forgets it, and the row runs a sandboxed terminal on that node
@@ -42,7 +45,7 @@ import (
 const sandholdComponent = "terminals.sandbox.sandhold"
 
 // sandholdConnectHow is how this machine connects to a node.
-const sandholdConnectHow = "connect with `observer sandbox connect <node-url>`, or set " + sandhold.EnvURL + " and " + sandhold.EnvKey
+const sandholdConnectHow = "press Connect on the SandHold card in Terminals > Settings > Sandboxes, or run `observer sandbox connect <node-url>`, or set " + sandhold.EnvURL + " and " + sandhold.EnvKey
 
 // The row's own probe verdicts (copy keys); a missing connection is the
 // shared credential_missing.
@@ -53,15 +56,13 @@ const (
 
 func init() {
 	// The row's provider table: its template and box_binary from
-	// [terminal.sandbox.hosted.sandhold], its node from the connection
-	// (or SANDHOLD_URL), never a region or an endpoint from a file.
+	// [terminal.sandbox.sandhold], its node from the connection (or
+	// SANDHOLD_URL), never a region or an endpoint from a file.
 	hostedVendorConfigTable = append(hostedVendorConfigTable, hostedVendorConfigRow{
 		vendor: sandboxremote.VendorSandHold,
-		read: func(c config.TerminalSandboxHostedConfig) config.TerminalSandboxHostedProviderConfig {
-			pc := c.SandHold
-			pc.Region, pc.EndpointSPKISHA256, pc.OrgPublished, pc.BoxBinaryInImage = "", "", false, false
-			pc.Endpoint = sandholdNode(sandholdNodeDir())
-			return pc
+		read: func(config.TerminalSandboxHostedConfig) config.TerminalSandboxHostedProviderConfig {
+			c := sandholdRowConfig()
+			return config.TerminalSandboxHostedProviderConfig{Template: c.Template, BoxBinary: c.BoxBinary, Endpoint: sandholdNode(sandholdNodeDir())}
 		},
 	})
 	registerHostedVendor(hostedVendorReg{
@@ -73,14 +74,57 @@ func init() {
 		credential:       sandholdHostedCredential,
 		credentialSource: sandholdHostedCredentialSource,
 		connectHow:       sandholdConnectHow,
-		built:            func(r *sandboxRuntime) { sandholdSetNodeDir(r.observerDir) },
+		built:            func(r *sandboxRuntime) { sandholdSetState(r.observerDir, r.cfg.SandHold) },
+		// A SandHold box is created with timeout_seconds and kept alive
+		// through the node's timeout API up to max_lifetime_seconds.
+		lifetime: func(d *hostedDriver) (time.Duration, time.Duration) {
+			c := d.r.cfg.SandHold
+			return time.Duration(c.EffectiveTimeoutSeconds()) * time.Second, time.Duration(c.EffectiveMaxLifetimeSeconds()) * time.Second
+		},
 		probeHint: func(d *hostedDriver) string {
-			return sandholdProbeAt(d.r.observerDir, d.now()).Hint
+			return sandholdJoinHint(sandholdProbeAt(d.r.observerDir, d.now()).Hint, sandholdOrgHint(d.r.observerDir, d.r.cfg.SandHold.Published))
 		},
 		// While the component is not selected the row still says whether
 		// this machine is connected: it reads only its own state file.
 		inactiveHint: func(r *sandboxRuntime, _ config.Config) string {
-			return sandholdProbeAt(r.observerDir, time.Now()).Hint
+			return sandholdJoinHint(sandholdProbeAt(r.observerDir, time.Now()).Hint, sandholdOrgHint(r.observerDir, r.cfg.SandHold.Published))
+		},
+		// The org's hosted_sandhold body and the sandbox's own host list
+		// (IP-5): sandbox_sandhold_policy.go.
+		boxPolicy: sandholdBoxPolicy,
+		// The coverage rule the list narrowing uses (sandhold.NarrowHosts),
+		// so an app box's extension judges its list as the create did.
+		hostsOutside: sandhold.ExtraHosts,
+		// The gateway model route asks the node for an allow list: whether
+		// the node offered this key a limited network for the class (read
+		// from the connection record, no network call).
+		allowList: func(observerDir, isolation string) sandboxroute.Tristate {
+			conn, err := sandholdLoadConnection(observerDir)
+			if err != nil || conn == nil {
+				return sandboxroute.Unknown
+			}
+			offered, known := sandhold.AllowListOffered(conn.Offers, vocab.IsoClass(isolation))
+			switch {
+			case !known:
+				return sandboxroute.Unknown
+			case offered:
+				return sandboxroute.Yes
+			}
+			return sandboxroute.No
+		},
+		// SandHold's user-space kernel (gVisor) and VM (Kata) tiers dial
+		// out through the node's public-only egress: an admitted private
+		// range is never reached from them (SANDHOLD-GW-9). The container
+		// tier reaches what the node's operator admitted. "" lets the node
+		// place the box: not known.
+		privateReach: func(isolation string) sandboxroute.Tristate {
+			switch vocab.IsoClass(isolation) {
+			case vocab.ClassUserspaceKernel, vocab.ClassHWVM:
+				return sandboxroute.No
+			case vocab.ClassContainer:
+				return sandboxroute.Yes
+			}
+			return sandboxroute.Unknown
 		},
 		tiers: func(r *sandboxRuntime) []sandboxselect.NodeTier {
 			conn, err := sandholdLoadConnection(r.observerDir)
@@ -97,6 +141,15 @@ func init() {
 // goes only to the node it is bound to (the core checked the binding before
 // this).
 func sandholdNewBox(cred sandboxremote.Credential, endpoint string) (*sandhold.Box, error) {
+	if cred.Source == sandboxremote.SourceMinted {
+		// An org connection (sandbox_sandhold_org.go): a fresh token and
+		// DPoP proof per call, over the egress-guarded client.
+		s, ok := cred.Minted.(sandholdMintedSigner)
+		if !ok {
+			return nil, errors.New("the SandHold org connection has no signer in this build")
+		}
+		return sandhold.NewBoxAuth(endpoint, sandhold.DPoP(s), s.HTTPClient())
+	}
 	key := cred.Get(sandhold.EnvKey)
 	if cred.Source == sandboxremote.SourceKeystore {
 		// A kept key this machine renews by itself (the one-step sign-up's
@@ -114,22 +167,53 @@ func sandholdNewBox(cred sandboxremote.Credential, endpoint string) (*sandhold.B
 	return sandhold.NewBox(endpoint, key)
 }
 
+// sandholdMintedSigner is an org connection's credential source: it signs
+// each call for the node and names the guarded client the calls go over.
+type sandholdMintedSigner interface {
+	sandhold.DPoPSigner
+	HTTPClient() *http.Client
+}
+
+// The org connection's seams, set by sandbox_sandhold_org.go (nil in a
+// build without the Agent Access relay, which then has no org connection).
+var (
+	// sandholdOrgCredential mints the credential of an org connection at
+	// use time.
+	sandholdOrgCredential func(observerDir string, conn *sandhold.Connection) (sandboxremote.Credential, error)
+	// sandholdOrgConnect is `observer sandbox connect --org`.
+	sandholdOrgConnect func(ctx context.Context, w io.Writer, deps sandholdDeps, cfgPath, raw string) error
+)
+
 // sandholdLookupEnv reads SANDHOLD_URL and SANDHOLD_API_KEY (a variable for
 // tests).
 var sandholdLookupEnv = os.LookupEnv
 
 // sandholdDirMu guards sandholdDirSet, the observer dir the row's node is
-// read from: the built driver's, else the default ~/.observer (the CLI verbs
-// that list or remove leftover boxes run without a driver).
+// read from (the built driver's, else the default ~/.observer: the CLI
+// verbs that list or remove leftover boxes run without a driver), and
+// sandholdCfgSet, the built driver's [terminal.sandbox.sandhold] block (the
+// defaults before a driver is built).
 var (
 	sandholdDirMu  sync.Mutex
 	sandholdDirSet string
+	sandholdCfgSet *config.TerminalSandboxSandHoldConfig
 )
 
-func sandholdSetNodeDir(dir string) {
+func sandholdSetState(dir string, c config.TerminalSandboxSandHoldConfig) {
 	sandholdDirMu.Lock()
-	sandholdDirSet = dir
+	sandholdDirSet, sandholdCfgSet = dir, &c
 	sandholdDirMu.Unlock()
+}
+
+// sandholdRowConfig is the built driver's [terminal.sandbox.sandhold]
+// block, else the defaults.
+func sandholdRowConfig() config.TerminalSandboxSandHoldConfig {
+	sandholdDirMu.Lock()
+	defer sandholdDirMu.Unlock()
+	if sandholdCfgSet != nil {
+		return *sandholdCfgSet
+	}
+	return config.Default().Terminal.Sandbox.SandHold
 }
 
 func sandholdNodeDir() string {
@@ -180,6 +264,12 @@ func sandholdHostedCredentialSource(observerDir string) string {
 	if conn == nil {
 		return ""
 	}
+	if conn.ViaOrg() {
+		if sandholdOrgCredential == nil {
+			return ""
+		}
+		return sandboxremote.SourceMinted
+	}
 	if envURL != "" {
 		if u, err := sandhold.NodeURL(envURL); err != nil || !sandhold.SameNodeURL(u, conn.URL) {
 			return "" // the saved key belongs to the saved node only
@@ -192,6 +282,32 @@ func sandholdHostedCredentialSource(observerDir string) string {
 // list's confirm): sandhold.Resolve over the saved sign-in and the
 // environment, bound to the node it belongs to.
 func sandholdHostedCredential(observerDir string) (sandboxremote.Credential, error) {
+	return sandholdHostedCredentialAs(observerDir, false)
+}
+
+// errSandholdOrgAutomatic is sandholdHostedCredentialAs's refusal of a read
+// the Sandboxes tab made on its own for an org connection.
+var errSandholdOrgAutomatic = errors.New("an org connection's plan is read only when you ask")
+
+// sandholdHostedCredentialAs is sandholdHostedCredential for a call that
+// may be automatic (the Sandboxes tab's own plan read): an automatic call
+// on an org connection is refused here, from the very record the org
+// branch would use, before sandholdOrgCredential, so it makes no key
+// registration, builds no token client and exchanges no token (round 4,
+// item 1: no window between a check and the build).
+func sandholdHostedCredentialAs(observerDir string, automatic bool) (sandboxremote.Credential, error) {
+	// An org connection keeps no key: a CI key in the environment still
+	// wins (an org that requires the org connection refuses that run at
+	// plan time, sandholdBoxPolicy).
+	if conn, cerr := sandholdLoadConnection(observerDir); cerr == nil && conn.ViaOrg() && sandholdEnv(sandhold.EnvKey) == "" {
+		if automatic {
+			return sandboxremote.Credential{}, errSandholdOrgAutomatic
+		}
+		if sandholdOrgCredential == nil {
+			return sandboxremote.Credential{}, fmt.Errorf("%w: this build has no org connection (the Agent Access relay is not in it); connect with a key instead", sandboxremote.ErrCredentialMissing)
+		}
+		return sandholdOrgCredential(observerDir, conn)
+	}
 	if sandholdEnv(sandhold.EnvKey) == "" {
 		// The one seam a launch resolves its key at: a kept key that has
 		// expired, or expires within a day, is renewed here first when this
@@ -326,12 +442,40 @@ func sandholdLoadConnection(observerDir string) (*sandhold.Connection, error) {
 }
 
 // sandholdSaveConnection writes the connection record (owner only, a fresh
-// temporary file renamed over the old one).
+// temporary file renamed over the old one) and drops this process's sandbox
+// probe cache, so the row's state is read again at once.
 func sandholdSaveConnection(observerDir string, c sandhold.Connection) error {
 	c.Version = 1
+	defer dropSandboxProbeCache()
 	return hostedWithState(observerDir, true, func() error {
 		return hostedWriteOwned(sandholdConnectionPath(observerDir), c)
 	})
+}
+
+// sandholdUpdateConnection changes the connection record with fn, only when
+// a record names node, and reports whether it was written. The read, the
+// change and the write are one hold of the hosted state lock, so a
+// Disconnect or another connect cannot land between them and have the old
+// record written back.
+func sandholdUpdateConnection(observerDir, node string, fn func(*sandhold.Connection)) bool {
+	written := false
+	_ = hostedWithState(observerDir, true, func() error {
+		conn, err := sandholdLoadConnection(observerDir)
+		if err != nil || conn == nil || !sandhold.SameNodeURL(conn.URL, node) {
+			return nil
+		}
+		fn(conn)
+		conn.Version = 1
+		if err := hostedWriteOwned(sandholdConnectionPath(observerDir), *conn); err != nil {
+			return err
+		}
+		written = true
+		return nil
+	})
+	if written {
+		dropSandboxProbeCache()
+	}
+	return written
 }
 
 // sandholdLoadCredential reads the saved key: nil and no error when none is
@@ -370,8 +514,10 @@ func sandholdSaveCredential(observerDir string, c sandhold.Credential) (string, 
 
 // sandholdForget removes the key and the connection record. A key already
 // gone still removes the record, so the row never reads as connected with
-// nothing behind it.
+// nothing behind it. It drops this process's sandbox probe cache, as a save
+// does.
 func sandholdForget(observerDir string) error {
+	defer dropSandboxProbeCache()
 	// The device key of the one-step sign-up goes with the connection: a
 	// later connect from this machine registers a new one.
 	var nodes []string
@@ -411,7 +557,50 @@ type sandholdDeps struct {
 	// random is the device key's and the nonces' source (nil:
 	// crypto/rand).
 	random io.Reader
+	// org is the org path on an enrolled machine the org delivered its
+	// SandHold settings to (nil: no org path; tests leave it nil).
+	org *sandholdOrgSeam
 }
+
+// sandholdOrgSeam is the org path as Use SandHold and Connect see it: where
+// it goes (ok only with settings the org delivered) and the one-step
+// connect through it (no browser, no account, no key kept).
+type sandholdOrgSeam struct {
+	path    func() (sandholdOrgPath, bool)
+	connect func(ctx context.Context, w io.Writer, deps sandholdDeps, node string) error
+}
+
+// sandholdOrgSeamFor is the org seam for the config at cfgPath, nil in a
+// build without the org enrolment.
+func sandholdOrgSeamFor(cfgPath string) *sandholdOrgSeam {
+	if sandholdDashOrgPath == nil || sandholdDashOrgConnect == nil {
+		return nil
+	}
+	return &sandholdOrgSeam{
+		path: func() (sandholdOrgPath, bool) {
+			p, ok := sandholdDashOrgPath(cfgPath)
+			return p, ok && p.Delivered
+		},
+		connect: func(ctx context.Context, w io.Writer, deps sandholdDeps, node string) error {
+			return sandholdDashOrgConnect(ctx, w, deps, cfgPath, node)
+		},
+	}
+}
+
+// delivered is the org path when it applies (enrolled, the org delivered
+// its settings, nothing local overrides them).
+func (s *sandholdOrgSeam) delivered() (sandholdOrgPath, bool) {
+	if s == nil || s.path == nil {
+		return sandholdOrgPath{}, false
+	}
+	return s.path()
+}
+
+// sandholdObserverDir is the one directory the row's connection lives in:
+// the observer dir of the database the config names ([observer] db_path),
+// the same one the sandbox runtime reads at launch. The CLI, the dashboard
+// card and the connect routes all read and write it there.
+func sandholdObserverDir(cfg config.Config) string { return sandboxObserverDirFor(cfg) }
 
 func sandholdDefaultDeps(cfgPath string) (sandholdDeps, error) {
 	cfg, err := config.Load(config.LoadOptions{GlobalPath: cfgPath})
@@ -419,8 +608,9 @@ func sandholdDefaultDeps(cfgPath string) (sandholdDeps, error) {
 		return sandholdDeps{}, fmt.Errorf("load config: %w", err)
 	}
 	return sandholdDeps{
-		observerDir: sandboxObserverDirFor(cfg),
+		observerDir: sandholdObserverDir(cfg),
 		openBrowser: openBrowser, now: time.Now, hostname: os.Hostname, lookupEnv: os.LookupEnv,
+		org: sandholdOrgSeamFor(cfgPath),
 	}, nil
 }
 
@@ -430,22 +620,35 @@ func newSandboxConnectCmd() *cobra.Command {
 		noBrowser bool
 		browser   bool
 		yes       bool
+		viaOrg    bool
 	)
+	// The org path's words, only in a build that has it: the individual
+	// edition's tree leaves the org path out (sandholdDashOrgView is nil).
+	short := "Connect this machine to a SandHold node: in one step on the default node, or by the node's sign-in page for another (Observer keeps the key)"
+	orgLong := ""
+	if sandholdDashOrgView != nil {
+		short = "Connect this machine to a SandHold node: in one step on the default node, by the node's sign-in page for another (Observer keeps the key), or --org as an org member (no key kept)"
+		orgLong = "\n\n" +
+			"With --org, an enrolled member of an Observer org connects through the org instead: no key is kept, and every\n" +
+			"call carries a short-lived token from the org's Agent Access, bound to this machine's key. The node is the one\n" +
+			"your organization published or delivered (or the one named, when the org server itself issues the tokens). Your\n" +
+			"role needs use:sandbox, and the org needs Agent Access on."
+	}
 	cmd := &cobra.Command{
 		Use:   "connect [<node-url>]",
-		Short: "Connect this machine to a SandHold node: in one step on the default node, or by the node's sign-in page for another (Observer keeps the key)",
-		Long: "Connect this machine to a SandHold node. The dashboard does the same from its Connect button (Terminals > Sandboxes).\n\n" +
-			"Observer asks the node for a sign-in code, shows you the node's approval page\n" +
-			"and the code (and opens the page when it is on the node you named), and waits while you approve this machine there.\n" +
-			"The key the node then gives is kept in this machine's keychain and sent only to that node. Observer prints who you\n" +
-			"are signed in as and which isolation the node offers. SANDHOLD_URL and SANDHOLD_API_KEY, when set, win over it (CI).\n\n" +
+		Short: short,
+		Long: "Connect this machine to a SandHold node. The SandHold card's Connect button (Terminals > Settings > Sandboxes) does the same.\n\n" +
+			"Observer asks the node for a sign-in code, shows you the node's approval page and the code (and opens the page when\n" +
+			"it is on the node you named), and waits while you approve this machine there. The key the node then gives is kept in\n" +
+			"this machine's keychain and sent only to that node. Observer prints who you are signed in as and which isolation tiers\n" +
+			"the node offers. SANDHOLD_URL and SANDHOLD_API_KEY, when both are set, win over a saved sign-in (CI).\n\n" +
 			"With no node named and this machine not connected, it connects to SandHold's public node, " + sandhold.DefaultNode + "\n" +
 			"(SANDHOLD_DEFAULT_URL names another), in one step with no browser: it shows that it makes a SandHold account for this\n" +
 			"machine there (the node's Starter offer) and that connecting accepts SandHold's Terms and DPA (their addresses), asks\n" +
 			"(--yes accepts without asking), and keeps the key the node gives. The machine holds a device key for the node in its\n" +
 			"keychain, so an expired key is renewed without you. A node without the one-step sign-up, or --browser, uses the\n" +
 			"browser sign-in instead: a new person creates an account on the page that opens (an email, a password and a code\n" +
-			"from an authenticator app). Observer then prints the account's plan (its credit and limits, and where to add a card).",
+			"from an authenticator app)." + orgLong,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			deps, err := sandholdDefaultDeps(cfgPath)
@@ -455,6 +658,12 @@ func newSandboxConnectCmd() *cobra.Command {
 			raw := ""
 			if len(args) == 1 {
 				raw = args[0]
+			}
+			if viaOrg {
+				if sandholdOrgConnect == nil {
+					return errors.New("sandbox connect --org: this build has no org connection (the Agent Access relay is not in it)")
+				}
+				return sandholdOrgConnect(cmd.Context(), cmd.OutOrStdout(), deps, cfgPath, raw)
 			}
 			opts := sandholdConnectOpts{noBrowser: noBrowser, browser: browser, yes: yes}
 			if isInteractiveTerminal(cmd) {
@@ -467,6 +676,13 @@ func newSandboxConnectCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&noBrowser, "no-browser", false, "print the approval page's address without opening a browser")
 	cmd.Flags().BoolVar(&browser, "browser", false, "sign in on the node's page (email, password and an authenticator code), even where the one-step sign-up would do")
 	cmd.Flags().BoolVar(&yes, "yes", false, "with no node named: accept SandHold's Terms and DPA and connect without asking")
+	cmd.Flags().BoolVar(&viaOrg, "org", false, "connect through your Observer org (an enrolled member with use:sandbox): no key is kept")
+	if sandholdDashOrgView == nil {
+		// The individual edition's tree (no org path) does not offer --org;
+		// the flag still parses, so a line that names it gets this build's
+		// refusal, and the guard's row for the command keeps its shape.
+		_ = cmd.Flags().MarkHidden("org")
+	}
 	return cmd
 }
 
@@ -474,7 +690,7 @@ func newSandboxDisconnectCmd() *cobra.Command {
 	var cfgPath string
 	cmd := &cobra.Command{
 		Use:   "disconnect",
-		Short: "Disconnect this machine from its SandHold node: revoke the key it holds (an org member's connection keeps none) and forget the connection",
+		Short: "Disconnect this machine from its SandHold node: revoke the key at the node and forget it here",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			deps, err := sandholdDefaultDeps(cfgPath)
@@ -512,6 +728,9 @@ func sandholdClientID(hostname func() (string, error)) string {
 // runSandholdDisconnect is `observer sandbox disconnect`.
 func runSandholdDisconnect(ctx context.Context, w io.Writer, deps sandholdDeps) error {
 	out := sandhold.PlainWriter(w)
+	// The last failed org connect described a connection this person is
+	// ending: it goes too, so the row does not keep its reason.
+	defer sandholdRecordOrgCheck(deps.observerDir, "", time.Now())
 	saved, err := sandholdLoadCredential(deps.observerDir)
 	conn, _ := sandholdLoadConnection(deps.observerDir)
 	if err != nil {
@@ -531,6 +750,10 @@ func runSandholdDisconnect(ctx context.Context, w io.Writer, deps sandholdDeps) 
 		if conn != nil {
 			if err := sandholdForget(deps.observerDir); err != nil {
 				return fmt.Errorf("sandbox disconnect: %w", err)
+			}
+			if conn.ViaOrg() {
+				fmt.Fprintf(out, "Disconnected from %s. It was an org connection, so no key was kept; tokens already issued expire within minutes.\n", conn.URL)
+				return nil
 			}
 			fmt.Fprintf(out, "No key was kept for %s; its connection record is removed.\n", conn.URL)
 			return nil

@@ -18,8 +18,10 @@ import (
 
 	"github.com/marmutapp/superbased-observer/internal/config"
 	"github.com/marmutapp/superbased-observer/internal/db"
+	"github.com/marmutapp/superbased-observer/internal/store"
 	"github.com/marmutapp/superbased-observer/internal/telemetry"
 	"github.com/marmutapp/superbased-observer/internal/telemetry/contract"
+	"github.com/marmutapp/superbased-observer/internal/telemetrygate"
 )
 
 // telemetryDisclosure is what `observer telemetry consent <tier>` prints
@@ -32,27 +34,30 @@ const telemetryDisclosure = `TELEMETRY: what each tier sends (the sharing ladder
               durations, tool-use counts, token totals by model tier, error
               classes, app version and OS/arch, and for each prompt cycle the
               model and provider family, input and output sizes, cache
-              percentage, end-to-end time, and whether the turn was your
+              percentage, end-to-end time, whether the turn was your
               prompt, a system nudge or a tool call (classified on this
-              machine; only the label is sent), and whether each session
+              machine; only the label is sent) and a turn id (made on this
+              machine from a random key, never the prompt), and whether each session
               was started from the app's own terminal. Every field comes from a closed
               list in the published contract (` + contract.Version + `), which refuses any other
               field: never prompt or output text, code, file contents, file
               paths, project names or commands.
   enrichment  reserved for opt-in enrichment; today it sends what baseline sends.
-  deep        baseline + truncated, scrubbed command lines and tool arguments
-              (its own disclosure, shown above when you choose it; 90-day
+  deep        baseline, and room for truncated, scrubbed command lines (this
+              version sends none yet; its own disclosure, shown above when you choose it; 90-day
               server-side cap; purged when you step down).
 
 WHERE:  SuperBased cloud (the telemetry lane at the [telemetry] endpoint,
         cloud.superbased.app by default), or your self-hosted reporter if you
         ran 'observer telemetry register'. A batch about every 15 minutes,
         size-capped.
-YOURS:  see your machines' usage on that server's web page, and link your
-        other machines with one code ('observer telemetry link') to compare
-        them from any device. The code shows only these counts.
-WHO:    an install id derived from this machine's cloud device key (generated
-        here and kept in the OS keychain; no account, nothing hardware-derived).
+YOURS:  where the telemetry server offers it, you can link your machines
+        with one code ('observer telemetry link', which says whether it
+        does). The code shows only these counts.
+WHO:    an install id from a key this machine makes only for usage telemetry
+        (derived from its cloud device key, which is generated here and kept in
+        the OS keychain; no account, nothing hardware-derived). It shares no
+        identifier with a SuperBased Cloud sign-in on this machine.
         'observer telemetry data' shows what the server holds;
         'observer telemetry delete --yes' removes it;
         'observer telemetry reset-id --yes' revokes it and starts a new key
@@ -69,13 +74,16 @@ OFF:    'observer telemetry consent off' or the dashboard switch (Settings,
 func newTelemetryCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "telemetry",
-		Short: "Show and control usage telemetry (content-free baseline, on by default)",
+		Short: "Show and control usage telemetry (content-free; on by default)",
 		Long: "Inspect and control the usage telemetry collector. Usage telemetry is on by\n" +
-			"default: about every 15 minutes it sends content-free counts, sizes and timings\n" +
-			"(never text, code or file paths) to cloud.superbased.app, where you can see and\n" +
-			"compare your linked machines (`link`). `consent off`, the dashboard switch\n" +
-			"(Settings, Account) or OBSERVER_TELEMETRY=off stops it; [telemetry] enabled =\n" +
-			"false stops the sending loop. OBSERVER_TELEMETRY_ENDPOINT=<https URL> replaces the default endpoint\n" +
+			"default at the content-free baseline tier: about every 15 minutes it sends\n" +
+			"counts, sizes and timings (never text, code or file paths) to\n" +
+			"cloud.superbased.app, so you can see and compare your linked machines there.\n" +
+			"A one-time notice says so. The tiers are off, baseline (the default),\n" +
+			"enrichment and deep; enrichment and deep need your consent. `consent off`,\n" +
+			"the dashboard switch (Settings, Account) or OBSERVER_TELEMETRY=off stops it;\n" +
+			"[telemetry] enabled = false stops the sending loop.\n" +
+			"OBSERVER_TELEMETRY_ENDPOINT=<https URL> replaces the default endpoint\n" +
 			"(a configured [telemetry] endpoint still wins).\n" +
 			"`show` reports the current posture; `consent` sets the tier after full\n" +
 			"disclosure; `enable`/`disable` gate the daemon batcher; `data` and `delete`\n" +
@@ -109,40 +117,31 @@ func newTelemetryShowCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("load config: %w", err)
 			}
-			tc := cfg.Telemetry
-			out := cmd.OutOrStdout()
-			fmt.Fprintf(out, "consent tier:  %s\n", tc.EffectiveTier())
-			fmt.Fprintf(out, "collector:     %s\n", enabledWord(tc.Enabled))
-			ep := tc.ResolveEndpoint()
-			fmt.Fprintf(out, "endpoint:      %s\n", ep.Describe())
-			if ep.Warning != "" {
-				fmt.Fprintf(out, "WARN:          %s\n", ep.Warning)
-			}
-			if tc.Enabled {
-				fmt.Fprintf(out, "batch:         every %ds ±10%%, cap %d bytes compressed\n",
-					tc.BatchIntervalSeconds, tc.MaxBatchBytes)
-			}
-			if killed := config.TelemetryKillSwitchActive(); killed {
-				fmt.Fprintln(out, "kill switch:   ENGAGED (OBSERVER_TELEMETRY is set): nothing is emitted or sent")
-			}
-			if hint := telemetryOffHint(tc); hint != "" {
-				fmt.Fprintln(out, "\n"+hint)
-			}
+			// The running daemon decides what is sent, with its own
+			// environment (telemetry_show.go); this process's answer is
+			// only the fallback.
+			d, dErr := readDaemonTelemetrySettings(cmd.Context(), "")
+			printTelemetryShow(cmd.OutOrStdout(), cfg, d, dErr, config.TelemetryKillSwitchActive())
 			return nil
 		},
 	}
 }
 
-// telemetryOffHint is the line `telemetry show` ends with when nothing is
-// sent: which of the three keys is off, and the one step that turns the
-// content-free default back on. Empty while telemetry is on.
+// telemetryOffHint is telemetryOffHintFor with this process's kill switch.
 func telemetryOffHint(tc config.TelemetryConfig) string {
+	return telemetryOffHintFor(tc.EffectiveTier(), tc.Enabled, config.TelemetryKillSwitchActive())
+}
+
+// telemetryOffHintFor is the line `telemetry show` ends with when nothing is
+// sent: which of the three keys is off, and the one step that turns the
+// content-free default back on. Empty when none of them is off.
+func telemetryOffHintFor(tier string, enabled, killSwitch bool) string {
 	switch {
-	case config.TelemetryKillSwitchActive():
+	case killSwitch:
 		return "Telemetry is off: OBSERVER_TELEMETRY is set. Unset it and restart Observer to turn the content-free default back on."
-	case tc.EffectiveTier() == contract.TierOff:
+	case tier == contract.TierOff:
 		return "Telemetry is off. `observer telemetry consent baseline` turns the content-free default back on."
-	case !tc.Enabled:
+	case !enabled:
 		return "Telemetry is off: the sending loop is disabled. `observer telemetry enable` turns it back on."
 	}
 	return ""
@@ -174,7 +173,7 @@ func newTelemetryConsentCmd() *cobra.Command {
 				fmt.Fprintln(cmd.OutOrStdout(), "---")
 			}
 			fmt.Fprint(cmd.OutOrStdout(), telemetryDisclosure)
-			res, err := applyTelemetryConsentChange(tier)
+			res, err := applyTelemetryConsentChange(tier, telemetryViaConsent)
 			for _, n := range res.Notes {
 				fmt.Fprintln(cmd.OutOrStdout(), n)
 			}
@@ -202,8 +201,12 @@ type telemetryConsentChange struct {
 // the telemetry server hold the change in the same act (a raise above
 // baseline fails and rolls back when the server cannot record it), and
 // moves the "collected from" watermark when the change passes through off.
-// The caller shows the disclosure first.
-func applyTelemetryConsentChange(tier string) (telemetryConsentChange, error) {
+// The caller shows the disclosure first. It then records the consent (the
+// receipt enrichment and deep need before anything at that tier is sent) and,
+// for a tier above off, that the notice was shown: the person read the
+// disclosure to give it. via names where (telemetryViaConsent for
+// the command, telemetryViaDashboard for the switch).
+func applyTelemetryConsentChange(tier, via string) (telemetryConsentChange, error) {
 	res := telemetryConsentChange{Tier: tier}
 	if !contract.ValidTier(tier) {
 		return res, fmt.Errorf("unknown tier %q; valid: off, baseline, enrichment, deep (legacy: usage, error)", tier)
@@ -267,21 +270,38 @@ func applyTelemetryConsentChange(tier string) (telemetryConsentChange, error) {
 	// The "collected from" watermark: any consent change through off
 	// restarts collection from now. Turning it off records the off moment;
 	// turning it on from off records the on moment, so the off period is
-	// never counted (telemetry_watermark.go).
-	if tier == contract.TierOff || prevTier == contract.TierOff {
+	// never counted (telemetry_watermark.go). A raise between two tiers
+	// that are on (error to baseline, baseline to enrichment or deep, one
+	// branch to the other) moves it too: the higher tier covers only
+	// activity after this consent, never the look-back before it (v1.49.2
+	// TEL-S10 ruling).
+	if tier == contract.TierOff || prevTier == contract.TierOff || !telemetrygate.Admits(prevTier, tier) {
 		telemetryMarkNotPermitted(cfg, time.Now())
+	}
+	// The recorded consent (telemetry_gate.go). Its write failing leaves
+	// enrichment and deep off and baseline on the default: say so.
+	now := time.Now()
+	if err := writeTelemetryConsentReceipt(cfg, contract.EffectiveTier(tier), via, now); err != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("could not record the consent (%v); enrichment and deep send nothing until it is recorded", err))
+	}
+	if tier != contract.TierOff {
+		if err := recordTelemetryNoticeShown(cfg, via, now); err != nil {
+			res.Warnings = append(res.Warnings, fmt.Sprintf("could not record that the notice was shown (%v)", err))
+		}
 	}
 	res.Notes = append(res.Notes, fmt.Sprintf("consent tier set to %s.", tier))
 	return res, nil
 }
 
 // consentNeedsServer reports whether a consent change from prev to next must
-// be recorded by the server before it takes effect locally: only a raise to
-// a rung above baseline. Baseline is the default every install starts at
-// with no server exchange, so turning telemetry back on never depends on the
-// server being reachable; neither does any downgrade.
+// be recorded by the server before it takes effect locally: only a move to
+// a tier above the content-free default (deep, enrichment) that prev did not
+// already allow, which includes a move between deep and enrichment (TEL-4:
+// they are separate branches, not one ladder). Baseline is the default every
+// install starts at with no server exchange, so turning telemetry back on
+// never depends on the server being reachable; neither does any downgrade.
 func consentNeedsServer(prev, next string) bool {
-	return tierRank(next) > tierRank(contract.TierBaseline) && tierRank(next) > tierRank(prev)
+	return telemetrygate.AboveDefault(next) && !telemetrygate.Admits(prev, next)
 }
 
 // applyTelemetryConsent persists the tier and purges now-inadmissible rows.
@@ -294,10 +314,12 @@ func applyTelemetryConsent(tier string) error {
 	if err != nil {
 		return err
 	}
-	// Purge on downgrade (fail-soft: the config change is the durable act).
-	if tier == contract.TierOff || tier == contract.TierError || tier == contract.TierUsage || tier == contract.TierBaseline {
+	// Purge staged rows the new tier may not emit, on any change (a
+	// downgrade, or a move between deep and enrichment; TEL-4); fail-soft:
+	// the config change is the durable act.
+	if contract.ValidTier(tier) {
 		if database, derr := openTelemetryDB(resolved, cfg); derr == nil {
-			c := telemetry.NewCollector(database, telemetry.CollectorConfig{Tier: tier})
+			c := telemetry.NewCollector(telemetryStoreFor(database), telemetry.CollectorConfig{Tier: tier})
 			if _, perr := c.PurgeAboveTier(context.Background(), tier); perr != nil {
 				fmt.Fprintf(os.Stderr, "WARN telemetry purge on downgrade: %v\n", perr)
 			}
@@ -406,6 +428,12 @@ func telemetryRegisterWithCode(code string) (string, error) {
 // On success the collector ADOPTS the server-issued install id (see
 // adoptServerInstallID) — the wire identity must be the registered one.
 func telemetryRegister(cfg config.Config, code string) (token, installID string, err error) {
+	if ep := cfg.Telemetry.ResolveEndpoint(); ep.URL == "" {
+		if ep.Warning != "" {
+			return "", "", fmt.Errorf("register: %s", ep.Warning)
+		}
+		return "", "", fmt.Errorf("register: no telemetry endpoint configured")
+	}
 	if p := telemetryTokenPath(cfg); p != "" {
 		if b, rerr := os.ReadFile(p); rerr == nil && len(strings.TrimSpace(string(b))) > 0 {
 			return "", "", fmt.Errorf("already registered (token at %s); use reset-id to rotate", p)
@@ -467,22 +495,43 @@ func adoptServerInstallID(cfg config.Config, serverIID string) error {
 	defer database.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := database.ExecContext(ctx,
-		`UPDATE telemetry_state SET install_id = ?, next_seq = 1, last_ack_seq = 0 WHERE id = 1`, serverIID); err != nil {
-		return fmt.Errorf("update telemetry_state: %w", err)
-	}
-	if _, err := database.ExecContext(ctx, `DELETE FROM telemetry_staged`); err != nil {
-		return fmt.Errorf("purge staged under prior identity: %w", err)
+	if err := store.NewTelemetryStore(database).ReplaceInstallID(ctx, serverIID); err != nil {
+		return fmt.Errorf("replace install identity: %w", err)
 	}
 	return nil
+}
+
+// telemetryStoreFor is the telemetry collector's store seam over an open
+// node database (TEL-S9): every collector cmd/observer builds is constructed
+// over it, so the collector holds no SQL of its own.
+func telemetryStoreFor(database *sql.DB) telemetry.Store {
+	return store.NewTelemetryStore(database)
 }
 
 func newTelemetryResetIDCmd() *cobra.Command {
 	var yes bool
 	cmd := &cobra.Command{
 		Use:   "reset-id",
-		Short: "Rotate the install id (orphans prior history; purges staged rows)",
-		Args:  cobra.NoArgs,
+		Short: "Rotate the install id and start a new turn id sequence (purges staged rows)",
+		Long: `reset-id gives this machine a new usage telemetry install id.
+
+Staged events that were not sent yet are dropped and derived again under the
+new id. Prompt-cycle turn ids sent under the new id use a new local key, so
+they cannot be joined to the old id's.
+
+On the SuperBased Cloud lane (--yes): it revokes the current install on the
+server, deletes the record version 1.49.1 sent under this machine's device
+key, and replaces the cloud device key, which also signs this machine out of
+cloud intelligence. A revoked install's events stay on the server until its
+retention ends; run 'observer telemetry delete --yes' first to remove them.
+
+With OBSERVER_TELEMETRY set (the kill switch) nothing reaches the server: the
+current install is not revoked, and the record version 1.49.1 sent under the
+device key can no longer be revoked or deleted once that key is replaced.
+
+On a self-hosted reporter it drops the install token; run 'observer telemetry
+register' to register the new id there.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			msg, err := telemetryResetID(cmd.Context(), yes)
 			if err != nil {
@@ -509,7 +558,7 @@ func telemetryResetID(ctx context.Context, yes bool) (string, error) {
 		return "", err
 	}
 	defer cleanup()
-	c := telemetry.NewCollector(database, telemetry.CollectorConfig{
+	c := telemetry.NewCollector(telemetryStoreFor(database), telemetry.CollectorConfig{
 		Tier: cfg.Telemetry.EffectiveTier(),
 	})
 	// Cloud lane (no reporter install token): the install id is
@@ -521,7 +570,10 @@ func telemetryResetID(ctx context.Context, yes bool) (string, error) {
 		if err := resetCloudTelemetryID(ctx, cfg, c); err != nil {
 			return "", err
 		}
-		return "install revoked server-side and the device key cleared; the next batch creates a new key and install id. Prior history is orphaned and ages out. Sign in to cloud intelligence again if you use it.", nil
+		if config.TelemetryKillSwitchActive() {
+			return "device key cleared and the install id reset locally; OBSERVER_TELEMETRY is set, so nothing reached the server: the earlier install was not revoked, and a record version 1.49.1 sent under the old device key can no longer be reached. Turn ids start a new sequence. Sign in to cloud intelligence again if you use it.", nil
+		}
+		return "install revoked server-side and the device key cleared; the next batch creates a new key and install id, and turn ids start a new sequence that cannot be joined to the old id's. The old id's events age out. Sign in to cloud intelligence again if you use it.", nil
 	}
 	fresh, err := c.ResetInstallID(context.Background())
 	if err != nil {
@@ -531,7 +583,7 @@ func telemetryResetID(ctx context.Context, yes bool) (string, error) {
 	if p := telemetryTokenPath(cfg); p != "" {
 		_ = os.Remove(p)
 	}
-	return fmt.Sprintf("install id rotated to %s; prior history orphaned server-side. Run `observer telemetry register` to re-register.", fresh), nil
+	return fmt.Sprintf("install id rotated to %s; turn ids start a new sequence that cannot be joined to the old id's. Run `observer telemetry register` to re-register.", fresh), nil
 }
 
 // --- shared plumbing -------------------------------------------------------

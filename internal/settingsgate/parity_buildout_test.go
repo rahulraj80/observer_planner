@@ -22,28 +22,41 @@ const schemaBaselineFile = "testdata/schema-leaves-before-buildout.txt"
 // notBuildOutKeys are leaves added after the baseline by work outside the
 // Plane A build-out (a merge from main), each with its reason. A key here is
 // outside principle 10's Plane A scope on purpose.
+// sdkSandboxKeyReason excepts the SDK sandbox's keys (apps.sandbox,
+// docs/sdk-sandbox.md): sandbox settings beside [terminal.sandbox], set in
+// the config file, the CLI or the sandbox card's App sandbox limits group,
+// and a D19 budget family (SDKSBX-7) an agent only proposes; not an AI Apps
+// observability key.
+const sdkSandboxKeyReason = "the SDK sandbox's limits and backend (apps.sandbox): a sandbox setting beside [terminal.sandbox], gated as a D19 budget family, not an AI Apps observability key"
+
 var notBuildOutKeys = map[string]string{
-	"licenses.licenses":                                     "this fork's license usage records (Licenses page), not a Plane A build-out key",
-	"llm.connections":                                       "this fork's local LLM connections for analysis (Settings > LLM connections card), not a Plane A build-out key",
-	"telemetry.batch_interval_seconds":                      "this fork's usage telemetry rail (PRIVACY.md), not a Plane A build-out key; set in config.toml or with `observer telemetry consent`",
-	"telemetry.enabled":                                     "this fork's usage telemetry rail (PRIVACY.md), not a Plane A build-out key; set in config.toml or with `observer telemetry consent`",
-	"telemetry.endpoint":                                    "this fork's usage telemetry rail (PRIVACY.md), not a Plane A build-out key; set in config.toml or with `observer telemetry consent`",
-	"telemetry.install_token_file":                          "this fork's usage telemetry rail (PRIVACY.md), not a Plane A build-out key; set in config.toml or with `observer telemetry consent`",
-	"telemetry.max_batch_bytes":                             "this fork's usage telemetry rail (PRIVACY.md), not a Plane A build-out key; set in config.toml or with `observer telemetry consent`",
-	"telemetry.tier":                                        "this fork's usage telemetry rail (PRIVACY.md), not a Plane A build-out key; set in config.toml or with `observer telemetry consent`",
-	"terminal.launch.auto_confirm_agent":                    "this fork's owner switch for agent launch confirmation (off by default), not a Plane A build-out key",
-	"terminal.sandbox.hosted.sandhold.allow_private_ranges": "this fork's SandHold vendor block; its node is the one `observer sandbox connect` signed in to, not a Plane A build-out key",
-	"terminal.sandbox.hosted.sandhold.box_binary":           "this fork's SandHold vendor block; its node is the one `observer sandbox connect` signed in to, not a Plane A build-out key",
-	"terminal.sandbox.hosted.sandhold.endpoint":             "this fork's SandHold vendor block; its node is the one `observer sandbox connect` signed in to, not a Plane A build-out key",
-	"terminal.sandbox.hosted.sandhold.endpoint_spki_sha256": "this fork's SandHold vendor block; its node is the one `observer sandbox connect` signed in to, not a Plane A build-out key",
-	"terminal.sandbox.hosted.sandhold.region":               "this fork's SandHold vendor block; its node is the one `observer sandbox connect` signed in to, not a Plane A build-out key",
-	"terminal.sandbox.hosted.sandhold.template":             "this fork's SandHold vendor block; its node is the one `observer sandbox connect` signed in to, not a Plane A build-out key",
-	"launch.start_daemon":                                   "the launchers' daemon autostart (L-169, feat/launcher-autostart): a coding-agent launcher setting, not Plane A",
-	"launch.start_daemon_wait_seconds":                      "the launchers' daemon autostart wait (L-169, feat/launcher-autostart): a coding-agent launcher setting, not Plane A",
-	"proxy.app_lanes.budget":                                appLaneKeyReason,
-	"proxy.app_lanes.include_usage":                         appLaneKeyReason,
-	"proxy.app_lanes.models":                                appLaneKeyReason,
-	"proxy.app_lanes.worst_case_output_tokens":              appLaneKeyReason,
+	"licenses.licenses":                        "this fork's license usage records (Licenses page), not a Plane A build-out key",
+	"llm.connections":                          "this fork's local LLM connections for analysis (Settings > LLM connections card), not a Plane A build-out key",
+	"protect.arrest":                           protectKeyReason,
+	"protect.backup":                           protectKeyReason,
+	"protect.backup_database_every_days":       protectKeyReason,
+	"protect.backup_dir":                       protectKeyReason,
+	"protect.backup_every_hours":               protectKeyReason,
+	"protect.cpu_percent_limit":                protectKeyReason,
+	"protect.disk_write_mb_per_hour_limit":     protectKeyReason,
+	"protect.log_repeats_per_minute":           protectKeyReason,
+	"protect.memory_mb_limit":                  protectKeyReason,
+	"protect.monitor":                          protectKeyReason,
+	"protect.recover":                          protectKeyReason,
+	"launch.start_daemon":                      "the launchers' daemon autostart (L-169, feat/launcher-autostart): a coding-agent launcher setting, not Plane A",
+	"launch.start_daemon_wait_seconds":         "the launchers' daemon autostart wait (L-169, feat/launcher-autostart): a coding-agent launcher setting, not Plane A",
+	"proxy.app_lanes.budget":                   appLaneKeyReason,
+	"proxy.app_lanes.include_usage":            appLaneKeyReason,
+	"proxy.app_lanes.models":                   appLaneKeyReason,
+	"proxy.app_lanes.worst_case_output_tokens": appLaneKeyReason,
+	"proxy.zen_pass_through":                   "the keyless OpenCode Zen pass-through switch (fork review ZEN-3): a coding-agent proxy setting, not Plane A",
+
+	"terminal.sandbox.apps.backend":              sdkSandboxKeyReason,
+	"terminal.sandbox.apps.box_minutes_per_day":  sdkSandboxKeyReason,
+	"terminal.sandbox.apps.boxes_at_once":        sdkSandboxKeyReason,
+	"terminal.sandbox.apps.max_lifetime_seconds": sdkSandboxKeyReason,
+	"terminal.sandbox.apps.runs_per_minute":      sdkSandboxKeyReason,
+	"terminal.sandbox.apps.timeout_seconds":      sdkSandboxKeyReason,
 
 	"security.assessments.llmrt_enabled":                 llmrtKeyReason,
 	"security.assessments.llmrt_max_requests":            llmrtKeyReason,
@@ -55,8 +68,57 @@ var notBuildOutKeys = map[string]string{
 	"security.assessments.llmrt_allowed_hosts":           llmrtKeyReason,
 	"security.assessments.llmrt_request_timeout_seconds": llmrtKeyReason,
 	"security.assessments.llmrt_stop_after_errors":       llmrtKeyReason,
-	"security.assessments.box_extra_hosts":               "the box assessment's extra hosts switch (Q2, a local Code security setting in [security.assessments]), not a Plane A build-out key; its surfaces are Settings > Code security, the plan's tick and --no-extra-hosts",
+
+	"security.assessments.box_enabled":       boxKeyReason,
+	"security.assessments.box_min_isolation": boxKeyReason,
+	"security.assessments.box_steps":         boxKeyReason,
+	"security.assessments.box_scan_minutes":  boxKeyReason,
+
+	"terminal.sandbox.sandhold.allow_pause":          sandholdKeyReason,
+	"terminal.sandbox.sandhold.box_binary":           sandholdKeyReason,
+	"terminal.sandbox.sandhold.max_lifetime_seconds": sandholdKeyReason,
+	"terminal.sandbox.sandhold.template":             sandholdKeyReason,
+	"terminal.sandbox.sandhold.timeout_seconds":      sandholdKeyReason,
+
+	"terminal.sandbox.hosted.model_route": hostedModelRouteReason,
+
+	"security.assessments.box_extra_hosts": "the box assessment's extra hosts switch (from Rahul Raj's fork, ported onto the box assessment): a local Code security setting in [security.assessments], whose surfaces are Settings > Code security, the plan's tick and --no-extra-hosts; not a Plane A build-out key",
+
+	"telemetry.batch_interval_seconds": telemetryKeyReason,
+	"telemetry.enabled":                telemetryKeyReason,
+	"telemetry.endpoint":               telemetryKeyReason,
+	"telemetry.install_token_file":     telemetryKeyReason,
+	"telemetry.max_batch_bytes":        telemetryKeyReason,
+	"telemetry.tier":                   telemetryKeyReason,
+
+	"terminal.launch.auto_confirm_agent": "the owner switch for confirming an agent's terminal launch (from Rahul Raj's fork, off by default): a coding-agent terminal setting, not a Plane A build-out key",
 }
+
+// telemetryKeyReason: the usage telemetry rail's settings (from Rahul Raj's
+// fork; PRIVACY.md, ledger TELEM-1 to TELEM-6) sit in [telemetry]; their
+// surfaces are config.toml, `observer telemetry` and Settings > Account,
+// outside the SDK build-out's observability scope.
+const telemetryKeyReason = "the usage telemetry rail's setting (PRIVACY.md, ledger TELEM-1): a [telemetry] key set in config.toml, with `observer telemetry` or in Settings > Account, outside the SDK build-out's observability scope"
+
+// boxKeyReason: the box assessment's four local settings (lane P4-BOXASSESS)
+// sit in the security block's [security.assessments] table like the LLM red
+// team's; their surface is the Code security Settings card and `observer config
+// set`, outside the build-out's observability scope.
+const boxKeyReason = "the box assessment's local setting (lane P4-BOXASSESS): a [security.assessments] key of the agent-run security assessments module, whose surface is the Code security Settings card and `observer config set`, outside the SDK build-out's observability scope"
+
+// hostedModelRouteReason: the hosted sandbox's model route (v1.49.1 SandHold
+// phase 3, the AI gateway as a SandHold box's model route) sits in
+// [terminal.sandbox.hosted], a coding-agent terminal sandbox block; its
+// surface is the hosted sandbox panel under Terminals > Sandboxes and
+// `observer config set`, outside the SDK build-out's observability scope.
+const hostedModelRouteReason = "the hosted sandbox's model route (v1.49.1 SandHold phase 3): a [terminal.sandbox.hosted] key of the coding-agent terminal sandbox, whose surface is the hosted sandbox panel under Terminals > Sandboxes and `observer config set`, outside the SDK build-out's observability scope"
+
+// sandholdKeyReason: the SandHold sandbox row's settings (v1.49.1 SandHold
+// phase 1) sit in [terminal.sandbox.sandhold], a coding-agent terminal
+// sandbox block; their surface is the SandHold card under Terminals >
+// Sandboxes and `observer config set`, outside the SDK build-out's
+// observability scope.
+const sandholdKeyReason = "the SandHold sandbox row's setting (v1.49.1 SandHold phase 1): a [terminal.sandbox.sandhold] key of the coding-agent terminal sandbox, whose surface is the SandHold card under Terminals > Sandboxes and `observer config set`, outside the SDK build-out's observability scope"
 
 // llmrtKeyReason: the LLM red team's ten local settings (lane
 // W3-SECASSESS-LLMRT) sit in the security block's [security.assessments] table,
@@ -71,6 +133,11 @@ const llmrtKeyReason = "the LLM red team's local setting (lane W3-SECASSESS-LLMR
 // and the dashboard's Model calls page (L9). Widening isPlaneAKey to them
 // shows proxy.app_lanes.models has no UI, CLI or MCP path yet (a follow-up
 // for the lead, named in the arc's final fold report).
+// protectKeyReason: the daemon's self-protection block ([protect]: its own
+// resource limits, backups and recovery), a node setting outside the SDK
+// build-out's observability scope.
+const protectKeyReason = "the daemon's self-protection ([protect]: resource limits, backups, recovery), a node setting, not a Plane A build-out key"
+
 const appLaneKeyReason = "the machine's local app lane (hosted AI gateway arc L7, decision 8): a proxy-block setting whose surface is the apps lane commands and the Model calls page, outside the SDK build-out's observability scope"
 
 // buildOutMachineKeys derives the build-out's machine keys from the schema:

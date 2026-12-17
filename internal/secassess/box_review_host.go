@@ -27,8 +27,6 @@ const BoxHostMessageMax = 300
 const boxHostBodyMax = 16 << 10
 
 var (
-	// boxHostPlaceholder matches the node's placeholder and anything that continues it.
-	boxHostPlaceholder = regexp.MustCompile(`(?i)` + regexp.QuoteMeta(BoxPlaceholderPrefix) + `[A-Za-z0-9._~+/=-]*`)
 	// boxHostBearer matches a credential written after its scheme.
 	boxHostBearer = regexp.MustCompile(`(?i)\b(bearer\s+|basic\s+|api[_-]?key\s*[:=]\s*|authorization\s*[:=]\s*)([A-Za-z0-9._~+/=-]{16,})`)
 	// boxHostPrefixed are provider key forms by their well-known beginnings.
@@ -43,7 +41,7 @@ var (
 // JSON error message or detail when the body is JSON, the plain text otherwise, with
 // the placeholder, masked key forms and anything key-shaped replaced, on one line and
 // cut to BoxHostMessageMax characters. It returns "" when the body says nothing.
-func BoxReviewHostMessage(body []byte) string {
+func BoxReviewHostMessage(body []byte, placeholderPrefix string) string {
 	if len(body) > boxHostBodyMax {
 		body = body[:boxHostBodyMax]
 	}
@@ -56,15 +54,19 @@ func BoxReviewHostMessage(body []byte) string {
 	} else if strings.HasPrefix(text, "<") {
 		text = boxHostTags.ReplaceAllString(text, " ")
 	}
-	return BoxReviewCut(CleanText(BoxReviewScrubKeyShapes(text), BoxHostMessageMax+3), BoxHostMessageMax)
+	return BoxReviewCut(CleanText(BoxReviewScrubKeyShapes(text, placeholderPrefix), BoxHostMessageMax+3), BoxHostMessageMax)
 }
 
-// BoxReviewScrubKeyShapes replaces what could be a key in s: the node's placeholder,
+// BoxReviewScrubKeyShapes replaces what could be a key in s: the sandbox's placeholder
+// (placeholderPrefix is what it puts in a box for a secret it keeps bound to a host),
 // a masked key (a word with *** or ... or an ellipsis inside it), a credential after
 // its scheme, a provider's key form and any long opaque run of key characters. It is
 // the redaction of a host's words, which may quote what it received.
-func BoxReviewScrubKeyShapes(s string) string {
-	s = boxHostPlaceholder.ReplaceAllString(s, "[placeholder]")
+func BoxReviewScrubKeyShapes(s, placeholderPrefix string) string {
+	if boxPlaceholderPrefix.MatchString(placeholderPrefix) {
+		ph := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(placeholderPrefix) + `[A-Za-z0-9._~+/=-]*`)
+		s = ph.ReplaceAllString(s, "[placeholder]")
+	}
 	s = boxHostBearer.ReplaceAllString(s, "${1}[key]")
 	s = boxHostMasked(s)
 	s = boxHostPrefixed.ReplaceAllString(s, "[key]")

@@ -175,7 +175,18 @@ type Pending struct {
 	Origin    termrun.Origin
 	CreatedAt time.Time
 	ExpiresAt time.Time
+	// Kind and Subject place the hold for the person's exceptions
+	// (internal/approvals): the route it was asked on, and what inside it
+	// the request is bound to. Empty for a hold no exception may cover.
+	Kind, KindLabel, Subject string
+	// TTL, when set, is how long this hold waits (at most MaxPendingTTL);
+	// zero is the store's DefaultPendingTTL.
+	TTL time.Duration
 }
+
+// MaxPendingTTL bounds a hold's own TTL (approvals plan 5.2: a held action
+// waits up to 24 h).
+const MaxPendingTTL = 24 * time.Hour
 
 // PendingDetail is one bound field of a held launch as a human reads it.
 type PendingDetail struct {
@@ -231,7 +242,11 @@ func (h *Holds[T]) Hold(p Pending, action T) (Pending, error) {
 		return Pending{}, refuse(CodeTooManyPending, "launch", "%d launches already wait for a human's confirm; confirm or reject one first", h.max)
 	}
 	p.ID, p.CreatedAt = id, h.now()
-	p.ExpiresAt = p.CreatedAt.Add(h.ttl)
+	ttl := h.ttl
+	if p.TTL > 0 {
+		ttl = min(p.TTL, MaxPendingTTL)
+	}
+	p.ExpiresAt = p.CreatedAt.Add(ttl)
 	p.Origin = p.Origin.Normalized()
 	h.entries[id] = holdEntry[T]{p: p, action: action}
 	return p, nil

@@ -69,7 +69,7 @@ func serveAttach(_ context.Context, ln net.Listener, _ attachSocketHost, _ *slog
 // buildTerminalSurfaces builds no terminal stack: every surface is the
 // honest disabled zero value and close is a no-op.
 func buildTerminalSurfaces(context.Context, config.Config, *sql.DB, *slog.Logger, *nodeFeaturesHandle) (terminalSurfaces, error) {
-	return terminalSurfaces{close: func() {}}, nil
+	return terminalSurfaces{close: func() {}, launchOff: dashapi.LaunchOffNotBuilt}, nil
 }
 
 // wireRemoteExecuteTier has no terminal stack to arm.
@@ -168,14 +168,14 @@ const attachInBuild = false
 // sandboxSignInForbiddenSeam is nil in a build without terminals.
 func sandboxSignInForbiddenSeam(string) func() bool { return nil }
 
+// sandboxSeizeHostSeam is nil: a build without terminals has no strace
+// switch rows.
+func sandboxSeizeHostSeam() func() dashapi.SandboxSeizeHost { return nil }
+
 // sandboxBoxWordsSeam is nil in a build without terminals: no run has a box.
 func sandboxBoxWordsSeam(string) func(string, string, bool) (dashapi.BoxWords, bool) {
 	return nil
 }
-
-// sandboxSeizeHostSeam is nil: a build without terminals has no strace
-// switch rows.
-func sandboxSeizeHostSeam() func() dashapi.SandboxSeizeHost { return nil }
 
 // sandboxGatewayPortFunc answers nil in a build without terminals: there is no
 // in-box gateway whose port a target could collide with.

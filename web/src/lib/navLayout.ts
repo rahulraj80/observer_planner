@@ -1,5 +1,5 @@
-import type { NavGroup, NavItem } from "./nav.ts";
 import { PRODUCT_NAMES } from "../../../shared/lib/productNames.ts";
+import type { NavGroup, NavItem } from "./nav.ts";
 
 // Where each page sits in the sidebar. nav.ts stays the one table of pages
 // (ids, paths, labels and icons: a governance contract, and upstream's); this
@@ -36,7 +36,7 @@ export const NAV_MAIN_IDS = [
 ] as const;
 
 /** The bottom strip, in this order. */
-export const NAV_FOOT_IDS = ["messages", "requests", "you", "privacy", "settings"] as const;
+export const NAV_FOOT_IDS = ["approvals", "messages", "requests", "you", "privacy", "settings"] as const;
 
 /** The Advanced sub-groups and the pages each one names, in order. */
 export const NAV_ADVANCED: { id: string; label: string; items: string[] }[] = [
@@ -69,10 +69,9 @@ export const NAV_ADVANCED: { id: string; label: string; items: string[] }[] = [
     label: "Control",
     items: ["egress", "policies", "agent-config", "remote"],
   },
-  // Upstream's AI apps pages (v1.43, Plane A lane B5), listed only while app
-  // observability is on (APPS_NAV_IDS). Egress and Policies joined that
-  // group upstream; here they stay under Control.
   {
+    // Upstream's "Your apps" pages (app observability). The Sidebar shows
+    // them only when app observability is on, as upstream does.
     id: "apps",
     label: PRODUCT_NAMES.planea_local,
     items: [
@@ -191,12 +190,12 @@ export function layoutNav(
  * sub-group, or nothing for a main or foot page (the page name alone says
  * where it is). Pins do not change it: a page keeps one address.
  */
-export function navCrumb(groups: NavGroup[], pathname: string): { label: string; item: NavItem } | null {
+export function navCrumb(groups: NavGroup[], pathname: string): { id: string; label: string; item: NavItem } | null {
   for (const g of groups) {
     const item = g.items.find((i) => i.path === pathname);
     if (!item) continue;
     const a = advancedGroupOf(item.id, g.id);
-    return { label: NAV_ADVANCED.find((s) => s.id === a)?.label ?? "", item };
+    return { id: a ?? "", label: NAV_ADVANCED.find((s) => s.id === a)?.label ?? "", item };
   }
   return null;
 }

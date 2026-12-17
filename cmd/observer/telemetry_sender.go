@@ -10,6 +10,7 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/config"
 	"github.com/marmutapp/superbased-observer/internal/telemetry"
 	"github.com/marmutapp/superbased-observer/internal/telemetry/contract"
+	"github.com/marmutapp/superbased-observer/internal/telemetry/reporterhttp"
 )
 
 // telemetrySender is the loop's view of one ingest destination. Two exist:
@@ -28,18 +29,30 @@ type telemetrySender interface {
 
 // newTelemetrySender picks the destination: a stored reporter install token
 // means a self-hosted reporter; otherwise the cloud lane at the endpoint.
-func newTelemetrySender(cfg config.Config, collector *telemetry.Collector, logger *slog.Logger) (telemetrySender, error) {
-	if tok := telemetryLoadToken(cfg); tok != "" {
-		return &reporterSender{cfg: cfg, collector: collector, transport: &telemetry.Transport{Endpoint: cfg.Telemetry.EffectiveEndpoint(), Token: tok}}, nil
+//
+// consent is the live consent source the cloud lane re-checks before every
+// request (telemetryLiveConsent); the reporter path is gated by the loop's
+// per-cycle decision.
+// errNoTelemetryEndpoint: no telemetry endpoint is in force.
+var errNoTelemetryEndpoint = errors.New("no telemetry endpoint in force (none configured, or the configured one was refused); nothing is sent")
+
+func newTelemetrySender(cfg config.Config, consent func() string, collector *telemetry.Collector, logger *slog.Logger) (telemetrySender, error) {
+	if cfg.Telemetry.EffectiveEndpoint() == "" {
+		// No endpoint in force: none configured, or the config file's was
+		// refused (TEL-S5). Nothing is sent.
+		return nil, errNoTelemetryEndpoint
 	}
-	return newCloudSender(cfg, collector, logger)
+	if tok := telemetryLoadToken(cfg); tok != "" {
+		return &reporterSender{cfg: cfg, collector: collector, transport: &reporterhttp.Transport{Endpoint: cfg.Telemetry.EffectiveEndpoint(), Token: tok}}, nil
+	}
+	return newCloudSender(cfg, consent, collector, logger)
 }
 
 // reporterSender is the self-hosted observer_reporter path (unchanged wire).
 type reporterSender struct {
 	cfg       config.Config
 	collector *telemetry.Collector
-	transport *telemetry.Transport
+	transport *reporterhttp.Transport
 	// synced is the base tier the reporter was last told this install is
 	// at ("" until the first successful sync of this daemon run).
 	synced string
@@ -65,6 +78,9 @@ func (r *reporterSender) prepare(context.Context) error {
 		// A reporter with no consent route keeps no per-install tier to
 		// sync; its ingest decides on its own. Not an error.
 		var refused *consentRefusedError
+		if errors.As(err, &refused) && telemetry.StopStatus(refused.StatusCode) {
+			return fmt.Errorf("make the reporter hold the local tier %s: %w: %w", tier, telemetry.ErrServerStop, err)
+		}
 		if !errors.As(err, &refused) || refused.StatusCode != http.StatusNotFound {
 			return fmt.Errorf("make the reporter hold the local tier %s: %w", tier, err)
 		}

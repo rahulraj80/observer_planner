@@ -482,3 +482,4 @@ export function unwatchedAllowedToolsMsg(tools: string[] | undefined): string | 
   if (list.length === 0) return null;
   return `${list.length} allow-listed ${list.length === 1 ? "tool is" : "tools are"} not watched: ${list.join(", ")} - add ${list.length === 1 ? "it" : "them"} to [observer.watch].enabled_adapters or delete the key to watch every adapter.`;
 }
+

@@ -200,6 +200,11 @@ type hostedCaptureRuns struct {
 	// Since is when this run started; an event before it is the earlier
 	// run's.
 	Since time.Time
+	// Location is the run's execution location (hostedPlanFile
+	// .ExecutionLocation) stamped on every session the pull lands, and Box
+	// the box id stamped as its vendor_session_ref; "" stamps nothing.
+	Location string
+	Box      string
 }
 
 // runFor is the run an event at t was captured by: the earlier run for an
@@ -233,6 +238,7 @@ func hostedIngestPulled(st *store.Store) hostedIngester {
 		n := 0
 		var errs []error
 		last := map[string]time.Time{}
+		landed := map[string]bool{}
 		for _, f := range files {
 			res, err := a.ParseSessionFile(ctx, f, 0)
 			if err != nil {
@@ -262,6 +268,15 @@ func hostedIngestPulled(st *store.Store) hostedIngester {
 				continue
 			}
 			n += out.ActionsInserted
+			for _, ev := range res.ToolEvents {
+				landed[ev.SessionID] = true
+			}
+			for _, tk := range res.TokenEvents {
+				landed[tk.SessionID] = true
+			}
+		}
+		if err := hostedStampExecution(ctx, st, runs, landed); err != nil {
+			errs = append(errs, err)
 		}
 		return hostedIngestOut{Actions: n, Sessions: hostedSessionOrder(last)}, errors.Join(errs...)
 	}

@@ -1,11 +1,11 @@
-//go:build !sbo_omit_cloud_intelligence
-
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
+	"time"
 
 	"github.com/marmutapp/superbased-observer/internal/cloudgateway"
 	"github.com/marmutapp/superbased-observer/internal/config"
@@ -18,7 +18,7 @@ import (
 // checks, and confirms the server serves linking (its config lists "link").
 // The returned view carries the reason when linking cannot be used.
 func telemetryLinkLane(ctx context.Context, cfg config.Config) (*cloudgateway.TelemetryLane, telemetryLinkView, error) {
-	v := telemetryLinkView{Machines: []telemetryLinkMachine{}, Endpoint: cfg.Telemetry.EffectiveEndpoint(), WebURL: telemetryLinkWebURL(cfg, "")}
+	v := telemetryLinkView{Machines: []telemetryLinkMachine{}, Endpoint: cfg.Telemetry.EffectiveEndpoint()}
 	if r := telemetryLinkPrecheck(cfg); r != "" {
 		v.Reason = r
 		return nil, v, errTelemetryLinkUnavailable
@@ -40,7 +40,7 @@ func telemetryLinkLane(ctx context.Context, cfg config.Config) (*cloudgateway.Te
 		v.Reason = fmt.Sprintf("The telemetry server at %s does not offer linking yet. Your machine's usage telemetry works as before.", v.Endpoint)
 		return nil, v, errTelemetryLinkUnavailable
 	}
-	v.Supported = true
+	v.Supported, v.WebURL = true, telemetryLinkWebURL(cfg, "")
 	return lane, v, nil
 }
 
@@ -93,10 +93,21 @@ func telemetryLinkStatus(parent context.Context, cfg config.Config) (telemetryLi
 	if err != nil {
 		return v, err
 	}
+	if !telemetryCloudRegistered(cfg) {
+		// No registration of its own: in no group, and an older server
+		// would create the record if asked (M4).
+		return fillTelemetryLinkView(cfg, v, cloudgateway.TelemetryLinkState{}), nil
+	}
 	st, err := lane.OwnLinkState(ctx)
+	if errors.Is(err, cloudgateway.ErrTelemetryNotRegistered) {
+		// Nothing held, so in no group; asking created nothing (N1).
+		clearTelemetryCloudRegistered(cfg)
+		return fillTelemetryLinkView(cfg, v, cloudgateway.TelemetryLinkState{}), nil
+	}
 	if err != nil {
 		return v, fmt.Errorf("read linked machines: %w", err)
 	}
+	markTelemetryCloudRegistered(cfg, time.Now())
 	return fillTelemetryLinkView(cfg, v, st), nil
 }
 
@@ -113,6 +124,7 @@ func telemetryLinkNew(parent context.Context, cfg config.Config) (telemetryLinkV
 	if err != nil {
 		return v, fmt.Errorf("make a link code: %w", err)
 	}
+	markTelemetryCloudRegistered(cfg, time.Now())
 	return fillTelemetryLinkView(cfg, v, st), nil
 }
 
@@ -135,23 +147,35 @@ func telemetryLinkJoin(parent context.Context, cfg config.Config, raw string) (t
 		}
 		return v, fmt.Errorf("join: %w", err)
 	}
+	markTelemetryCloudRegistered(cfg, time.Now())
 	st.Code = code
 	return fillTelemetryLinkView(cfg, v, st), nil
 }
 
 // telemetryLinkLeave unlinks this machine. It works with telemetry off (it
-// is the person's own action on their own data).
+// is the person's own action on their own data), through the own-data lane:
+// the kill switch stops it, and a machine the server holds no record for is
+// in no group (TEL-2).
 func telemetryLinkLeave(parent context.Context, cfg config.Config) (telemetryLinkView, error) {
 	ctx, cancel := telemetryLinkStatusCtx(parent)
 	defer cancel()
 	if telemetryLoadToken(cfg) != "" {
 		return telemetryLinkView{}, fmt.Errorf("this machine sends to a self-hosted telemetry server; it is not linked through the default service")
 	}
-	lane, err := openTelemetryLane(cfg, func() string { return cfg.Telemetry.EffectiveTier() })
+	lane, err := ownTelemetryLane(cfg)
 	if err != nil {
 		return telemetryLinkView{}, err
 	}
-	st, err := lane.OwnLinkLeave(ctx)
+	var st cloudgateway.TelemetryLinkState
+	if telemetryCloudRegistered(cfg) {
+		// Only the earlier version's record is held otherwise: that key was
+		// never in a group, and asking would create a record (M4).
+		st, err = lane.OwnLinkLeave(ctx)
+	}
+	if errors.Is(err, cloudgateway.ErrTelemetryNotRegistered) {
+		clearTelemetryCloudRegistered(cfg) // nothing held, so in no group
+		st, err = cloudgateway.TelemetryLinkState{}, nil
+	}
 	if err != nil {
 		return telemetryLinkView{}, fmt.Errorf("leave: %w", err)
 	}
@@ -167,6 +191,10 @@ func telemetryLinkRemove(parent context.Context, cfg config.Config, installID st
 	lane, v, err := telemetryLinkLane(ctx, cfg)
 	if err != nil {
 		return v, err
+	}
+	if !telemetryCloudRegistered(cfg) {
+		// No registration of its own, so in no group; nothing asked (M4).
+		return v, fmt.Errorf("%s is not linked with this machine", installID)
 	}
 	st, err := lane.OwnLinkRemove(ctx, installID)
 	if err != nil {

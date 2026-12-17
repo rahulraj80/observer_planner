@@ -1,0 +1,93 @@
+{
+  "name": "device-register-known",
+  "about": "The same device key again, with a fresh nonce: a new API key for the account it made (also how a tool renews an expired key; the old key stays until it expires or is revoked). 200, created false.",
+  "method": "POST",
+  "path": "/v1/device/register",
+  "request": {
+    "accept": {
+      "dpa": "<day>-draft",
+      "terms": "<day>-draft"
+    },
+    "client_id": "Observer on laptop",
+    "nonce": "Y29udHJhY3Qtbm9uY2UtMDItMDAwMA",
+    "public_key": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+    "signature": "<signature>",
+    "timestamp": "<time>"
+  },
+  "status": 200,
+  "response": {
+    "api_key": "<api-key>",
+    "created": false,
+    "expires_at": "<time>",
+    "key_id": "<key-id>",
+    "offer": {
+      "allowanceUsd": 10,
+      "billingOff": true,
+      "cardCheckUsd": 1,
+      "cardSkips": 0,
+      "expect": "Billing is off on this node, so no card is taken and nothing is charged. Every account keeps the Starter limits: $10 of use at list price within 14 days, then new sandboxes are refused until the node's operator lifts the limits.",
+      "freeDays": 14,
+      "freeLimits": {
+        "atOnce": 2,
+        "cpu": "1",
+        "cpuThrottle": {
+          "abovePercent": 80,
+          "afterMinutes": 10,
+          "toPercent": 25
+        },
+        "disk": "10Gi",
+        "kind": "starter",
+        "maxRunMinutes": 30,
+        "memory": "2Gi",
+        "network": "allowlist",
+        "perDay": 20,
+        "tiers": [
+          "sealed"
+        ]
+      },
+      "grant": "starter",
+      "starter": {
+        "atOnce": 2,
+        "cpu": "1",
+        "cpuThrottle": {
+          "abovePercent": 80,
+          "afterMinutes": 10,
+          "toPercent": 25
+        },
+        "creditUsd": 10,
+        "days": 14,
+        "disk": "10Gi",
+        "kind": "starter",
+        "maxRunMinutes": 30,
+        "memory": "2Gi",
+        "network": "allowlist",
+        "perDay": 20,
+        "tiers": [
+          "sealed"
+        ]
+      },
+      "topUpBelowUsd": 5,
+      "topUpUsd": 20,
+      "verified": {
+        "atOnce": 4,
+        "cpu": "2",
+        "creditUsd": 80,
+        "days": 30,
+        "disk": "10Gi",
+        "kind": "verified",
+        "maxRunMinutes": 120,
+        "memory": "4Gi",
+        "network": "per_domain",
+        "perDay": -1,
+        "tiers": [
+          "shared",
+          "shielded",
+          "sealed",
+          "vault"
+        ]
+      }
+    },
+    "org": "<org-id>",
+    "user": "<user-id>"
+  }
+}

@@ -74,6 +74,12 @@ func nodeHeadRows() []Component {
 			Title:  "Core",
 			About:  "Capture framework (watcher, adapter interface, hook receiver runtime), store and migrations, scrubbing, config and its migrator, the cost engine, the session message derivation, the integration registry data, the CLI root and doctor. Never removable.",
 			Levels: lv(onlyL0, onlyL0, ""),
+			// Usage telemetry is not an Egress row here: core may declare only
+			// opt-in or user-triggered egress (TestComponentsEgressMatchesConfigDefaults),
+			// and the telemetry rail is on by default and not yet a removable
+			// component. The note discloses it instead (telemetry wording audit,
+			// 2026-11-15).
+			Note: "Includes usage telemetry (internal/telemetry and its SuperBased Cloud lane: internal/cloudgateway, internal/cloudclient, internal/cloudpop and internal/cloudcred, core in every edition since the fork's 2026-12-14 ruling): on by default at the content-free baseline tier on every machine and in every edition, signed in to SuperBased Cloud or not, organization-managed nodes included; a one-time notice says so and never holds the first batch back. It sends event names, counts, sizes and timings, never prompt or output text, to the [telemetry] endpoint (default cloud.superbased.app) about every 15 minutes. The tiers are off, baseline (the default), enrichment and deep; enrichment and deep need a recorded consent. It cannot be compiled out; `observer telemetry consent off`, [telemetry] enabled = false or OBSERVER_TELEMETRY=off turns it off, and an organization's policy cannot turn it on or change it. PRIVACY.md and `observer privacy` list it. OBSERVER_TELEMETRY_ENDPOINT=<https URL> replaces the default endpoint (an explicit [telemetry] endpoint still wins); `observer telemetry show` names the endpoint in force and why.",
 			// The generic OTLP receiver (internal/ingest/otlp: grpc, the OTLP
 			// protos) and the neutral self-observability model
 			// (internal/selfobs/shape: OTel attribute values) are core (D-436).
@@ -725,7 +731,18 @@ func nodeTailRows() []Component {
 			// owns the evidence builder, the network lane, the credential
 			// store and the consent gateway.
 			// The OS keychain is reached through internal/keystore (core).
-			Packages: []string{"internal/cloudevidence", "internal/cloudclient", "internal/cloudpop", "internal/cloudcred", "internal/cloudgateway"},
+			// Fork delta (Rahul, 2026-12-14 ruling, decision
+			// baseline-telemetry-default-everywhere): every edition ships the
+			// usage telemetry sender, whose SuperBased Cloud lane rides
+			// internal/cloudgateway (device key, proof of possession,
+			// credential store). So cloudgateway, cloudclient, cloudpop and
+			// cloudcred are core, linked in every edition, and this
+			// component owns only the evidence builder and the `observer
+			// cloud` verbs and routes (cmd/observer's cloud*.go files). An
+			// edition without it still reaches the network only through the
+			// gateway's telemetry lane (telemetry.rail), never a cloud
+			// intelligence feature.
+			Packages: []string{"internal/cloudevidence"},
 			Surface: Surface{
 				Egress:      []Egress{{Host: "<hosted cloud base URL>", Purpose: "Evidence upload and results", Gate: "consent", Trigger: TriggerOptIn}},
 				Credentials: []string{"OS keychain (cloud credential)"},
@@ -752,19 +769,6 @@ func nodeTailRows() []Component {
 			Stability:  StabilityStable,
 			Distros:    dist(out, on, out, on),
 			Note:       "Stays on by default in developer (operator ruling D-374: a stale feed breaks budgets). Managed nodes use the org pricing rail.",
-		},
-		{
-			ID: "egress.aggregate-share", Class: ClassFeature, Binary: BinaryNode,
-			Title:      "Aggregate share",
-			About:      "Submits consented, aggregate-only usage statistics to aggregate.superbased.app.",
-			Levels:     lv([]Level{L1, L3}, l1l2l3, "P2"),
-			Packages:   []string{"internal/aggregate", "internal/aggregateclient", "internal/aggregatesource", "internal/aggregatesvc"},
-			Surface:    Surface{Egress: []Egress{{Host: "aggregate.superbased.app", Purpose: "Aggregate usage submission", Gate: "consent", Trigger: TriggerOptIn}}},
-			Tables:     []string{"aggregate_consent", "aggregate_submissions"},
-			Verbs:      []string{"aggregate"},
-			ConfigKeys: []string{"aggregate_share"},
-			Stability:  StabilityPreview,
-			Distros:    dist(out, off, out, off),
 		},
 		{
 			ID: "notify.email", Class: ClassFeature, Binary: BinaryNode,
@@ -1349,26 +1353,38 @@ func terminalRows() []Component {
 		hostedDriverRow("terminals.sandbox.vercel", "Vercel hosted sandboxes (beta)",
 			"Runs sandboxed terminal launches in a Vercel Sandbox Firecracker microVM on Vercel's machines, through Vercel's REST API. Your workspace files are uploaded after you consent once; hooks reach this machine through the capture relay. Beta: built from Vercel's documentation, not yet run with a real account.",
 			"internal/sandboxremote/vercel", nil),
-		// The SandHold row (SandHold notes 41 D2 and D3): a SandHold node the
-		// user connects with `observer sandbox connect <node-url>`, a browser
-		// sign-in the person approves in the node's portal, then one more
-		// hosted driver of the shared core on that node's public API.
-		// Inactive in every distro and opt-in like the other hosted drivers;
-		// the connect and disconnect commands work while the sandbox module is
-		// active. The probe reads its own state file and never calls the node.
+		// Docker Sandboxes (lane SBX-DOCKER): Docker's cloud sandboxes
+		// through the Sandboxes API; its process streams ride the module's
+		// existing WebSocket library.
+		hostedDriverRow("terminals.sandbox.docker", "Docker hosted sandboxes (beta)",
+			"Runs sandboxed terminal launches in a Docker cloud sandbox (Docker Agentic Platform) on Docker's machines, through Docker's Sandboxes API. Your workspace files are uploaded after you consent once; hooks reach this machine through the capture relay. Beta: built from Docker's documentation and API reference; its wire client passed a live smoke on a real account (2026-11-11), the full live register is still owed.",
+			"internal/sandboxremote/dockersbx", []string{"github.com/coder/websocket"}),
+		// Daytona (a hosted vendor): REST plus Daytona's SSH access
+		// tokens through golang.org/x/crypto/ssh, never its AGPL Go SDK.
+		hostedDriverRow("terminals.sandbox.daytona", "Daytona hosted sandboxes (beta)",
+			"Runs sandboxed terminal launches in a Daytona sandbox (a container) on Daytona's machines, through Daytona's REST API and SSH access. Your workspace files are uploaded after you consent once; hooks reach this machine through the capture relay. Beta: built from Daytona's documentation; only a client-level smoke has run with a real account.",
+			"internal/sandboxremote/daytona", []string{"golang.org/x/crypto"}),
+		// The SandHold row (SandHold phase 1, operator ruling 2026-12-07): a
+		// SandHold node the user connects with `observer sandbox connect
+		// <node-url>` or the SandHold card's Connect (a browser sign-in the
+		// person approves on the node's page), then one more hosted driver of
+		// the shared core on that node's public API. Inactive in every distro
+		// and opt-in like the other hosted drivers; the probe reads its own
+		// connection record and never calls the node.
 		{
 			ID: "terminals.sandbox.sandhold", Class: ClassFeature, Binary: BinaryNode,
 			Title:         "SandHold sandboxes (beta)",
-			About:         "Runs sandboxed terminal launches on a SandHold node: press Use SandHold on the dashboard's Terminals > Sandboxes tab (or run `observer sandbox use sandhold`), and in one click Observer turns SandHold on and makes a SandHold account for this machine on SandHold's default node (its one-step sign-up, signed with a device key made for that node; the Terms and DPA it accepts are shown first), keeping the key it is given in this machine's keychain and renewing it with the device key when it runs out; another node, or a node without the one-step sign-up, uses the node's browser sign-in (`observer sandbox connect <node-url>` or `--browser`, where a new person creates an account with an email, a password and an authenticator app code). A run creates a sandbox on the node, uploads your workspace files after you consent once, runs the agent in the node's terminal, relays hooks to this machine through the capture relay, and deletes the sandbox at the end. Beta: run live against a SandHold node on 2026-11-28 (the browser sign-in with a new account, and Claude Code in a node box launched from the dashboard, deleted at the end); since 2026-11-29 the node's default box image carries Node and npm, so Claude Code and Codex install and start in a box with no node template (Shielded, Sealed and Vault).",
+			About:         "Runs sandboxed terminal launches on a SandHold node: press Use SandHold on the dashboard's Terminals > Sandboxes tab (or run `observer sandbox use sandhold`), and in one click Observer turns SandHold on and makes a SandHold account for this machine on SandHold's default node (its one-step sign-up, signed with a device key made for that node; the Terms and DPA it accepts are shown first), keeping the key it is given in this machine's keychain and renewing it with the device key when it runs out; another node, or a node without the one-step sign-up, uses the node's browser sign-in (press Connect on the SandHold card, or run `observer sandbox connect <node-url>` or `--browser`, and approve this machine on the node's page that opens; SANDHOLD_URL with SANDHOLD_API_KEY instead, for CI). New Terminal offers the isolation tiers the node gives you (Shared, Shielded, Sealed, Vault). A run creates a sandbox on the node with a 15-minute lifetime that Observer extends while the run is active (up to a day by default, [terminal.sandbox.sandhold]), uploads your workspace files after you consent once, runs the agent in the node's terminal, relays hooks to this machine through the capture relay, and deletes the sandbox at the end. Beta: built and tested against SandHold's API contract and fakes; the live register is owed.",
 			Levels:        lv([]Level{L1, L3}, l1l2l3, "P2"),
 			Packages:      []string{"internal/sandboxremote/sandhold"},
 			DirectModules: []string{"github.com/coder/websocket"},
 			Requires:      []string{"terminals.sandbox"},
 			Surface: Surface{
 				Egress: []Egress{
-					{Host: "<the SandHold node named by observer sandbox connect>", Purpose: "The one-step sign-up on the default node (GET and a device-key-signed POST of /v1/device/register: the device key's public half, the Terms and DPA versions accepted; also when the kept key needs renewing), browser sign-in (POST /v1/device/code and /v1/device/token), who the key belongs to (GET /v1/whoami), the isolation the node offers (GET /v1/targets), and revoking the key (DELETE /v1/keys/{id}); https only (http for localhost), no redirect followed, the key sent only to the node that issued it", Gate: "Use SandHold, Connect and Disconnect on the Sandboxes tab (owner-local routes that need the confirm token, refused when an AI agent's process sends them), or `observer sandbox use sandhold`, `observer sandbox connect` and `observer sandbox disconnect`, run by you; a renewal only for a key a device key made, when a launch you start finds it expired", Trigger: TriggerUserTriggered},
-					{Host: "<the SandHold node named by observer sandbox connect, or SANDHOLD_URL>", Purpose: "The node's advisor on the dashboard's Terminals > Sandboxes tab: its three questions (GET /v1/advise) and its advice for your answers (POST /v1/advise: what will run, how much you trust the code, the package sources and hosts you picked); the key in a header from the daemon only, never sent to the browser, no redirect followed", Gate: "a button you press on the Sandboxes tab (owner-local routes that need the confirm token)", Trigger: TriggerUserTriggered},
-					{Host: "<the SandHold node named by observer sandbox connect, or SANDHOLD_URL>", Purpose: "A sandboxed run on the node: create, read and delete its sandbox (POST, GET and DELETE /v1/sandboxes), write and read files in it (PUT and GET /v1/sandboxes/{id}/files: your consented workspace files, the in-box observer, and the transcripts read back), run commands in it (POST /v1/sandboxes/{id}/exec, streamed) and the agent's terminal (the /v1/sandboxes/{id}/pty WebSocket, wss only, http for localhost); the key in a header only, no redirect followed", Gate: "a sandboxed terminal you launch on the sandhold backend after the one-time consent, and the leftover-box list's delete you confirm", Trigger: TriggerUserTriggered},
+					{Host: "<the SandHold node named by observer sandbox connect>", Purpose: "The one-step sign-up on the default node (GET and a device-key-signed POST of /v1/device/register: the device key's public half, the Terms and DPA versions accepted; also when the kept key needs renewing), browser sign-in (POST /v1/device/code and /v1/device/token), who the key belongs to (GET /v1/whoami), the isolation tiers the node offers (GET /v1/targets), and revoking the key (DELETE /v1/keys/{id}); https only (http for localhost), no redirect followed, the key sent only to the node that issued it", Gate: "Use SandHold, Connect and Disconnect on the Sandboxes tab (owner-local routes that need the confirm token, refused when an AI agent's process sends them), or `observer sandbox use sandhold`, `observer sandbox connect` and `observer sandbox disconnect`, run by you; a renewal only for a key a device key made, when a launch you start finds it expired", Trigger: TriggerUserTriggered},
+					{Host: "<the SandHold node named by observer sandbox connect, or SANDHOLD_URL>", Purpose: "A sandboxed run on the node: create, read, list by run label, extend and delete its sandbox (POST, GET and DELETE /v1/sandboxes, POST /v1/sandboxes/{id}/timeout), write and read files in it (your consented workspace files, the in-box observer, and the transcripts read back), run commands in it (streamed exec) and the agent's terminal and the hook relay (the /v1/sandboxes/{id}/pty WebSocket, its pipe mode for the relay; wss only, ws for localhost); the key in a header only, no redirect followed", Gate: "a sandboxed terminal you launch on the sandhold backend after the one-time consent, and the leftover-box list's delete you confirm", Trigger: TriggerUserTriggered},
+					{Host: "<the SandHold node named by observer sandbox connect, or SANDHOLD_URL>", Purpose: "The node's advisor on the dashboard's Terminals > Sandboxes tab: its three questions (GET /v1/advise) and its advice for your answers (POST /v1/advise: what will run, how much you trust the code, the package sources and hosts you picked); the key (or, through your organization, its short-lived token) in a header from the daemon only, never sent to the browser, every answer scrubbed of it, no redirect followed", Gate: "a button you press on the Sandboxes tab (owner-local routes that need the confirm token)", Trigger: TriggerUserTriggered},
+					{Host: "<the SandHold node named by observer sandbox connect, or SANDHOLD_URL>", Purpose: "Where your account stands (GET /v1/offer), shown in usage-credits words, never as a SandHold price: at connect, on the Sandboxes tab's Refresh or Read where your account stands, and, once you read it that way on a connection with a key, again while that tab is open and visible (on show or focus at most once per 15 seconds, every 5 minutes, and after a refused launch), never on its own for a connection through your organization (the daemon refuses a read the tab marks automatic for such a connection before it asks your organization for a token); the key (or, through your organization, its short-lived token) in a header from the daemon only, every answer and the kept plan scrubbed of it, no redirect followed", Gate: "`observer sandbox connect` or the Connect button, and the Sandboxes tab open on the owner's own dashboard (an owner-local route that needs the confirm token)", Trigger: TriggerAutomatic},
 				},
 				FilesWritten: []string{
 					"~/.observer/sandbox-hosted/sandhold/connection.json (owner only: the node address, key id, who you are signed in as and what the node offered; never the key)",
@@ -1382,46 +1398,39 @@ func terminalRows() []Component {
 				},
 			},
 			ConfigKeys: []string{"terminal"},
-			Ledger:     []string{"SBX-BE-8", "SBX-BE-16"},
+			Ledger:     []string{"SBX-BE-8", "SBX-BE-16", "SANDHOLD-1"},
 			Stability:  StabilityPreview,
 			// A row added after catalog version 4 takes its stage's reach.
 			Reach:   ReachOf(StabilityPreview),
 			Distros: dist(out, off, off, off),
 		},
-		// Docker Sandboxes (lane SBX-DOCKER): Docker's cloud sandboxes
-		// through the Sandboxes API; its process streams ride the module's
-		// existing WebSocket library.
-		hostedDriverRow("terminals.sandbox.docker", "Docker hosted sandboxes (beta)",
-			"Runs sandboxed terminal launches in a Docker cloud sandbox (Docker Agentic Platform) on Docker's machines, through Docker's Sandboxes API. Your workspace files are uploaded after you consent once; hooks reach this machine through the capture relay. Beta: built from Docker's documentation and API reference; its wire client passed a live smoke on a real account (2026-11-11), the full live register is still owed.",
-			"internal/sandboxremote/dockersbx", []string{"github.com/coder/websocket"}),
-		// Daytona (a hosted vendor): REST plus Daytona's SSH access
-		// tokens through golang.org/x/crypto/ssh, never its AGPL Go SDK.
-		hostedDriverRow("terminals.sandbox.daytona", "Daytona hosted sandboxes (beta)",
-			"Runs sandboxed terminal launches in a Daytona sandbox (a container) on Daytona's machines, through Daytona's REST API and SSH access. Your workspace files are uploaded after you consent once; hooks reach this machine through the capture relay. Beta: built from Daytona's documentation; only a client-level smoke has run with a real account.",
-			"internal/sandboxremote/daytona", []string{"golang.org/x/crypto"}),
-		// The AI Apps SDK's sandbox facility (SDK sandbox build, owner
-		// decision 2026-12-02): an app with a node-issued app token (scope
-		// sdk:sandbox, approved once by a person on the dashboard) creates
-		// boxes on the connected SandHold node through the node. Under the
-		// SandHold omit chain: it has no backend without it.
+		// The SDK sandbox facility (SandHold integration plan IP-9, 2026-12-07):
+		// an AI app built with one of the superbased SDKs runs code in a short-
+		// lived box through this daemon's loopback API with an app token a
+		// person minted. Backend-neutral: the box is built on the first
+		// selected sandbox row that holds app boxes (the registry's AppBoxes
+		// capability), on that row's own hosted connection. Off in every
+		// distro and opt-in; nothing calls a sandbox node until an app with a
+		// minted token asks for a box.
 		{
 			ID: "apps.sandbox", Class: ClassFeature, Binary: BinaryNode,
-			Title:    "Sandboxes for your AI apps (beta)",
-			About:    "Lets an AI app or chatbot you build run code in a sandbox through this machine: the SDK's sandbox API (create a box, write files, run a command or code with the output streamed back, read files, delete; or one-shot runCode) on the SandHold node this machine is connected to. The app asks the node for an app token and a person approves it once on Terminals > Sandboxes > Apps; the SandHold key never leaves the daemon, and the app only sees box ids and output. The person agrees once that the app's files and code leave the machine for the SandHold node. Each app has a quota (boxes at once, runs per minute, box-minutes per day), its first box on each profile waits for a person, every run's limits are granted and clamped and its box-minutes booked, the isolation floor and the org floor apply and a weaker box is deleted, the network is off unless the app asks or its profile has one (the profile's hosts plus its linked secrets'), and every box is labelled with the app and run so a leftover is swept.",
+			Title:    "SDK app sandboxes (beta)",
+			About:    "Lets an AI app you build with a superbased SDK run code in a short-lived sandbox box through this machine: you mint an app token (`observer apps sandbox token mint <name>` or the App sandbox tokens card in Terminals > Settings > Sandboxes) and consent once to the app's files and code leaving this machine for the sandbox node, and the app sends the token to the daemon's loopback API only. Boxes are built on a sandbox backend that holds app boxes (today the SandHold row, connected as for terminals), live 15 minutes, can be extended up to a day ([terminal.sandbox.apps]), count against the app's own limits and the hosted daily box-minute cap, meet the org's and this machine's isolation floor, and are deleted at the end; a box left behind is listed with the hosted leftovers. Beta: built and tested against fakes only.",
 			Levels:   lv([]Level{L1, L3}, l1l2l3, "P2"),
 			Packages: []string{"internal/sdksandbox", "internal/sdkapptoken"},
-			Requires: []string{"terminals.sandbox.sandhold"},
+			Requires: []string{"terminals.sandbox"},
 			Surface: Surface{
 				Egress: []Egress{
-					{Host: "<the SandHold node named by observer sandbox connect, or SANDHOLD_URL>", Purpose: "An app's sandbox on the node: create, read and delete its boxes (POST, GET and DELETE /v1/sandboxes), write and read files in them (PUT and GET /v1/sandboxes/{id}/files: only what the app sends), run commands in them (POST /v1/sandboxes/{id}/exec, streamed); the key in a header from the daemon only, never sent to the app", Gate: "an app holding an approved app token with the sdk:sandbox scope, after the person allowed its profile (and, on a key connection, its data leaving the machine)", Trigger: TriggerUserTriggered},
+					{Host: "<the sandbox node of the row that holds app boxes, as connected for terminals>", Purpose: "An app box: create, read, list by run label, extend and delete it, write and read files in it and run whole commands in it, on that row's own API and connection; the row's key is never given to the app", Gate: "a request to the daemon's loopback /api/sdk/sandbox routes carrying an app token a person minted and consented for, refused from a browser and from an AI agent's process minting or consenting", Trigger: TriggerUserTriggered},
+					{Host: "<the sandbox node of the row that holds app boxes, as connected for terminals>", Purpose: "An app box ended without a request: the delete of a box past its deadline or of an app revoked since, the sweep of the boxes an earlier daemon start left (list by run label and delete), and the delete of each box the daemon holds when it stops, bounded by its stop window", Gate: "the daemon's 15-second tick, only while an app box record is kept or a box is held (so never before an app with a minted token asked for a box), and the daemon's graceful stop", Trigger: TriggerAutomatic},
 				},
 				FilesWritten: []string{
-					"~/.observer/sdk-apps/apps.json (owner only: each app's name, scopes, the SHA-256 of its token, its decision, quota, allowed profiles, consent record and box-minutes; never the token)",
-					"~/.observer/sandbox-hosted/ (the spend ledger and one teardown record per box, as for the other hosted rows)",
+					"~/.observer/sandbox-hosted/sdk-apps.json (owner only: each app's name, scopes, profiles, the token's SHA-256 hash and never the token, the person's consent, the box-minutes per day and the last 200 boxes)",
+					"~/.observer/sandbox-hosted/ (the spend ledger and the per-box teardown records, shared with the hosted rows)",
 				},
 			},
-			ConfigKeys: []string{"terminal", "components"},
-			Ledger:     []string{"SDKSBX-1", "SDKSBX-2", "SDKSBX-3", "SDKSBX-4", "SDKSBX-5", "SDKSBX-6"},
+			ConfigKeys: []string{"terminal"},
+			Ledger:     []string{"SDKSBX-1", "SDKSBX-2", "SDKSBX-3"},
 			Stability:  StabilityPreview,
 			Reach:      ReachOf(StabilityPreview),
 			Distros:    dist(out, off, off, off),

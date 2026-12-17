@@ -855,11 +855,23 @@ func (s *Server) handleGuardApprovals(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, map[string]any{"approvals": out})
 	case http.MethodPost:
+		if !s.requirePersonDecision(w, r, "grant a guard exception") {
+			return
+		}
 		var req struct {
 			RuleID    string  `json:"rule_id"`
 			Scope     string  `json:"scope"`
 			SessionID string  `json:"session_id"`
 			TTLHours  float64 `json:"ttl_hours"`
+			// ProjectRootHash anchors a project grant directly (the CLI's
+			// `--project`, which hashes its own working directory's root)
+			// when no session names the project.
+			ProjectRootHash string `json:"project_root_hash"`
+			// Channel and GrantedBy label who decided, for the audit: the
+			// CLI's decision verbs call this route (approvals plan D7) and
+			// say so. A label only; the person check above already ran.
+			Channel   string `json:"channel"`
+			GrantedBy string `json:"granted_by"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
 			http.Error(w, "decode body: "+err.Error(), http.StatusBadRequest)
@@ -895,6 +907,9 @@ func (s *Server) handleGuardApprovals(w http.ResponseWriter, r *http.Request) {
 		row := store.GuardApprovalRow{
 			TS: now, RuleID: req.RuleID, GrantedBy: "dashboard", Channel: "dashboard",
 		}
+		if req.Channel == "cli" {
+			row.Channel, row.GrantedBy = "cli", approvalGrantedByLabel(req.GrantedBy)
+		}
 		switch req.Scope {
 		case "session":
 			if req.SessionID == "" {
@@ -903,6 +918,14 @@ func (s *Server) handleGuardApprovals(w http.ResponseWriter, r *http.Request) {
 			}
 			row.Scope, row.SessionID = "session", req.SessionID
 		case "project":
+			if req.SessionID == "" && req.ProjectRootHash != "" {
+				if !isProjectRootHash(req.ProjectRootHash) {
+					http.Error(w, "project_root_hash must be 64 lowercase hex digits", http.StatusBadRequest)
+					return
+				}
+				row.Scope, row.ProjectRootHash = "project", req.ProjectRootHash
+				break
+			}
 			// Anchor to the session's project root. The hash — never
 			// the raw path — lands in the row (§6.3 / privacy posture).
 			root, err := st.ProjectRootForSession(r.Context(), req.SessionID)
@@ -945,6 +968,40 @@ func (s *Server) handleGuardApprovals(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "GET or POST only", http.StatusMethodNotAllowed)
 	}
+}
+
+// isProjectRootHash reports whether h has the shape guard.HashProjectRoot
+// produces (sha256, lowercase hex).
+func isProjectRootHash(h string) bool {
+	if len(h) != 64 {
+		return false
+	}
+	for _, c := range h {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// approvalGrantedByLabel bounds the CLI's "granted by" label to a short
+// printable string ("cli" when it sent none).
+func approvalGrantedByLabel(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "cli"
+	}
+	out := make([]rune, 0, len(v))
+	for _, c := range v {
+		if c < 0x20 || c == 0x7f {
+			continue
+		}
+		out = append(out, c)
+		if len(out) == 64 {
+			break
+		}
+	}
+	return string(out)
 }
 
 // approvalLastUsed folds a rule's approved-verdict uses into grant a's
@@ -1050,6 +1107,9 @@ func (s *Server) handleGuardMCPApprove(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
+	if !s.requirePersonDecision(w, r, "trust an MCP server") {
+		return
+	}
 	var req struct {
 		Server string `json:"server"`
 		Client string `json:"client"`
@@ -1079,6 +1139,9 @@ func (s *Server) handleGuardMCPApprove(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGuardApprovalDelete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
 		http.Error(w, "DELETE only", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.requirePersonDecision(w, r, "remove a guard exception") {
 		return
 	}
 	idStr := strings.TrimPrefix(r.URL.Path, "/api/guard/approvals/")

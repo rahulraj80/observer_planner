@@ -2,16 +2,9 @@ package sandhold
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/marmutapp/superbased-observer/internal/sandboxremote"
-	vocab "github.com/marmutapp/superbased-observer/internal/sandboxvocab"
 )
 
 // contract_profiles_test.go checks the profiles client (profiles.go)
@@ -144,51 +137,5 @@ func TestCheckProfileGot(t *testing.T) {
 	}
 	if err := CheckProfileGot(ProfileSetup{}, Sandbox{ID: "s", Network: "limited"}); err == nil {
 		t.Error("a profile with no network accepted a limited one")
-	}
-}
-
-// TestBoxFromProfileFloor: a launch floor weaker than the profile's
-// isolation is not sent (what a create says wins on the node, so it would
-// lower the profile's), a stronger one is, and a box below the profile is
-// refused and deleted.
-func TestBoxFromProfileFloor(t *testing.T) {
-	for _, tc := range []struct {
-		floor   vocab.IsoClass
-		sent    string
-		got     string
-		refused bool
-	}{
-		{vocab.ClassContainer, "", "sealed", false},
-		{"", "", "sealed", false},
-		{vocab.ClassHWVM, "vault", "vault", false},
-		{"", "", "shielded", true},
-	} {
-		var sent map[string]any
-		deleted := false
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch {
-			case r.Method == "GET" && r.URL.Path == "/v1/profiles/tools":
-				_, _ = io.WriteString(w, `{"name":"tools","version":3,"etag":"\"3\"","setup":{"isolation":"sealed","network":{"allow":["deb.debian.org"]},"packages":["jq"]}}`)
-			case r.Method == "POST" && r.URL.Path == "/v1/sandboxes":
-				_ = json.NewDecoder(r.Body).Decode(&sent)
-				w.WriteHeader(201)
-				_, _ = io.WriteString(w, `{"id":"sb1","state":"Running","isolation":"`+tc.got+`","network":"limited","packages":["jq"]}`)
-			case r.Method == "DELETE" && r.URL.Path == "/v1/sandboxes/sb1":
-				deleted = true
-				w.WriteHeader(204)
-			default:
-				t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
-				w.WriteHeader(418)
-			}
-		}))
-		b := &Box{api: NewClient(srv.URL, "k")}
-		_, err := b.Create(context.Background(), sandboxremote.BoxSpec{Template: "tools", TimeoutSeconds: 600, Tier: vocab.TierInternet, Isolation: tc.floor})
-		srv.Close()
-		if got, _ := sent["isolation"].(string); got != tc.sent || sent["template"] != "tools" {
-			t.Errorf("floor %q: sent %v", tc.floor, sent)
-		}
-		if tc.refused != (err != nil) || tc.refused != deleted {
-			t.Errorf("floor %q, got %s: err %v, deleted %v", tc.floor, tc.got, err, deleted)
-		}
 	}
 }

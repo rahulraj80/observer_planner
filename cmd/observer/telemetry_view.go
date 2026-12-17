@@ -29,8 +29,8 @@ import (
 // URL fragment, which a browser never sends to a server and the page removes
 // at once; it is never put in a query string or a log line here.
 //
-// The network half is telemetry_view_cloud.go (cloud telemetry lane); a
-// build without cloud.intelligence gets telemetry_view_omit.go.
+// The network half is telemetry_view_cloud.go (cloud telemetry lane), built
+// in every edition (fork delta, 2026-12-14 ruling).
 
 // telemetryViewPath is the server's page for a view token.
 const telemetryViewPath = "/me/telemetry/"
@@ -96,9 +96,15 @@ func telemetryViewOpenURL(webURL, token string) string {
 }
 
 // telemetryViewPrecheck says why view tokens cannot be used with cfg, or "".
+// It makes no network call. View tokens need usage telemetry on (TEL-1): with
+// it off or the kill switch on, nothing is asked of the server, so opening
+// Settings never creates a server record.
 func telemetryViewPrecheck(cfg config.Config) string {
-	if telemetryLoadToken(cfg) != "" {
+	switch {
+	case telemetryLoadToken(cfg) != "":
 		return "This machine sends usage telemetry to a self-hosted telemetry server it was registered with; that server keeps its own records and its own sign-in. Viewing your telemetry with a view token is part of the default telemetry service."
+	case !telemetryShouldStart(cfg):
+		return "Turn usage telemetry on to view your telemetry in a browser."
 	}
 	return ""
 }
@@ -139,9 +145,10 @@ func newTelemetryViewTokenCmd() *cobra.Command {
 		Short: "Make, list or revoke tokens that show your own usage telemetry in a browser",
 		Long: "See your own usage telemetry on the telemetry server's web page, from any browser.\n" +
 			"`view-token create` makes a read-only token for this machine (--group: for the\n" +
-			"machines you linked with `observer telemetry link`) and prints the page to open;\n" +
-			"--open opens it. The token expires (--ttl, default 7d, at most 30d), shows only\n" +
-			"your own telemetry, and cannot send, change or delete anything. `view-token ls`\n" +
+			"machines linked with this one when it is made, while this one stays linked) and\n" +
+			"prints the page to open; --open opens it. The token expires (--ttl, default 7d,\n" +
+			"at most 30d) and cannot send, change or delete anything; anyone who has it sees\n" +
+			"what it shows until it ends. `view-token ls`\n" +
 			"lists this machine's tokens; `view-token revoke <id>` or `--all` ends them.\n" +
 			"`telemetry reset-id` and `telemetry delete` end them too. In the dashboard:\n" +
 			"Settings, Account, Usage telemetry, Open my telemetry.",

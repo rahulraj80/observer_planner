@@ -10,8 +10,8 @@ import (
 
 func boxGoFacts() BoxFacts {
 	f := boxGoodFacts()
-	f.Run.Hosts = []string{"deb.debian.org", "registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "sum.golang.org"}
-	f.Fetch.Hosts = []string{"github.com", "gitlab.com", "bitbucket.org"}
+	f.Rows[0].Setup.Run.Hosts = []string{"deb.debian.org", "registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "proxy.golang.org", "sum.golang.org"}
+	f.Rows[0].Setup.Fetch.Hosts = []string{"github.com", "gitlab.com", "bitbucket.org"}
 	f.GoModules = true
 	return f
 }
@@ -55,7 +55,7 @@ func TestBoxFetchBoxHostsOnlyTheRepositorysHost(t *testing.T) {
 func TestBoxPlanSaysWhichExtraHostsAreAllowed(t *testing.T) {
 	r := BoxRequest{Steps: []string{"sast", "tests"}, TestCommand: "go test ./...", RunConfirm: true}
 	g := BoxEligible(boxGoFacts(), r, false)
-	if !g.OK || !containsStep(g.Run, BoxTests) {
+	if !g.OK || !BoxHasStep(g.Run, BoxTests) {
 		t.Fatalf("%+v", g)
 	}
 	if !g.Hosts.On || !strings.Contains(g.Hosts.Words, "Allowed: proxy.golang.org, sum.golang.org (Go modules for your tests)") {
@@ -75,7 +75,7 @@ func TestBoxPlanSaysWhichExtraHostsAreAllowed(t *testing.T) {
 func TestBoxGoTestsSayTheModuleHostIsNotAllowedWhenOff(t *testing.T) {
 	r := BoxRequest{Steps: []string{"sast", "tests"}, TestCommand: "go test ./...", RunConfirm: true, NoExtraHosts: true}
 	g := BoxEligible(boxGoFacts(), r, false)
-	if !g.OK || containsStep(g.Run, BoxTests) || g.RunBox {
+	if !g.OK || BoxHasStep(g.Run, BoxTests) || g.RunBox {
 		t.Fatalf("%+v", g)
 	}
 	sk := g.Skipped[len(g.Skipped)-1]
@@ -90,7 +90,7 @@ func TestBoxGoTestsSayTheModuleHostIsNotAllowedWhenOff(t *testing.T) {
 	f.ExtraHostsOff = true
 	r.NoExtraHosts = false
 	g = BoxEligible(f, r, false)
-	if !g.Request.NoExtraHosts || containsStep(g.Run, BoxTests) || !strings.Contains(g.Skipped[len(g.Skipped)-1].Reason, "in Settings") {
+	if !g.Request.NoExtraHosts || BoxHasStep(g.Run, BoxTests) || !strings.Contains(g.Skipped[len(g.Skipped)-1].Reason, "in Settings") {
 		t.Fatalf("setting: %+v", g)
 	}
 	// Only the tests: nothing left to run is refused, with the reason.
@@ -100,9 +100,9 @@ func TestBoxGoTestsSayTheModuleHostIsNotAllowedWhenOff(t *testing.T) {
 	}
 	// A profile that lacks the hosts says so too.
 	f = boxGoFacts()
-	f.Run.Hosts = []string{"deb.debian.org"}
+	f.Rows[0].Setup.Run.Hosts = []string{"deb.debian.org"}
 	g = BoxEligible(f, BoxRequest{Steps: []string{"sast", "tests"}, TestCommand: "go test ./...", RunConfirm: true}, false)
-	if containsStep(g.Run, BoxTests) || g.Skipped[len(g.Skipped)-1].Code != BoxRefusalHostMissing {
+	if BoxHasStep(g.Run, BoxTests) || g.Skipped[len(g.Skipped)-1].Code != BoxRefusalHostMissing {
 		t.Fatalf("missing: %+v", g)
 	}
 	// A vendored project needs no host and runs.
@@ -124,7 +124,7 @@ func TestBoxRepositoryOnAnExtraHost(t *testing.T) {
 		t.Fatalf("off: %+v", g)
 	}
 	r.NoExtraHosts = false
-	f.Fetch.Hosts = []string{"github.com"}
+	f.Rows[0].Setup.Fetch.Hosts = []string{"github.com"}
 	if g := BoxEligible(f, r, false); g.OK || g.Code != BoxRefusalHostMissing {
 		t.Fatalf("missing: %+v", g)
 	}
@@ -153,7 +153,7 @@ func TestBoxGoNeedsModules(t *testing.T) {
 
 func TestBoxReportSaysTheExtraHosts(t *testing.T) {
 	hosts := []BoxExtraHost{{Host: "proxy.golang.org", Box: "run", Group: BoxExtraGo, Why: "Go modules for your tests"}, {Host: "sum.golang.org", Box: "run", Group: BoxExtraGo, Why: "Go modules for your tests"}}
-	d := BoxDoc{RunID: "r", Witness: []BoxWitness{{Box: "run", Read: true}}, ExtraHosts: hosts}
+	d := BoxDoc{RunID: "r", MoreBoxes: []BoxPostureRecord{{Box: "run", Network: "limited", Accepted: true}}, ExtraHosts: hosts}
 	md := BoxReportMarkdown(d, nil)
 	if !strings.Contains(md, "## Where it ran") || !strings.Contains(md, "this run allowed: proxy.golang.org, sum.golang.org (Go modules for your tests)") {
 		t.Fatal(md)

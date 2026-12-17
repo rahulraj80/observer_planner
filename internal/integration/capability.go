@@ -827,6 +827,11 @@ type LaunchSpec struct {
 	// LaunchSeeded (prompt injection). LaunchDocAssisted marks a tool whose
 	// TUI cannot be auto-seeded (doc written + TUI opened).
 	Mode LaunchMode
+	// Aliases are the verb's other names (`observer agy` runs
+	// antigravity-cli). cmd/observer gives the verb's cobra command these
+	// as its Aliases, and the guard asks about each like the verb (R-168,
+	// internal/guard launchVerbsForPolicy).
+	Aliases []string `json:",omitempty"`
 }
 
 // HandoffCapability is an adapter's session-handoff row: transcript

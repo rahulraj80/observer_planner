@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/db"
 	"github.com/marmutapp/superbased-observer/internal/telemetry"
 	"github.com/marmutapp/superbased-observer/internal/telemetry/contract"
+	"github.com/marmutapp/superbased-observer/internal/telemetrygate"
 )
 
 // buildTelemetryCollector constructs the W2 telemetry collector + loop for
@@ -24,9 +26,10 @@ import (
 // tier), a construction failure is WARN-only and never blocks the daemon
 // (P1), and it opens its OWN DB handle (the returned cleanup closes it).
 //
-// Returns (nil, false, nil) whenever the rail is off: tier off, loop
-// disabled, or the OBSERVER_TELEMETRY kill switch engaged — no collector,
-// no goroutine, no network call, nothing staged.
+// Returns (nil, false, nil) whenever telemetryDecision says off (tier off,
+// loop disabled, the OBSERVER_TELEMETRY kill switch, a tier above baseline
+// without a recorded consent): no collector, no goroutine, no network call,
+// nothing staged.
 func buildTelemetryCollector(ctx context.Context, configPath string) (c *telemetry.Collector, cleanup func(), enabled bool, err error) {
 	cleanup = func() {}
 	cfg, err := config.Load(config.LoadOptions{GlobalPath: configPath})
@@ -44,30 +47,15 @@ func buildTelemetryCollector(ctx context.Context, configPath string) (c *telemet
 		return nil, cleanup, false, fmt.Errorf("open db %s: %w", cfg.Observer.DBPath, err)
 	}
 	cleanup = func() { _ = database.Close() }
-	collector := telemetry.NewCollector(database, telemetry.CollectorConfig{
+	collector := telemetry.NewCollector(telemetryStoreFor(database), telemetry.CollectorConfig{
 		Tier:          cfg.Telemetry.EffectiveTier(),
 		ClientVersion: version,
 		BatchInterval: time.Duration(cfg.Telemetry.BatchIntervalSeconds) * time.Second,
 		MaxBatchBytes: cfg.Telemetry.MaxBatchBytes,
 		Nudge:         loadTelemetryNudgeRules(cfg),
 	})
-	collector.SetCollectFrom(telemetryMarkPermitted(cfg, time.Now()))
+	collector.SetCollectFrom(telemetryMarkPermitted(cfg, time.Now(), telemetryDiskTier(cfg)))
 	return collector, cleanup, true, nil
-}
-
-// telemetryShouldStart is the three-key gate: consent tier above off AND
-// the loop enabled AND the kill switch not engaged. The kill switch is
-// checked live here (and again every cycle in runTelemetryLoop) so setting
-// OBSERVER_TELEMETRY=off stops a RUNNING daemon's next cycle, not just the
-// next one.
-func telemetryShouldStart(cfg config.Config) bool {
-	if cfg.Telemetry.EffectiveTier() == "off" {
-		return false
-	}
-	if !cfg.Telemetry.Enabled {
-		return false
-	}
-	return !config.TelemetryKillSwitchActive()
 }
 
 // runTelemetryLoop drives the plan §D2/D3 batch cadence: derive + stage on
@@ -88,7 +76,7 @@ func runTelemetryLoop(ctx context.Context, collector *telemetry.Collector, cfg c
 	} else if ep.Source != config.TelemetryEndpointSourceDefault {
 		logger.Info("telemetry: endpoint override in force", "endpoint", ep.URL, "source", ep.Source)
 	}
-	sender, err := newTelemetrySender(cfg, collector, logger)
+	sender, err := newTelemetrySender(cfg, telemetryLiveConsent(configPath, cfg), collector, logger)
 	if err != nil {
 		// P1: a broken rail never cancels the daemon; it just stays quiet.
 		logger.Warn("telemetry: no sender; rail idle", "err", err)
@@ -100,6 +88,18 @@ func runTelemetryLoop(ctx context.Context, collector *telemetry.Collector, cfg c
 	// consent`, the dashboard switch, `enable`/`disable` — applies on the
 	// next cycle in either direction, with no restart.
 	lastDisk := collector.Tier()
+	// stopped is the resume key while the server's last answer told this
+	// install to stop (403, 410: telemetry.ErrServerStop); "" while sending.
+	// Nothing is collected or sent until the key changes (the person changed
+	// the consent or the config) or the daemon restarts (TEL-S4).
+	stopped := ""
+	// paused: the server's consent ceiling turned telemetry off at the last
+	// answer. It is asked again every cycle while the local settings allow
+	// telemetry, so a lifted pause resumes without a restart (node e2e F3).
+	paused := false
+	// The record holds this loop's answers only while it runs.
+	telemetryServer.reset()
+	defer telemetryServer.reset()
 
 	for {
 		select {
@@ -109,54 +109,83 @@ func runTelemetryLoop(ctx context.Context, collector *telemetry.Collector, cfg c
 		}
 		timer.Reset(jitterInterval(base))
 
-		// Live kill-switch recheck (plan §D2: hard stop, fail closed).
-		if config.TelemetryKillSwitchActive() {
+		// The one decision (telemetry_gate.go, internal/telemetrygate), on
+		// the config as it is on disk now: the kill switch (hard stop, fail
+		// closed), the loop switch and tier, a SuperBased Cloud sign-in
+		// without a recorded consent, and the notice not yet recorded all
+		// stop this cycle before anything is derived, staged or sent. A
+		// config that cannot be read stops it too. This first decision reads
+		// the local facts only: the server is asked only while they allow
+		// telemetry, and asked again every cycle, so a past server answer
+		// never keeps the loop from asking (F3).
+		disk, err := config.Load(config.LoadOptions{GlobalPath: configPath})
+		if err != nil {
 			telemetryMarkNotPermitted(cfg, time.Now())
 			continue
 		}
+		view := telemetryRunningView(disk, cfg)
+		facts, dec := telemetryLocalDecision(view)
 		// Consent changed on disk since the last cycle (`observer telemetry
-		// consent`, the dashboard switch, `enable`/`disable`): apply it
-		// BEFORE anything is derived or staged. A lowering also drops staged
-		// rows the lower tier may not emit (the same semantics as the CLI
-		// downgrade and the server ceiling below). A raise needed no server
-		// step here: the consent act already recorded it with the server.
-		lastDisk = applyDiskTelemetryConsent(ctx, collector, configPath, lastDisk, logger)
-		if collector.Tier() == contract.TierOff {
+		// consent`, the dashboard switch, `enable`/`disable`, a config
+		// edit): log it. The collector's tier is set below, before anything
+		// is derived or staged; a lowering also drops staged rows the lower
+		// tier may not emit. A raise needed no server step here: the consent
+		// act already recorded it with the server. A raise moves the
+		// "collected from" watermark to now whichever path made it
+		// (telemetryMarkPermitted below compares the tier with the one the
+		// watermark was written at, TEL-S10 ruling).
+		want := telemetryDiskTier(disk)
+		if want != lastDisk {
+			logger.Info("telemetry: consent changed while running", "from", lastDisk, "to", want)
+			lastDisk = want
+		}
+		if !dec.On || want == contract.TierOff {
+			setTelemetryCollectorTier(ctx, collector, want, logger)
 			telemetryMarkNotPermitted(cfg, time.Now())
 			continue // nothing may be derived, staged or sent
 		}
-		// Permitted this cycle: after an off period (kill switch lifted in
-		// a running daemon) this moves the watermark to now.
-		collector.SetCollectFrom(telemetryMarkPermitted(cfg, time.Now()))
-		// Server consent ceiling (plan §D2/§F3): GET /v1/consent/config
-		// returns max_tier — the HIGHEST tier the server admits right now
-		// (the live reporter seed sets org tier_policy = highest-allowed).
-		// Semantics, fixed 2026-09-26: compare the LOCAL tier against the
-		// ceiling and downgrade when local EXCEEDS it. The earlier form
-		// inverted this (it skipped sending unless the local tier covered
-		// the ceiling), so a usage-tier client against a deep-ceiling
-		// server never sent a batch. A fetched downgrade is applied to the
-		// collector (derive re-gates immediately) and purges staged rows
-		// the new tier may not emit — the CLI downgrade path's semantics.
-		if maxTier, ok := sender.maxTier(ctx); ok {
-			if down := clampTierToCeiling(collector.Tier(), maxTier); down != collector.Tier() {
-				logger.Warn("telemetry: server consent ceiling downgrades the local tier",
-					"local", collector.Tier(), "max_tier", maxTier)
-				collector.SetTier(down)
-				if _, err := collector.PurgeAboveTier(ctx, down); err != nil {
-					logger.Warn("telemetry: purge on server downgrade failed", "err", err)
-				}
-				if down == contract.TierOff {
-					continue // nothing may be emitted this cycle
-				}
+		resume := telemetryResumeKey(view)
+		if stopped != "" {
+			if resume == stopped {
+				telemetryMarkNotPermitted(cfg, time.Now())
+				continue
 			}
+			stopped = ""
+			telemetryServer.setStopped(false)
+			backoff = telemetryInitialBackoff
+			logger.Info("telemetry: consent or config changed since the server asked to stop; sending again")
 		}
+		// Server consent ceiling (plan §D2/§F3): GET /v1/consent/config (a
+		// self-hosted reporter) or GET /v1/telemetry/config (the cloud lane)
+		// returns max_tier, the HIGHEST tier the server admits right now
+		// ("off" while its kill switch is engaged). The tier in force is the
+		// local tier lowered to what the ceiling admits
+		// (telemetrygate.Clamp, never raised: TEL-4), worked out afresh
+		// every cycle from the local tier and the latest answer, so it rises
+		// again when the ceiling does (F3: the old form wrote the lowered
+		// tier into the collector, and a later cycle never asked again). An
+		// answer that cannot be read keeps the last one in force.
+		if !telemetryCeilingStep(ctx, cfg, sender, collector, facts, want, &paused, logger) {
+			telemetryMarkNotPermitted(cfg, time.Now())
+			continue // nothing may be emitted this cycle
+		}
+		// Permitted this cycle: after an off period (kill switch lifted in
+		// a running daemon, or a server pause lifted) this moves the
+		// watermark to now, so nothing from the off period is collected.
+		// It is recorded at the tier in force (the collector's, after the
+		// server's ceiling), so a lifted ceiling is a raise too and the
+		// higher tier covers nothing from the limited period (R2-N3).
+		collector.SetCollectFrom(telemetryMarkPermitted(cfg, time.Now(), collector.Tier()))
 		// Identity + server-side tier sync (cloud lane: exchange, adopt the
 		// device-derived install id, make the server hold the local tier).
 		if err := sender.prepare(ctx); err != nil {
-			if backoff < time.Hour {
-				backoff *= 2
+			if errors.Is(err, telemetry.ErrServerStop) {
+				stopped = resume
+				telemetryServer.setStopped(true)
+				logger.Warn("telemetry: the server asked this install to stop; nothing is sent until the consent or config changes or the daemon restarts", "err", err)
+				continue
 			}
+			backoff = telemetryNextBackoff(backoff)
 			logger.Warn("telemetry: prepare failed; backing off", "err", err, "backoff", backoff)
 			timer.Reset(backoff)
 			continue
@@ -184,6 +213,12 @@ func runTelemetryLoop(ctx context.Context, collector *telemetry.Collector, cfg c
 			// a rejected batch retries hourly forever (W2.1 review found
 			// the loop never honored the documented drop). 429/401/403 and
 			// 5xx are transient: back off and retry the same rows.
+			if errors.Is(err, telemetry.ErrServerStop) {
+				stopped = resume
+				telemetryServer.setStopped(true)
+				logger.Warn("telemetry: the server asked this install to stop; nothing is sent until the consent or config changes or the daemon restarts", "err", err)
+				continue
+			}
 			if errors.Is(err, contract.ErrBadSchema) || errors.Is(err, contract.ErrUnknownVersion) {
 				acked, _ := collector.LastAckSeq(ctx)
 				if n, derr := collector.DropThrough(ctx, acked, batchEnd); derr != nil {
@@ -191,13 +226,14 @@ func runTelemetryLoop(ctx context.Context, collector *telemetry.Collector, cfg c
 				} else if n > 0 {
 					logger.Warn("telemetry: batch permanently rejected; dropped", "events", n, "err", err)
 				}
+				// A 4xx is not answered by retrying every minute: the next
+				// batch waits twice as long, to the 1h cap (TEL-S4).
+				backoff = telemetryNextBackoff(backoff)
 				timer.Reset(backoff)
 				continue
 			}
 			// Backoff doubles to a 1h cap; everything transient retries.
-			if backoff < time.Hour {
-				backoff *= 2
-			}
+			backoff = telemetryNextBackoff(backoff)
 			logger.Warn("telemetry: send failed; backing off", "err", err, "backoff", backoff)
 			timer.Reset(backoff)
 			continue
@@ -210,9 +246,100 @@ func runTelemetryLoop(ctx context.Context, collector *telemetry.Collector, cfg c
 	}
 }
 
+// telemetryCeilingStep asks the server for its consent ceiling, records the
+// answer (telemetry_runtime.go), sets the collector to the tier in force and
+// reports whether this cycle may collect and send. facts are the local facts
+// that already allow telemetry; want is the local tier. paused carries the
+// pause across cycles so the warning and the resume are logged once each.
+// Staged events the ceiling drops (a pause, or a ceiling below the local
+// tier) stay dropped and are counted beside cfg's store
+// (telemetry_pause_drops.go).
+func telemetryCeilingStep(ctx context.Context, cfg config.Config, sender telemetrySender, collector *telemetry.Collector,
+	facts telemetrygate.Facts, want string, paused *bool, logger *slog.Logger,
+) bool {
+	if maxTier, ok := sender.maxTier(ctx); ok {
+		telemetryServer.recordCeiling(maxTier, time.Now())
+	}
+	facts, eff := telemetryWithServer(facts)
+	tier := eff.Tier
+	if eff.On {
+		// Keep the local spelling when it means the same tier (legacy
+		// "usage" is baseline), so no false downgrade is logged.
+		tier = want
+		if facts.Server.Checked {
+			tier = clampTierToCeiling(want, facts.Server.Ceiling)
+		}
+	}
+	if eff.Limited && tier != collector.Tier() {
+		logger.Warn("telemetry: server consent ceiling lowers the local tier",
+			"local", want, "max_tier", facts.Server.Ceiling, "tier", tier)
+	}
+	if n := setTelemetryCollectorTierUnderCeiling(ctx, collector, want, tier, logger); n > 0 {
+		logger.Warn("telemetry: the telemetry server's ceiling dropped staged events that were not sent yet",
+			"events", n, "max_tier", facts.Server.Ceiling)
+		if err := addTelemetryPauseDropped(cfg, n, time.Now()); err != nil {
+			logger.Warn("telemetry: count dropped events failed", "err", err)
+		}
+	}
+	if !eff.On {
+		if !*paused {
+			logger.Warn("telemetry: the telemetry server is not accepting usage telemetry right now; nothing is collected or sent, and it is asked again every cycle",
+				"max_tier", facts.Server.Ceiling)
+			*paused = true
+		}
+		return false
+	}
+	if *paused {
+		logger.Info("telemetry: the telemetry server accepts usage telemetry again; resuming", "tier", tier)
+		*paused = false
+	}
+	return true
+}
+
+// telemetryResumeKey is what a stop answer waits on: the tier and switch on
+// disk, the recorded consent and the endpoint. A change to any of them is
+// the person's act, so a stopped loop tries again.
+func telemetryResumeKey(view config.Config) string {
+	r := readTelemetryConsentReceipt(view)
+	return strings.Join([]string{
+		view.Telemetry.EffectiveTier(),
+		strconv.FormatBool(view.Telemetry.Enabled),
+		r.Tier,
+		r.At.UTC().Format(time.RFC3339),
+		view.Telemetry.ResolveEndpoint().URL,
+	}, "|")
+}
+
 // telemetryInitialBackoff is the first send-failure backoff; it doubles to
 // the 1h cap. A var so tests can shorten the cadence.
 var telemetryInitialBackoff = time.Minute
+
+// telemetryNextBackoff doubles a backoff while it is under an hour (so the
+// longest wait is the first doubling past one hour).
+func telemetryNextBackoff(b time.Duration) time.Duration {
+	if b < time.Hour {
+		return b * 2
+	}
+	return b
+}
+
+// telemetryLiveConsent is the cloud lane's consent source, asked before every
+// request it makes: the person's consent, i.e. the tier telemetryDecision
+// allows on the config re-read from disk; off otherwise (including a config
+// that cannot be read). It is the local decision, not the collector's tier:
+// the server's ceiling is not the person's consent, and while it pauses
+// telemetry (collector at off) the lane must still ask GET /config so the
+// loop learns the pause was lifted (node e2e F3). The loop sends nothing
+// while paused.
+func telemetryLiveConsent(configPath string, running config.Config) func() string {
+	return func() string {
+		disk, err := config.Load(config.LoadOptions{GlobalPath: configPath})
+		if err != nil {
+			return contract.TierOff
+		}
+		return telemetryDecision(telemetryRunningView(disk, running)).Tier
+	}
+}
 
 // telemetryLoadToken reads the stored install token ("" when absent — the
 // server rejects unregistered ingests and the loop backs off honestly).
@@ -275,66 +402,41 @@ func jsonNewDecoder(r io.Reader) *json.Decoder { return json.NewDecoder(r) }
 
 func trimRight(s, cutset string) string { return strings.TrimRight(s, cutset) }
 
-// contractTierCovers is the contract's ladder ordering (TierCovers: usage ==
-// baseline, enrichment covers deep). The loop's ceiling clamp uses it.
-func contractTierCovers(have, want string) bool { return contract.TierCovers(have, want) }
-
-// clampTierToCeiling caps the local consent tier at the server's max_tier
-// ceiling: min(local, maxTier) in tier-rank order. An invalid or empty
-// ceiling fails closed (downgrade to off); the local tier is never raised.
+// clampTierToCeiling is the tier to run at under the server's max_tier
+// ceiling: telemetrygate.Clamp intersects the two and never adopts the
+// ceiling (TEL-4). The local spelling is kept when the answer means the
+// same tier (legacy "usage" is baseline), so no false downgrade is logged.
 func clampTierToCeiling(local, maxTier string) string {
-	if contractTierCovers(maxTier, local) {
+	down := telemetrygate.Clamp(local, maxTier)
+	if contract.EffectiveTier(down) == contract.EffectiveTier(local) {
 		return local
 	}
-	if contract.ValidTier(maxTier) && maxTier != contract.TierOff {
-		return maxTier
-	}
-	return contract.TierOff
+	return down
 }
 
-func tierRank(t string) int {
-	// The sharing ladder (contract.TierCovers): off < error < baseline (=
-	// legacy usage) < deep < enrichment.
-	switch t {
-	case "off":
-		return 0
-	case "error":
-		return 1
-	case "usage", "baseline":
-		return 2
-	case "deep":
-		return 3
-	case "enrichment":
-		return 4
-	default:
-		return 0
-	}
-}
-
-// applyDiskTelemetryConsent applies the consent the config file says (the
-// tier, or off while [telemetry] enabled = false) when it changed since
-// lastDisk, and returns what the file says now. A lowering also drops staged
-// rows the lower tier may not emit. A server ceiling that lowered the
-// collector is kept until the file itself changes again.
-func applyDiskTelemetryConsent(ctx context.Context, collector *telemetry.Collector, configPath, lastDisk string, logger *slog.Logger) string {
-	disk, err := config.Load(config.LoadOptions{GlobalPath: configPath})
-	if err != nil {
-		return lastDisk
-	}
-	want := disk.Telemetry.EffectiveTier()
+// telemetryDiskTier is the consent the config file says: the tier, or off
+// while [telemetry] enabled = false.
+func telemetryDiskTier(disk config.Config) string {
 	if !disk.Telemetry.Enabled {
-		want = contract.TierOff
+		return contract.TierOff
 	}
-	if want == lastDisk || want == collector.Tier() {
-		return want
+	return disk.Telemetry.EffectiveTier()
+}
+
+// setTelemetryCollectorTier sets the tier the collector derives and stages
+// at. A move to a tier that does not admit the current one (a lowering, or a
+// move between deep and enrichment) also drops the staged rows the new tier
+// may not emit, so nothing staged under the old tier is sent under the new.
+func setTelemetryCollectorTier(ctx context.Context, collector *telemetry.Collector, tier string, logger *slog.Logger) {
+	have := collector.Tier()
+	if tier == have {
+		return
 	}
-	lowered := tierRank(want) < tierRank(collector.Tier())
-	logger.Info("telemetry: consent changed while running", "from", collector.Tier(), "to", want)
-	collector.SetTier(want)
+	lowered := !telemetrygate.Admits(tier, have)
+	collector.SetTier(tier)
 	if lowered {
-		if _, err := collector.PurgeAboveTier(ctx, want); err != nil {
-			logger.Warn("telemetry: purge on consent downgrade failed", "err", err)
+		if _, err := collector.PurgeAboveTier(ctx, tier); err != nil {
+			logger.Warn("telemetry: purge on a lower tier failed", "err", err)
 		}
 	}
-	return want
 }

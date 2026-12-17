@@ -1,5 +1,3 @@
-//go:build !sbo_omit_cloud_intelligence
-
 package main
 
 import (
@@ -105,17 +103,23 @@ func viewHome(t *testing.T, f *fakeViewServer, tier string) (config.Config, stri
 	if err != nil {
 		t.Fatal(err)
 	}
+	if tier != "off" {
+		recordTelemetryNoticeForTest(t, cfg)
+		// The machine has sent its first batch: view tokens act on a
+		// record the server holds (M4).
+		markTelemetryCloudRegistered(cfg, time.Now())
+	}
 	return cfg, srv.URL
 }
 
 // TestTelemetryViewCLIAndWebParity: the CLI verbs and the dashboard routes
 // make, list and revoke the same tokens through the same code, the page
 // URL carries the token in its fragment only, and nothing ever sends a
-// token in a query string. It works with usage telemetry off (the person's
-// own data).
+// token in a query string. View tokens need usage telemetry on (TEL-1;
+// TestTelemetryViewOffMakesNoCall).
 func TestTelemetryViewCLIAndWebParity(t *testing.T) {
 	f := &fakeViewServer{feature: true}
-	_, base := viewHome(t, f, "off")
+	_, base := viewHome(t, f, "baseline")
 	routes := telemetryDashboardRoutes(nil)
 
 	// CLI: create for the linked machines, one day.
@@ -227,6 +231,49 @@ func TestTelemetryViewUnavailable(t *testing.T) {
 	code, res = callTelemetryRoute(t, telemetryDashboardRoutes(nil), "POST", "/api/telemetry/view-token/create", "application/json", `{}`)
 	if code != 200 || res["supported"] != false || res["open_url"] != "" && res["open_url"] != nil {
 		t.Fatalf("web create, no feature: %d %v", code, res)
+	}
+}
+
+// TestTelemetryViewOffMakesNoCall (TEL-1): with usage telemetry off or the
+// kill switch on, listing and making view tokens answers with the reason and
+// asks nothing of the server, so opening Settings never creates a server
+// record. Fork delta (2026-12-15 ruling): the notice not being recorded is
+// no longer an off state, so it has no case here.
+func TestTelemetryViewOffMakesNoCall(t *testing.T) {
+	for _, tc := range []struct {
+		name, tier string
+		kill       bool
+	}{
+		{name: "tier off", tier: "off"},
+		{name: "kill switch", tier: "baseline", kill: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeViewServer{feature: true}
+			cfg, _ := viewHome(t, f, tc.tier)
+			clearTelemetryCloudRegistered(cfg) // a machine that never sent
+			if tc.kill {
+				t.Setenv(config.KillSwitchEnv, "off")
+			}
+			st, err := telemetryViewList(context.Background(), cfg)
+			if !errors.Is(err, errTelemetryViewUnavailable) || st.Reason == "" {
+				t.Fatalf("list: %v %q", err, st.Reason)
+			}
+			routes := telemetryDashboardRoutes(nil)
+			if code, res := callTelemetryRoute(t, routes, "GET", "/api/telemetry/view-token", "", ""); code != 200 || res["supported"] != false {
+				t.Fatalf("web list: %d %v", code, res)
+			}
+			if code, res := callTelemetryRoute(t, routes, "POST", "/api/telemetry/view-token/create", "application/json", `{"scope":"install"}`); code != 200 || res["supported"] != false {
+				t.Fatalf("web create: %d %v", code, res)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.urls) != 0 {
+				t.Errorf("view tokens reached the server with telemetry not on: %v", f.urls)
+			}
+			if telemetryCloudRegistered(cfg) {
+				t.Error("the machine was marked registered")
+			}
+		})
 	}
 }
 

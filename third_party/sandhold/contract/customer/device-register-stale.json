@@ -1,0 +1,23 @@
+{
+  "name": "device-register-stale",
+  "about": "A timestamp more than five minutes from the node's clock: stale_request, with the node's time.",
+  "method": "POST",
+  "path": "/v1/device/register",
+  "request": {
+    "accept": {
+      "dpa": "<day>-draft",
+      "terms": "<day>-draft"
+    },
+    "client_id": "Observer on laptop",
+    "nonce": "Y29udHJhY3Qtbm9uY2UtMDQtMDAwMA",
+    "public_key": "ebVWLo_mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ",
+    "signature": "<signature>",
+    "timestamp": "<time>"
+  },
+  "status": 400,
+  "response": {
+    "error": "stale_request",
+    "error_description": "the request's time is more than five minutes from the node's (<time>)",
+    "fix": "check this machine's clock, then sign a new request"
+  }
+}

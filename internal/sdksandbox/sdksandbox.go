@@ -8,28 +8,26 @@ import (
 	"time"
 
 	vocab "github.com/marmutapp/superbased-observer/internal/sandboxvocab"
+	"github.com/marmutapp/superbased-observer/internal/sdkapptoken"
 )
 
 // APIVersion is the wire version every answer carries.
 const APIVersion = 1
 
-// The network words a box may ask for. None is the default: a box with no
-// profile reaches nothing unless the app asks for the internet; a box from a
-// profile gets the profile's network (its hosts plus its linked secrets').
+// The network words a box may ask for. None is the default: a box reaches
+// nothing unless the app asks for the internet; a box from a profile gets
+// the profile's own network.
 const (
 	NetworkNone     = "none"
 	NetworkInternet = "internet"
 )
 
-// Workspace is where a box's relative paths live on a backend that names no
-// other (SandHold: /workspace, the box user's home).
+// Workspace is where a box's relative paths live.
 const Workspace = "/workspace"
 
 // Bounds of one request.
 const (
-	DefaultTTL     = 10 * time.Minute
 	MinTTL         = time.Minute
-	MaxTTL         = time.Hour
 	MaxFiles       = 64
 	MaxFileBytes   = 4 << 20
 	MaxTotalBytes  = 16 << 20
@@ -41,20 +39,26 @@ const (
 	MaxWallMS      = 10 * 60_000
 	DefaultOutput  = 1 << 20
 	MaxOutputBytes = 4 << 20
+	MaxEnv         = 64
+	MaxEnvBytes    = 64 << 10
 )
 
 // The refusal codes (the error member of the envelope).
 const (
-	CodeBadRequest       = "bad_request"
-	CodeBrowserRefused   = "browser_refused"
-	CodeQuotaExceeded    = "quota_exceeded"
-	CodeApprovalRequired = "approval_required"
-	CodeConsentRequired  = "consent_required"
-	CodeIsolationRefused = "isolation_refused"
-	CodeExecRefused      = "exec_refused"
-	CodeNotFound         = "not_found"
-	CodeUnavailable      = "sandbox_unavailable"
-	CodeBackendError     = "backend_error"
+	CodeBadRequest        = "bad_request"
+	CodeBrowserRefused    = "browser_refused"
+	CodeSandboxOff        = "sandbox_off"
+	CodeNoBackend         = "no_backend"
+	CodeQuotaExceeded     = "quota_exceeded"
+	CodeLifetimeCap       = "lifetime_cap"
+	CodeProfileNotAllowed = "profile_not_allowed"
+	CodeConsentRequired   = "consent_required"
+	CodeIsolationRefused  = "isolation_refused"
+	CodeExecRefused       = "exec_refused"
+	CodeNotFound          = "not_found"
+	CodeUnavailable       = "sandbox_unavailable"
+	CodeBackendError      = "backend_error"
+	CodeTooLarge          = "too_large"
 )
 
 // Refusal is a refused call: an HTTP status, a closed code and one plain
@@ -68,14 +72,163 @@ type Refusal struct {
 // Error makes a Refusal an error.
 func (r *Refusal) Error() string { return r.Code + ": " + r.Message }
 
-func refuse(status int, code, format string, a ...any) *Refusal {
+// Refuse builds a refusal with a formatted sentence.
+func Refuse(status int, code, format string, a ...any) *Refusal {
 	return &Refusal{Status: status, Code: code, Message: fmt.Sprintf(format, a...)}
 }
 
 // BadRequest is a 400 with a plain sentence.
 func BadRequest(format string, a ...any) *Refusal {
-	return refuse(400, CodeBadRequest, format, a...)
+	return Refuse(400, CodeBadRequest, format, a...)
 }
+
+// Off is the answer while the component is off.
+func Off() *Refusal {
+	return Refuse(404, CodeSandboxOff, "Sandboxes for AI apps are off on this machine. Turn on the apps.sandbox component (observer components add apps.sandbox) and a sandbox backend that can hold app boxes.")
+}
+
+// SwitchedOff is the refusal of a new box, or an extension, while the
+// machine's sandbox switch ([terminal.sandbox].enabled) is off: app boxes
+// follow the switch sandboxed terminals follow, with the same wording.
+func SwitchedOff() *Refusal {
+	return Refuse(503, CodeSandboxOff, "[terminal.sandbox].enabled is false, so no app box is made or extended; turn sandboxed terminals on in Terminals > Settings > Sandbox isolation (app boxes follow the same switch).")
+}
+
+// ---- the backend pick --------------------------------------------------------
+
+// BackendRow is one sandbox backend as the pick sees it, in the order of
+// [terminal.sandbox].backends (rows not listed come after, Listed false).
+type BackendRow struct {
+	ID string
+	// AppBoxes is the registry capability: the row can hold an AI app's
+	// boxes (sandboxbackend.Capability.AppBoxes).
+	AppBoxes bool
+	// Listed: the row is in [terminal.sandbox].backends.
+	Listed bool
+	// Selected: the row's driver component is active in this build.
+	Selected bool
+}
+
+// pickRules judge a configured backend ([terminal.sandbox.apps].backend),
+// top-down; the first refusal answers.
+var pickRules = []struct {
+	name string
+	bad  func(r BackendRow, found bool) bool
+	why  string
+}{
+	{"unknown", func(_ BackendRow, found bool) bool { return !found }, "[terminal.sandbox.apps].backend names %q, which is not a sandbox backend."},
+	{"no app boxes", func(r BackendRow, _ bool) bool { return !r.AppBoxes }, "The sandbox backend %q cannot hold an app's boxes; set [terminal.sandbox.apps].backend to one that can, or leave it empty."},
+	{"not listed", func(r BackendRow, _ bool) bool { return !r.Listed }, "The sandbox backend %q is not in [terminal.sandbox].backends; add it there to use it for app boxes."},
+	{"not selected", func(r BackendRow, _ bool) bool { return !r.Selected }, "The sandbox backend %q is off in this build or its component is not selected."},
+}
+
+// PickBackend picks the backend an app's boxes go to: the configured one
+// when every rule passes, else (nothing configured) the first listed row
+// that can hold app boxes and is selected. No backend is a 503 no_backend.
+func PickBackend(configured string, rows []BackendRow) (string, *Refusal) {
+	configured = strings.TrimSpace(configured)
+	if configured != "" {
+		var row BackendRow
+		found := false
+		for _, r := range rows {
+			if r.ID == configured {
+				row, found = r, true
+				break
+			}
+		}
+		for _, rule := range pickRules {
+			if rule.bad(row, found) {
+				return "", Refuse(503, CodeNoBackend, rule.why, configured)
+			}
+		}
+		return configured, nil
+	}
+	for _, r := range rows {
+		if r.AppBoxes && r.Listed && r.Selected {
+			return r.ID, nil
+		}
+	}
+	return "", Refuse(503, CodeNoBackend, "No sandbox backend on this machine can hold an app's boxes: list one in [terminal.sandbox].backends and connect it.")
+}
+
+// ---- lifetime ----------------------------------------------------------------
+
+// Lifetime is the box lifetime ruling: a box starts with Step and is
+// extended, never past Max counted from its create.
+type Lifetime struct {
+	Step time.Duration
+	Max  time.Duration
+}
+
+// Fill puts the defaults into unset fields (15 minutes, 24 hours) and keeps
+// Max at or above Step.
+func (l Lifetime) Fill() Lifetime {
+	if l.Step <= 0 {
+		l.Step = 15 * time.Minute
+	}
+	if l.Step < MinTTL {
+		l.Step = MinTTL
+	}
+	if l.Max <= 0 {
+		l.Max = 24 * time.Hour
+	}
+	l.Max = max(l.Max, l.Step)
+	return l
+}
+
+// grant is the lifetime one create or extension asks for: 0 is the step,
+// otherwise lowered to the step and raised to MinTTL.
+func (l Lifetime) grant(seconds int) (time.Duration, *Refusal) {
+	switch {
+	case seconds < 0:
+		return 0, BadRequest("A box lifetime cannot be negative.")
+	case seconds == 0:
+		return l.Step, nil
+	}
+	d := time.Duration(seconds) * time.Second
+	return min(max(d, MinTTL), l.Step), nil
+}
+
+// Extension is a planned extension: the box's new deadline and the
+// box-minutes it adds.
+type Extension struct {
+	Deadline   time.Time
+	AddMinutes int
+}
+
+// PlanExtend plans an extension of a box created at created whose deadline
+// is deadline: the new deadline is now plus the grant, never past created
+// plus Max. A box at its cap is refused (lifetime_cap); a grant that would
+// not move the deadline changes nothing.
+func (l Lifetime) PlanExtend(created, deadline, now time.Time, seconds int) (Extension, *Refusal) {
+	l = l.Fill()
+	g, ref := l.grant(seconds)
+	if ref != nil {
+		return Extension{}, ref
+	}
+	limit := created.Add(l.Max)
+	if !deadline.Before(limit) {
+		return Extension{}, Refuse(409, CodeLifetimeCap, "The box has reached its longest life (%d seconds from its start). Create a new box.", int(l.Max/time.Second))
+	}
+	want := now.Add(g)
+	if want.After(limit) {
+		want = limit
+	}
+	if !want.After(deadline) {
+		return Extension{Deadline: deadline}, nil
+	}
+	return Extension{Deadline: want, AddMinutes: Minutes(want.Sub(deadline))}, nil
+}
+
+// Minutes rounds a duration up to whole minutes.
+func Minutes(d time.Duration) int {
+	if d <= 0 {
+		return 0
+	}
+	return int((d + time.Minute - 1) / time.Minute)
+}
+
+// ---- create ------------------------------------------------------------------
 
 // CreateRequest is POST /boxes.
 type CreateRequest struct {
@@ -87,96 +240,39 @@ type CreateRequest struct {
 	MinIsolation string `json:"min_isolation,omitempty"`
 	// Network is none (the default) or internet.
 	Network string `json:"network,omitempty"`
-	// TTLSeconds is how long the box may live (default 600, 60..3600).
+	// TTLSeconds is the box's first lifetime (default and most: the step,
+	// 900 seconds unless configured; at least 60).
 	TTLSeconds int `json:"ttl_seconds,omitempty"`
-	// RunID names the app's run (labels and the ledger), optional.
+	// RunID names the app's run (labels and the run list), optional.
 	RunID string `json:"run_id,omitempty"`
 }
 
-// Box is a created box as the app sees it: its id and what it got, never a
+// ExtendRequest is POST /boxes/{id}/extend.
+type ExtendRequest struct {
+	// TTLSeconds is how long from now the box should live (default and
+	// most: the step; never past the cap counted from the create).
+	TTLSeconds int `json:"ttl_seconds,omitempty"`
+}
+
+// Box is a box as the app sees it: its id and what it got, never a
 // credential.
 type Box struct {
-	ID        string `json:"id"`
-	Profile   string `json:"profile,omitempty"`
-	Isolation string `json:"isolation,omitempty"`
-	Network   string `json:"network"`
-	ExpiresAt string `json:"expires_at,omitempty"`
-	RunID     string `json:"run_id,omitempty"`
-	Backend   string `json:"backend"`
-}
-
-// FileIn is one file to write: a path relative to the box's workspace and
-// its content (text, or base64 in ContentB64).
-type FileIn struct {
-	Path       string `json:"path"`
-	Content    string `json:"content,omitempty"`
-	ContentB64 string `json:"content_b64,omitempty"`
-	Mode       uint32 `json:"mode,omitempty"`
-}
-
-// WriteFilesRequest is PUT /boxes/{id}/files.
-type WriteFilesRequest struct {
-	Files []FileIn `json:"files"`
-}
-
-// ExecRequest is POST /boxes/{id}/exec: argv, or code in a runtime.
-type ExecRequest struct {
-	Argv    []string         `json:"argv,omitempty"`
-	Code    string           `json:"code,omitempty"`
-	Runtime string           `json:"runtime,omitempty"`
-	Stream  bool             `json:"stream,omitempty"`
-	Limits  map[string]int64 `json:"limits,omitempty"`
-	// Env is extra environment for the command (names only checked here).
-	Env map[string]string `json:"env,omitempty"`
-}
-
-// RunCodeRequest is POST /run: a one-shot box for one piece of code.
-type RunCodeRequest struct {
-	CreateRequest
-	Code    string           `json:"code"`
-	Runtime string           `json:"runtime,omitempty"`
-	Files   []FileIn         `json:"files,omitempty"`
-	Limits  map[string]int64 `json:"limits,omitempty"`
-}
-
-// ExecResult is what a run answers (the last event of a stream, or the
-// whole body of a non-streamed run).
-type ExecResult struct {
-	ExitCode        int              `json:"exit_code"`
-	Outcome         string           `json:"outcome"`
-	Stdout          string           `json:"stdout,omitempty"`
-	Stderr          string           `json:"stderr,omitempty"`
-	StdoutTruncated bool             `json:"stdout_truncated,omitempty"`
-	StderrTruncated bool             `json:"stderr_truncated,omitempty"`
-	Granted         map[string]int64 `json:"granted,omitempty"`
-	Used            map[string]int64 `json:"used,omitempty"`
-	ExecID          string           `json:"exec_id,omitempty"`
-	Detail          string           `json:"detail,omitempty"`
-}
-
-// The stream event types (one JSON object per line, NDJSON).
-const (
-	EventStdout = "stdout"
-	EventStderr = "stderr"
-	EventExit   = "exit"
-	EventError  = "error"
-)
-
-// Event is one line of a streamed run.
-type Event struct {
-	Type string `json:"type"`
-	Data string `json:"data,omitempty"`
-	// Result is set on the exit event.
-	Result *ExecResult `json:"result,omitempty"`
-	// Error and Message are set on an error event.
-	Error   string `json:"error,omitempty"`
-	Message string `json:"message,omitempty"`
+	ID           string `json:"id"`
+	Profile      string `json:"profile,omitempty"`
+	Isolation    string `json:"isolation,omitempty"`
+	Network      string `json:"network"`
+	ExpiresAt    string `json:"expires_at,omitempty"`
+	MaxExpiresAt string `json:"max_expires_at,omitempty"`
+	RunID        string `json:"run_id,omitempty"`
+	Backend      string `json:"backend"`
+	// ProfileNote is what the host list in force left out of the box's
+	// profile network, in plain words; omitted when nothing was.
+	ProfileNote string `json:"profile_note,omitempty"`
 }
 
 var (
-	profileRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	runIDRE   = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
-	envRE     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
+	runIDRE = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+	envRE   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 )
 
 // Created is a checked CreateRequest.
@@ -188,11 +284,17 @@ type Created struct {
 	RunID        string
 }
 
-// CheckCreate checks and fills a create.
-func CheckCreate(r CreateRequest) (Created, *Refusal) {
+// CheckCreate checks and fills a create under the lifetime ruling.
+func CheckCreate(r CreateRequest, life Lifetime) (Created, *Refusal) {
+	life = life.Fill()
 	out := Created{Profile: strings.TrimSpace(r.Profile), RunID: strings.TrimSpace(r.RunID)}
-	if out.Profile != "" && !profileRE.MatchString(out.Profile) {
-		return Created{}, BadRequest("The profile name %q is not 1 to 64 letters, digits or . _ - (starting with a letter or digit).", out.Profile)
+	if out.Profile == sdkapptoken.DefaultProfileKey {
+		out.Profile = ""
+	}
+	if out.Profile != "" {
+		if err := sdkapptoken.CheckProfileName(out.Profile); err != nil {
+			return Created{}, BadRequest("%s.", upper(err.Error()))
+		}
 	}
 	if out.RunID != "" && !runIDRE.MatchString(out.RunID) {
 		return Created{}, BadRequest("The run id is not 1 to 128 letters, digits or . _ : -.")
@@ -212,21 +314,21 @@ func CheckCreate(r CreateRequest) (Created, *Refusal) {
 		}
 		out.MinIsolation = c
 	}
-	switch {
-	case r.TTLSeconds == 0:
-		out.TTL = DefaultTTL
-	case r.TTLSeconds < 0:
-		return Created{}, BadRequest("The box lifetime cannot be negative.")
-	default:
-		out.TTL = time.Duration(r.TTLSeconds) * time.Second
-		if out.TTL < MinTTL {
-			out.TTL = MinTTL
-		}
-		if out.TTL > MaxTTL {
-			out.TTL = MaxTTL
-		}
+	ttl, ref := life.grant(r.TTLSeconds)
+	if ref != nil {
+		return Created{}, ref
 	}
+	out.TTL = ttl
 	return out, nil
+}
+
+// ProfileRefusal refuses a box on a profile a person did not allow the app.
+func ProfileRefusal(app, profile string) *Refusal {
+	what := "the profile " + profile
+	if profile == "" {
+		what = "the backend's default profile"
+	}
+	return Refuse(403, CodeProfileNotAllowed, "The app %q was not allowed %s. A person allows it when minting the token (observer apps sandbox token mint --profile).", app, what)
 }
 
 // Floor is the isolation a box must get: the strongest of what the app
@@ -243,6 +345,47 @@ func Floor(classes ...vocab.IsoClass) vocab.IsoClass {
 		}
 	}
 	return best
+}
+
+// Tier is the network tier a box is created at. A named profile's own
+// network decides (the internet tier sends no network of its own with a
+// profile, so the backend applies the profile's); with no profile it is the
+// app's word, none unless it asks for the internet. A person allowed the
+// profile for the app at mint, so its network is the person's choice.
+func Tier(profile, network string) vocab.Tier {
+	if profile != "" || network == NetworkInternet {
+		return vocab.TierInternet
+	}
+	return vocab.TierNone
+}
+
+// NetworkWord is the network word the app sees: none when the backend says
+// the box got none, internet when it got a limited or open network, and the
+// app's ask when the backend did not say.
+func NetworkWord(got, asked string) string {
+	switch got {
+	case "":
+		return asked
+	case NetworkNone:
+		return NetworkNone
+	}
+	return NetworkInternet
+}
+
+// ---- files -------------------------------------------------------------------
+
+// FileIn is one file to write: a path relative to the box's workspace and
+// its content (text, or base64 in ContentB64).
+type FileIn struct {
+	Path       string `json:"path"`
+	Content    string `json:"content,omitempty"`
+	ContentB64 string `json:"content_b64,omitempty"`
+	Mode       uint32 `json:"mode,omitempty"`
+}
+
+// WriteFilesRequest is PUT /boxes/{id}/files.
+type WriteFilesRequest struct {
+	Files []FileIn `json:"files"`
 }
 
 // File is a checked file: the path in the box and its bytes.
@@ -265,7 +408,7 @@ func BoxPath(rel string) (string, *Refusal) {
 	case strings.HasPrefix(p, "/") || strings.HasPrefix(p, "\\"):
 		return "", BadRequest("The path %q is absolute; paths are relative to the box's workspace.", p)
 	case strings.ContainsAny(p, "\\\x00") || strings.IndexFunc(p, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0:
-		return "", BadRequest("The path %q has a character a path in the box cannot hold.", p)
+		return "", BadRequest("The path has a character a path in the box cannot hold.")
 	}
 	for _, part := range strings.Split(p, "/") {
 		if part == ".." {
@@ -329,7 +472,67 @@ func CheckFiles(in []FileIn, decode func(string) ([]byte, error)) ([]File, *Refu
 	return out, nil
 }
 
-// Runtime is how a runtime runs a code file.
+// ---- runs --------------------------------------------------------------------
+
+// ExecRequest is POST /boxes/{id}/exec: argv, or code in a runtime.
+type ExecRequest struct {
+	Argv    []string         `json:"argv,omitempty"`
+	Code    string           `json:"code,omitempty"`
+	Runtime string           `json:"runtime,omitempty"`
+	Stream  bool             `json:"stream,omitempty"`
+	Limits  map[string]int64 `json:"limits,omitempty"`
+	// Env is extra environment for the command.
+	Env map[string]string `json:"env,omitempty"`
+}
+
+// RunCodeRequest is POST /run: a one-shot box for one piece of code.
+type RunCodeRequest struct {
+	CreateRequest
+	Code    string           `json:"code"`
+	Runtime string           `json:"runtime,omitempty"`
+	Files   []FileIn         `json:"files,omitempty"`
+	Limits  map[string]int64 `json:"limits,omitempty"`
+	// Env is extra environment for the code.
+	Env map[string]string `json:"env,omitempty"`
+}
+
+// ExecResult is what a run answers (the last event of a stream, or the
+// whole body of a non-streamed run).
+type ExecResult struct {
+	ExitCode        int              `json:"exit_code"`
+	Outcome         string           `json:"outcome"`
+	Stdout          string           `json:"stdout,omitempty"`
+	Stderr          string           `json:"stderr,omitempty"`
+	StdoutTruncated bool             `json:"stdout_truncated,omitempty"`
+	StderrTruncated bool             `json:"stderr_truncated,omitempty"`
+	Granted         map[string]int64 `json:"granted,omitempty"`
+	Used            map[string]int64 `json:"used,omitempty"`
+	ExecID          string           `json:"exec_id,omitempty"`
+	Detail          string           `json:"detail,omitempty"`
+}
+
+// The stream event types (one JSON object per line, NDJSON).
+const (
+	EventStdout = "stdout"
+	EventStderr = "stderr"
+	EventExit   = "exit"
+	EventError  = "error"
+)
+
+// Event is one line of a streamed run.
+type Event struct {
+	Type string `json:"type"`
+	Data string `json:"data,omitempty"`
+	// Result is set on the exit event.
+	Result *ExecResult `json:"result,omitempty"`
+	// Error and Message are set on an error event.
+	Error   string `json:"error,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// Runtime is how a runtime runs a code file: its code is written to
+// CodePath (one file per execution, so two runs in one box at once never
+// overwrite each other's code).
 type Runtime struct {
 	File string
 	Argv []string
@@ -349,6 +552,12 @@ const DefaultRuntime = "python"
 
 // Runtimes returns the runtime names, sorted.
 func Runtimes() []string { return []string{"bash", "node", "python", "sh"} }
+
+// CodePath is where an execution's code file lives in the box: under the
+// workspace's .sbo-run, in a folder of its own named by the execution id.
+func (r Runtime) CodePath(execID string) string {
+	return Workspace + "/" + path.Dir(r.File) + "/" + execID + "/" + path.Base(r.File)
+}
 
 // RuntimeFor returns a runtime's row.
 func RuntimeFor(name string) (Runtime, *Refusal) {
@@ -379,8 +588,8 @@ const (
 )
 
 // CheckExec checks a run: argv or code (not both), the runtime, the
-// environment names and the limits (wall_ms and output_bytes, positive;
-// lowered to the bounds; others refused).
+// environment (names and size) and the limits (wall_ms and output_bytes,
+// positive; lowered to the bounds; others refused).
 func CheckExec(r ExecRequest) (Exec, *Refusal) {
 	out := Exec{Stream: r.Stream, Runtime: r.Runtime}
 	switch {
@@ -404,8 +613,10 @@ func CheckExec(r ExecRequest) (Exec, *Refusal) {
 		if n > MaxCodeBytes {
 			return Exec{}, BadRequest("argv is %d bytes, over %d.", n, MaxCodeBytes)
 		}
+		if r.Runtime != "" {
+			return Exec{}, BadRequest("A runtime goes with code, not with argv.")
+		}
 		out.Argv = append([]string(nil), r.Argv...)
-		out.Runtime = ""
 	} else {
 		if _, ref := RuntimeFor(r.Runtime); ref != nil {
 			return Exec{}, ref
@@ -415,13 +626,24 @@ func CheckExec(r ExecRequest) (Exec, *Refusal) {
 		}
 		out.Code = []byte(r.Code)
 	}
-	for k := range r.Env {
+	if len(r.Env) > MaxEnv {
+		return Exec{}, BadRequest("%d environment variables is more than %d.", len(r.Env), MaxEnv)
+	}
+	size := 0
+	for k, v := range r.Env {
 		if !envRE.MatchString(k) {
 			return Exec{}, BadRequest("%q is not an environment variable name.", k)
 		}
+		if strings.ContainsRune(v, 0) {
+			return Exec{}, BadRequest("The value of %s holds a NUL byte.", k)
+		}
+		size += len(k) + len(v)
+	}
+	if size > MaxEnvBytes {
+		return Exec{}, BadRequest("The environment is %d bytes, over %d.", size, MaxEnvBytes)
 	}
 	if len(r.Env) > 0 {
-		out.Env = map[string]string{}
+		out.Env = make(map[string]string, len(r.Env))
 		for k, v := range r.Env {
 			out.Env[k] = v
 		}
@@ -452,6 +674,8 @@ func CheckLimits(in map[string]int64) (map[string]int64, *Refusal) {
 	return out, nil
 }
 
+// ---- quota -------------------------------------------------------------------
+
 // Quota is one app's sandbox quota.
 type Quota struct {
 	BoxesAtOnce      int `json:"boxes_at_once"`
@@ -459,9 +683,8 @@ type Quota struct {
 	BoxMinutesPerDay int `json:"box_minutes_per_day"`
 }
 
-// DefaultQuota is what a newly approved app gets (the shared sb node has two
-// CPUs: a couple of boxes, a run every two seconds, an hour a day).
-var DefaultQuota = Quota{BoxesAtOnce: 2, RunsPerMinute: 30, BoxMinutesPerDay: 60}
+// DefaultQuota is what a newly minted app gets unless configured.
+var DefaultQuota = Quota{BoxesAtOnce: 2, RunsPerMinute: 30, BoxMinutesPerDay: 240}
 
 // Fill puts the defaults into unset fields.
 func (q Quota) Fill() Quota {
@@ -479,35 +702,49 @@ func (q Quota) Fill() Quota {
 
 // Usage is what an app is using now.
 type Usage struct {
-	OpenBoxes int
+	OpenBoxes int `json:"open_boxes"`
 	// RunsLastMinute counts the runs started in the last 60 seconds.
-	RunsLastMinute int
-	// BoxMinutesToday counts the box-minutes reserved today (UTC).
-	BoxMinutesToday int
+	RunsLastMinute int `json:"runs_last_minute"`
+	// BoxMinutesToday counts the box-minutes booked today (UTC).
+	BoxMinutesToday int `json:"box_minutes_today"`
 }
 
-// PlanBox decides a create against the quota: the box's lifetime, lowered
-// to what is left of the day's box-minutes, or a refusal.
+// minutesLeft is what is left of the app's day.
+func (q Quota) minutesLeft(u Usage) int { return q.Fill().BoxMinutesPerDay - u.BoxMinutesToday }
+
+// PlanBox decides a create against the quota: the box's first lifetime,
+// lowered to what is left of the day's box-minutes, or a refusal.
 func (q Quota) PlanBox(app string, u Usage, ttl time.Duration) (time.Duration, *Refusal) {
 	q = q.Fill()
 	if u.OpenBoxes >= q.BoxesAtOnce {
-		return 0, refuse(429, CodeQuotaExceeded, "The app %q already has %d boxes open, its limit. Delete one before you create another.", app, u.OpenBoxes)
+		return 0, Refuse(429, CodeQuotaExceeded, "The app %q already has %d boxes open, its limit. Stop one before you create another.", app, u.OpenBoxes)
 	}
-	left := q.BoxMinutesPerDay - u.BoxMinutesToday
+	left := q.minutesLeft(u)
 	if left < int(MinTTL/time.Minute) {
-		return 0, refuse(429, CodeQuotaExceeded, "The app %q has used %d of its %d box-minutes today. It can create boxes again tomorrow (UTC).", app, u.BoxMinutesToday, q.BoxMinutesPerDay)
+		return 0, q.dayRefusal(app, u)
 	}
-	if ttl > time.Duration(left)*time.Minute {
-		ttl = time.Duration(left) * time.Minute
+	return min(ttl, time.Duration(left)*time.Minute), nil
+}
+
+// PlanExtendMinutes lowers an extension's minutes to what is left of the
+// app's day; none left is a refusal.
+func (q Quota) PlanExtendMinutes(app string, u Usage, minutes int) (int, *Refusal) {
+	left := q.minutesLeft(u)
+	if left <= 0 {
+		return 0, q.dayRefusal(app, u)
 	}
-	return ttl, nil
+	return min(minutes, left), nil
+}
+
+func (q Quota) dayRefusal(app string, u Usage) *Refusal {
+	return Refuse(429, CodeQuotaExceeded, "The app %q has used %d of its %d box-minutes today. It can use boxes again tomorrow (UTC).", app, u.BoxMinutesToday, q.Fill().BoxMinutesPerDay)
 }
 
 // CheckRun decides a run against the quota.
 func (q Quota) CheckRun(app string, u Usage) *Refusal {
 	q = q.Fill()
 	if u.RunsLastMinute >= q.RunsPerMinute {
-		return refuse(429, CodeQuotaExceeded, "The app %q started %d runs in the last minute, its limit. Wait a moment and try again.", app, u.RunsLastMinute)
+		return Refuse(429, CodeQuotaExceeded, "The app %q started %d runs in the last minute, its limit. Wait a moment and try again.", app, u.RunsLastMinute)
 	}
 	return nil
 }
@@ -524,40 +761,14 @@ func RunsInLastMinute(times []time.Time, now time.Time) (int, []time.Time) {
 	return len(keep), keep
 }
 
-// DefaultProfileKey names the backend's default profile in the ask rule.
-const DefaultProfileKey = "(default)"
-
-// ProfileKey is the ask rule's key of a profile.
-func ProfileKey(profile string) string {
-	if profile == "" {
-		return DefaultProfileKey
-	}
-	return profile
-}
-
-// AskFirstRun is the ask rule (guard rule SDKSBX-ASK): an app's first run
-// on a profile waits for a person to allow it on the dashboard. allowed are
-// the profiles a person already allowed for the app.
-func AskFirstRun(app, profile string, allowed []string) *Refusal {
-	key := ProfileKey(profile)
-	for _, p := range allowed {
-		if p == key {
-			return nil
-		}
-	}
-	what, net := "the profile "+key, " Its boxes get the profile's network, with the hosts of the secrets it links."
-	if key == DefaultProfileKey {
-		what, net = "the default profile", ""
-	}
-	return refuse(409, CodeApprovalRequired, "The app %q has not run code in a sandbox on %s before. A person allows it once on the Observer dashboard (Terminals > Sandboxes > Apps).%s", app, what, net)
-}
+// ---- labels ------------------------------------------------------------------
 
 // The label keys every box carries, beside the backend's run label.
 const (
 	LabelApp    = "observer-app"
 	LabelSDKRun = "observer-sdk-run"
-	// RunPrefix starts the run label of every SDK box, so the node's
-	// leftover sweep tells an app's box from a terminal's.
+	// RunPrefix starts the run label of every SDK box, so the leftover list
+	// and the sweep tell an app's box from a terminal's.
 	RunPrefix = "sdk-"
 )
 
@@ -578,10 +789,25 @@ func Labels(runKey, runLabel, appID, runID string) map[string]string {
 	return l
 }
 
-// Tier is the network tier a network word asks for.
-func Tier(network string) vocab.Tier {
-	if network == NetworkInternet {
-		return vocab.TierInternet
+// ---- helpers -------------------------------------------------------------------
+
+// Sentence makes a message one plain sentence: trimmed, first letter
+// upper-cased, ending with a full stop.
+func Sentence(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "Something went wrong."
 	}
-	return vocab.TierNone
+	s = upper(s)
+	if !strings.HasSuffix(s, ".") && !strings.HasSuffix(s, "?") && !strings.HasSuffix(s, "!") {
+		s += "."
+	}
+	return s
+}
+
+func upper(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }

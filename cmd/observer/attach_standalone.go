@@ -748,7 +748,7 @@ func resumableSessionSet(runs []store.TerminalRunSummary) map[string][]string {
 		// Accumulate EVERY eligible orphan for the session (newest first, since
 		// the input is newest-first), so a successful resume can supersede all of
 		// them, not merely the newest (round-4 multi-orphan finding).
-		if r.EndedAt == nil || r.EndReason == store.EndReasonDaemonShutdown {
+		if r.EndedAt == nil || code == store.EndReasonDaemonShutdown {
 			set[r.BestSessionID] = append(set[r.BestSessionID], r.RunID)
 		}
 	}
@@ -871,6 +871,9 @@ func buildTerminalSurfaces(ctx context.Context, cfg config.Config, database *sql
 		time.Duration(cfg.Terminal.WSPingTimeoutSeconds)*time.Second,
 		cfg.Terminal.WSPingFailuresAllowed,
 	)
+	if !cfg.Handoff.AllowDashboardLaunch {
+		surf.launchOff = dashapi.LaunchOffSwitch
+	}
 	// Nothing requested → build no stack (and no PTY reaper goroutine).
 	if !cfg.Handoff.AllowDashboardLaunch && !cfg.Terminal.Attach.Enabled {
 		return surf, nil
@@ -882,6 +885,9 @@ func buildTerminalSurfaces(ctx context.Context, cfg config.Config, database *sql
 	if stack == nil {
 		// No PTY backend (logged inside buildTerminalStack) — both surfaces stay
 		// honestly disabled.
+		if surf.launchOff == dashapi.LaunchOffUnknown {
+			surf.launchOff = dashapi.LaunchOffNoPTY
+		}
 		return surf, nil
 	}
 	surf.close = stack.close

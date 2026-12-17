@@ -1,4 +1,4 @@
-//go:build !sbo_omit_demo
+//go:build !sbo_omit_demo && !sbo_omit_processobs && !sbo_omit_codeintel && !sbo_omit_archive && !sbo_omit_terminals && !sbo_omit_security && !sbo_omit_security_trust
 
 package main
 
@@ -26,7 +26,10 @@ func TestCLITwinDemoSeedRoute(t *testing.T) {
 			t.Errorf("%s: %d, want %d: %s", tc.name, code, tc.status, raw)
 		}
 	}
-	code, obj, raw := f.do(t, "POST", "/api/demo/seed", `{"days":1,"future":0,"users":2,"confirm":true}`, false)
+	// days 3, not 1: the seed is weekday-shaped (weekend days carry little
+	// or no proxy traffic), and any three consecutive days hold a weekday,
+	// so the kinds stats below do not depend on the day the test runs.
+	code, obj, raw := f.do(t, "POST", "/api/demo/seed", `{"days":3,"future":0,"users":2,"confirm":true}`, false)
 	if code != 200 || obj["users"] != float64(2) || obj["sessions"] == float64(0) {
 		t.Fatalf("seed: %d %s", code, raw)
 	}

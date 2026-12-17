@@ -38,9 +38,11 @@ func telemetryRuntimeChanged() {
 }
 
 // superviseTelemetry runs the telemetry loop for the daemon's lifetime.
-// collector is the one built at start (nil when telemetry was off then);
-// out receives the one-time notice when telemetry starts later. It never
-// returns an error (P1: the rail must never cancel the daemon).
+// collector is the one built at start (nil when telemetry was off then). It
+// never returns an error (P1: the rail must never cancel the daemon). The
+// one-time notice is not shown here, and telemetry does not wait for it
+// (2026-12-15 ruling, fork delta): a waiting supervisor starts the moment
+// the decision allows it (a consent, a tier or switch change).
 func superviseTelemetry(ctx context.Context, collector *telemetry.Collector, cfg config.Config, configPath string, out io.Writer, logger *slog.Logger) error {
 	if collector == nil {
 		var cleanup func()
@@ -78,7 +80,6 @@ func waitForTelemetry(ctx context.Context, configPath string, out io.Writer, log
 			continue
 		}
 		logger.Info("telemetry: turned on while running; collecting from now", "tier", cfg.Telemetry.EffectiveTier())
-		showTelemetryNoticeOnce(configPath, out, logger)
 		return c, cfg, cleanup
 	}
 }

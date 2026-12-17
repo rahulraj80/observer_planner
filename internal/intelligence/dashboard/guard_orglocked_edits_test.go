@@ -181,10 +181,7 @@ func TestGuardRulesListingSeparatesSetFromLocked(t *testing.T) {
 
 // callHandler runs one handler directly with a JSON body (or none).
 func callHandler(h http.HandlerFunc, method, path, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
-	if body != "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
+	req := withDecisionConfirm(httptest.NewRequest(method, path, strings.NewReader(body)))
 	rec := httptest.NewRecorder()
 	h(rec, req)
 	return rec

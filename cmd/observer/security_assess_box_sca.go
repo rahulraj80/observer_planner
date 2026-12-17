@@ -1,4 +1,4 @@
-//go:build !sbo_omit_security && !sbo_omit_security_deps && !sbo_omit_security_scan_osv && !sbo_omit_terminals_sandbox_sandhold && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
+//go:build !sbo_omit_security && !sbo_omit_security_deps && !sbo_omit_security_scan_osv && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
 
 package main
 
@@ -24,7 +24,6 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/secscan/depscan"
 	"github.com/marmutapp/superbased-observer/internal/secscan/osvdb"
 	"github.com/marmutapp/superbased-observer/internal/secscan/osvscanner"
-	"github.com/marmutapp/superbased-observer/internal/toolresolve"
 )
 
 // security_assess_box_sca.go runs the existing osv-scanner driver inside the box (Q4,
@@ -152,7 +151,7 @@ func (s *boxSession) prepareSCA(ctx context.Context, in boxSCAIn) error {
 	if in.Installed == "" || len(in.Exports) == 0 {
 		return errBoxNotInstalled
 	}
-	sum, err := fileSHA256(in.Installed)
+	sum, err := fileSHA256Of(in.Installed)
 	if err != nil || !strings.EqualFold(sum, depscan.OSVScannerLinuxAMD64) || !strings.EqualFold(sum, in.Digest) {
 		return errBoxEngineUnpinned
 	}
@@ -170,7 +169,7 @@ func (s *boxSession) prepareSCA(ctx context.Context, in boxSCAIn) error {
 		if err != nil {
 			return fmt.Errorf("%w: %s", errBoxSCAData, ex.Ecosystem)
 		}
-		dsum, err := fileSHA256(cur.Path)
+		dsum, err := fileSHA256Of(cur.Path)
 		if err != nil {
 			return fmt.Errorf("%w: %s", errBoxSCAData, ex.Ecosystem)
 		}
@@ -214,22 +213,16 @@ func init() {
 	boxScanEngines["sca"] = boxScanEngine{avail: (*boxWire).scaAvail, run: boxRunSCA}
 }
 
-// boxOSVInstalled finds osv-scanner on this machine the way the local scan does (a
-// separately installed program on PATH, never a shim) and checks it is the pinned
-// linux amd64 build, the only one a box can run.
+// boxOSVInstalled finds osv-scanner on this machine the way the local scan does
+// (Observer's guided install first, else a separately installed program on PATH,
+// never a shim) and checks it is the pinned linux amd64 build, the only one a box
+// can run.
 func boxOSVInstalled() (bin, digest, code, why string) {
-	r := extrunhost.NewRunner(extrunhost.Options{})
-	res := r.Resolve(osvscanner.Spec)
-	bin = res.Bin
-	switch res.Verdict {
-	case toolresolve.VerdictOK, toolresolve.VerdictOKOffPath, toolresolve.VerdictShadowed:
-	default:
-		bin = ""
+	bin, ok := osvscanner.ResolveBinary(extrunhost.NewRunner(extrunhost.Options{}), osvInstalledPath())
+	if !ok {
+		return "", "", "not_installed", "osv-scanner is not installed on this machine. Install it here, or with observer security scan install-osv-scanner."
 	}
-	if bin == "" {
-		return "", "", "not_installed", "osv-scanner is not installed on this machine (observer security scan install-osv-scanner shows how)."
-	}
-	sum, err := iacProbeHashes.hash(fileSHA256, os.Stat)(bin)
+	sum, err := iacProbeHashes.hash(fileSHA256Of, os.Stat)(bin)
 	if err != nil {
 		return "", "", "not_installed", "osv-scanner on this machine could not be read."
 	}
@@ -242,8 +235,8 @@ func boxOSVInstalled() (bin, digest, code, why string) {
 // scaIn gathers what one dependency step needs from this machine for the wanted
 // ecosystems (nil: the sample's only, as a plan asks). A refusal is the closed code the
 // step reports.
-func (w *boxWire) scaIn(ecos []string) (boxSCAIn, string, string) {
-	snap := componentSnapshotForConfig(w.cfg)
+func (w *boxWire) scaIn(cfg config.Config, ecos []string) (boxSCAIn, string, string) {
+	snap := componentSnapshotForConfig(cfg)
 	if !securitySelected(snap, depscan.OSVComponent) || !securitySelected(snap, securityDepsComponent) {
 		return boxSCAIn{}, "not_installed", "The dependency scanner's component is not selected on this machine (observer components status): add " + depscan.OSVComponent + " and " + securityDepsComponent + " under [components]."
 	}
@@ -266,12 +259,26 @@ func (w *boxWire) scaIn(ecos []string) (boxSCAIn, string, string) {
 	return boxSCAIn{Installed: bin, Digest: digest, Store: st, Exports: exports}, "", ""
 }
 
-// scaAvail is the plan's word for the step: the program and the sample's data.
-func (w *boxWire) scaAvail() dashapi.BoxEngine {
-	if _, code, why := w.scaIn(nil); code != "" {
-		return dashapi.BoxEngine{Code: code, Reason: why}
+// scaAvail is the plan's word for the step: the program and the sample's data. When
+// the components are selected and the program is missing or not the pinned build,
+// the step names osv-scanner's install, which the dialog offers on a linux amd64
+// machine (the pinned download, D-766 lifted for v1.49.2).
+func (w *boxWire) scaAvail(cfg config.Config) dashapi.BoxEngineFact {
+	if _, code, why := w.scaIn(cfg, nil); code != "" {
+		f := dashapi.BoxEngineFact{Code: code, Reason: why}
+		snap := componentSnapshotForConfig(cfg)
+		if securitySelected(snap, depscan.OSVComponent) && securitySelected(snap, securityDepsComponent) {
+			if _, _, osvCode, _ := boxOSVInstalled(); osvCode != "" {
+				f.Reason = "A box runs only the pinned osv-scanner " + depscan.OSVScannerMinVersion + " linux amd64 release binary (osv-scanner_linux_amd64, sha256 " + depscan.OSVScannerLinuxAMD64 + "), and this machine does not have it."
+				if boxHostIsBoxBuild() {
+					f.Install = dashapi.BoxInstallOSV
+					f.Reason += " Install it here, or with observer security scan install-osv-scanner."
+				}
+			}
+		}
+		return f
 	}
-	return dashapi.BoxEngine{Available: true}
+	return dashapi.BoxEngineFact{Available: true}
 }
 
 // boxDepPackage is the "<ecosystem> <name>@<version>" a dependency finding carries
@@ -315,7 +322,7 @@ func boxSCARaw(res secscan.Result, err error, exports []osvdb.ExportFile, second
 
 // boxRunSCA runs the existing driver over the tree in the box and returns what it said.
 func boxRunSCA(ctx context.Context, r *assessBoxRun, s *boxSession) dashapi.BoxStepRaw {
-	in, code, _ := r.w.scaIn(boxSCAEcosystemsOf(r.m.Files))
+	in, code, _ := r.w.scaIn(r.cfg, boxSCAEcosystemsOf(r.m.Files))
 	if code != "" {
 		return boxNotRun("sca", code)
 	}

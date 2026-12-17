@@ -22,9 +22,9 @@ import (
 func newDBCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "db",
-		Short: "Database maintenance: storage stats, vacuum, backup, import",
+		Short: "Database maintenance: storage stats, vacuum, backup, restore, import",
 	}
-	cmd.AddCommand(newDBStatsCmd(), newDBVacuumCmd(), newDBBackupCmd(), newDBImportCmd())
+	cmd.AddCommand(newDBStatsCmd(), newDBVacuumCmd(), newDBBackupCmd(), newDBImportCmd(), newDBRestoreCmd())
 	return cmd
 }
 
@@ -242,11 +242,10 @@ func defaultBackupPath(dbPath string, now time.Time) string {
 // restoreInstructions is the canonical restore procedure — printed by
 // `observer db backup` and shown in the dashboard's Storage section.
 const restoreInstructions = `to restore from a backup:
-  1. stop the daemon (ctrl-c the observer start process, or kill its PID)
-  2. replace the live DB with the snapshot:
-       cp <backup file> <db dir>/observer.db
-     and delete observer.db-wal / observer.db-shm if present
-  3. start the daemon again: observer start
+  1. stop the daemon: observer service stop (or ctrl-c the observer start process)
+  2. observer db restore --from <backup file> --replace
+     (the database now in place is renamed, not deleted)
+  3. start the daemon again: observer service start (or observer start)
 `
 
 // fmtBytesIEC renders byte counts in binary units (matches SQLite

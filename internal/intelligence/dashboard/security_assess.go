@@ -74,13 +74,23 @@ type securityAssessKindJS struct {
 	// the list of assessments (the retest).
 	Exercise bool `json:"exercise,omitempty"`
 	FromRun  bool `json:"from_run,omitempty"`
+	// Endpoint says the target is an app lane the run starts nothing behind; ModeOf
+	// names the kind whose dialog offers this one as a mode (the card list leaves
+	// such a kind out).
+	Endpoint bool   `json:"endpoint,omitempty"`
+	ModeOf   string `json:"mode_of,omitempty"`
 	// Runner says Observer runs the kind itself (no agent, no terminal, no
 	// sandbox); Disabled is why a runner kind cannot be planned now ("" when it
 	// can), so the card says so without a plan read.
 	Runner bool `json:"runner,omitempty"`
-	// Box says Observer runs the kind itself in hosted sandbox boxes (the box assessment).
+	// Box says Observer runs the kind itself in a box on a remote sandbox the person
+	// chose (the box assessment); it too has no agent and no terminal, and Disabled
+	// says why it cannot be planned now.
 	Box      bool   `json:"box,omitempty"`
 	Disabled string `json:"disabled,omitempty"`
+	// DisabledCode is the box assessment's closed refusal code for Disabled (box_off, box_unavailable, box_no_sandbox ...),
+	// so the card can link to the fix without reading the sentence. Empty for every other kind.
+	DisabledCode string `json:"disabled_code,omitempty"`
 }
 
 type securityAssessFilesJS struct {
@@ -157,10 +167,10 @@ type securityAssessRunJS struct {
 	// Relaxed is how many verdicts the run's relaxations changed (Approx is the
 	// org-grant half, counted by grant rather than by run).
 	Relaxed *secassesssvc.RelaxedCount `json:"relaxed,omitempty"`
-	// Runner is an Observer-run job's part of the row (the LLM red team).
+	// Runner is an Observer-run job's part of the row (the LLM red team); Box is the
+	// box assessment's.
 	Runner *securityAssessRunnerJS `json:"runner,omitempty"`
-	// Box is a box assessment job's part of the row.
-	Box *securityAssessBoxJS `json:"box,omitempty"`
+	Box    *securityAssessBoxJS    `json:"box,omitempty"`
 }
 
 // securityAssessRelaxJS is one relaxation on a run, as the runs list shows it.
@@ -262,7 +272,8 @@ type securityAssessPlanJS struct {
 	// LLMRT is the plan of an Observer-run kind (the LLM red team): the target
 	// facts, the worst-case bound and the settings in force.
 	LLMRT *securityAssessLLMRTPlanJS `json:"llmrt,omitempty"`
-	// Box is the plan of the box assessment: the steps, engines, profiles, upload size and limits.
+	// Box is the plan of the box assessment: the sandbox rows, the steps, the
+	// upload's size and scope key, the consent words and the settings in force.
 	Box *securityAssessBoxPlanJS `json:"box,omitempty"`
 }
 
@@ -340,6 +351,7 @@ func (s *Server) securityAssessFacts(av SandboxAvailability, probed bool, root, 
 	for _, b := range av.Backends {
 		f.Backends = append(f.Backends, secassess.BackendFact{
 			ID: b.ID, Label: b.Label, Available: b.Available, Beta: b.Beta, Local: b.Location == "local",
+			Enabled: b.Enabled, Reason: b.Reason,
 			Tiers: b.Egress, FullCapture: strings.HasPrefix(b.CaptureByTier[capTier], "full"),
 			MasksSecrets: b.MasksWorkspaceSecrets,
 		})
@@ -367,7 +379,7 @@ func securityAssessKindOf(k secassess.Kind) securityAssessKindJS {
 	return securityAssessKindJS{
 		ID: string(k.ID), Title: k.Title, Summary: k.Summary, Mode: k.Mode, Launchable: k.Launchable,
 		Reason: k.Reason, Pointer: k.Pointer, Sandbox: string(k.Sandbox), Target: string(k.Target), Files: files, Note: k.Note,
-		Exercise: k.Exercise, FromRun: k.FromRun(), Runner: k.Runner(), Box: k.Box(),
+		Exercise: k.Exercise, FromRun: k.FromRun(), Runner: k.Runner(), Box: k.Box(), Endpoint: k.Endpoint, ModeOf: string(k.ModeOf),
 	}
 }
 
@@ -483,15 +495,9 @@ func securityAssessRelaxView(rs []secassesssvc.Relax) []securityAssessRelaxJS {
 func (s *Server) securityAssessRunViewFull(ctx context.Context, r secassesssvc.Run, root string) securityAssessRunJS {
 	js := securityAssessRunView(r, root)
 	js.Runner = securityAssessRunnerView(r, s.llmrtRunners())
-	if js.Runner != nil && js.Runner.Live {
+	js.Box = securityAssessBoxView(r, s.llmrtRunners(), s.boxShowUSD(ctx))
+	if (js.Runner != nil && js.Runner.Live) || (js.Box != nil && js.Box.Live) {
 		js.CanStop = true // an Observer-run job has no terminal; Stop cancels the job
-	}
-	usd := false
-	if r.Box != nil {
-		usd = s.boxShowUSD(ctx) // the display is read only for a box run's row
-	}
-	if js.Box = securityAssessBoxView(r, s.llmrtRunners(), usd); js.Box != nil && js.Box.Live {
-		js.CanStop = true
 	}
 	side := secassesssvc.Shared(secassesssvc.Path(s.opts.DBPath)).Side()
 	js.HasData = side.Has(r.ID)
@@ -515,7 +521,7 @@ func (s *Server) handleSecurityAssess(w http.ResponseWriter, r *http.Request) {
 	for _, k := range secassess.Kinds() {
 		js := securityAssessKindOf(k)
 		js.Relaxable = len(secassess.RelaxationsFor(k.ID)) > 0
-		js.Disabled = s.securityAssessRunnerDisabled(k)
+		js.DisabledCode, js.Disabled = s.securityAssessRunnerDisabled(ctx, k)
 		if k.Launchable && k.Sandbox == secassess.SandboxRequired {
 			// Judge the machine with a placeholder project and target: what
 			// stops every launch of this kind here.
@@ -608,6 +614,12 @@ func (s *Server) handleSecurityAssessPlan(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	var app *secassess.LLMRTAgentApp
+	if k.Endpoint {
+		if app, ok = s.securityAssessEndpointPlan(w, r, &out, &src, ref.Root); !ok {
+			return
+		}
+	}
 	av, probed := s.securityAssessProbe(ctx)
 	facts := s.securityAssessFacts(av, probed, ref.Root, "")
 	req := secassess.Request{Kind: k.ID, Sandbox: true, Plan: true}
@@ -624,7 +636,7 @@ func (s *Server) handleSecurityAssessPlan(w http.ResponseWriter, r *http.Request
 	ground := s.securityAssessGround(ctx, st, securityAssessGroundIn{
 		Kind: k, Root: ref.Root, Hash: q.Get("project"), RunID: out.RunID, Choices: src.choices, Cfg: assessCfg, Tier: facts.Tier,
 		TargetPort:      securityAssessTypedPort(src.typed),
-		DefaultFindings: src.held == nil,
+		DefaultFindings: src.held == nil, Endpoint: app,
 	})
 	if k.Target == secassess.TargetRequired {
 		req.Target = securityAssessPlanTarget(&out, ground, ref.Root, src.typed)
@@ -830,7 +842,10 @@ type securityAssessLaunchRequest struct {
 	// LLMRT is the target of an Observer-run kind (the LLM red team); the body of
 	// such a launch names no tool and starts no terminal.
 	LLMRT *secassess.LLMRTRequest `json:"llmrt"`
-	// Box is the steps and choices of the box assessment (an Observer-run kind).
+	// Box is the request of the box assessment: its steps, the folder, the sandbox
+	// row, the person's consent that the files leave this machine, and the scope key
+	// the plan showed. The body of such a launch names no tool and starts no
+	// terminal.
 	Box *secassess.BoxRequest `json:"box"`
 	terminalLaunchRequest
 }
@@ -901,6 +916,8 @@ type securityAssessLaunch struct {
 	sel       securityAssessSelection
 	verdict   secassess.Verdict
 	grants    map[string]accessgrant.Held
+	// app is what an Endpoint kind's launch learned about the app behind its target.
+	app *secassess.LLMRTAgentApp
 	// limits are the time box, deadline action and audit switch in force; cfg is
 	// the [security.assessments] block the launch read once.
 	limits securityAssessLimits
@@ -931,7 +948,7 @@ func (s *Server) handleSecurityAssessLaunch(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if s.opts.LaunchManager == nil {
-		http.Error(w, "launch unavailable - this dashboard runs without the embedded-terminal launcher (run via `observer start`)", http.StatusServiceUnavailable)
+		http.Error(w, s.noLauncherWords("launch"), http.StatusServiceUnavailable)
 		return
 	}
 	l, ok := s.securityAssessLaunchParse(w, r)
@@ -1082,6 +1099,9 @@ func (s *Server) securityAssessLaunchDecide(ctx context.Context, w http.Response
 		}
 	}
 	l.facts = securityAssessFactsRelaxed(facts, l.relax)
+	if l.kind.Endpoint && !s.securityAssessEndpointLaunch(ctx, w, l) {
+		return false
+	}
 	l.verdict = secassess.Eligible(l.kind.ID, l.facts, securityAssessEligibilityRequest(l.kind, body, sel.Tier))
 	if !l.verdict.OK {
 		writeSecurityAssessRefusal(w, http.StatusConflict, l.verdict.Rule, l.verdict.Code, l.verdict.Reason)
@@ -1110,7 +1130,7 @@ func (s *Server) securityAssessLaunchDecide(ctx context.Context, w http.Response
 		choices = securityAssessHeldChoices(l.prior)
 	}
 	l.ground = s.securityAssessGround(ctx, l.st, securityAssessGroundIn{
-		Kind: l.kind, Root: l.ref.Root, Hash: body.ProjectRootHash, RunID: body.RunID, Choices: choices, Cfg: l.cfg, Tier: l.facts.Tier, TargetPort: l.verdict.Target.PortNumber(),
+		Kind: l.kind, Root: l.ref.Root, Hash: body.ProjectRootHash, RunID: body.RunID, Choices: choices, Cfg: l.cfg, Tier: l.facts.Tier, TargetPort: l.verdict.Target.PortNumber(), Endpoint: l.app,
 	})
 	l.ground.resolveMask(s.securityAssessMaskCap(l.facts, l.verdict.Backend))
 	if code, reason := l.ground.refusal(true); code != "" {
@@ -1360,11 +1380,30 @@ func (s *Server) handleSecurityAssessReport(w http.ResponseWriter, r *http.Reque
 // seam's report round-trips through JSON into counts, and the seam's own
 // input refusal is mapped to the service's sentinel.
 func securityAssessSeam(seam *dashapi.SARIFImport) secassesssvc.ImportFunc {
-	if seam == nil || seam.Import == nil {
+	if seam == nil {
+		return nil
+	}
+	return securityAssessSeamOf(seam.Import)
+}
+
+// securityAssessSeamUncapped is securityAssessSeam over the seam's uncapped
+// import (the one a kind that keeps every result is imported through); nil when
+// the seam has none, so such a kind answers that the import is unavailable.
+func securityAssessSeamUncapped(seam *dashapi.SARIFImport) secassesssvc.ImportFunc {
+	if seam == nil {
+		return nil
+	}
+	return securityAssessSeamOf(seam.ImportUncapped)
+}
+
+// securityAssessSeamOf adapts one of the seam's import funcs to the service's
+// ImportFunc (nil for a nil func).
+func securityAssessSeamOf(imp func(ctx context.Context, root, tool string, data []byte) (any, error)) secassesssvc.ImportFunc {
+	if imp == nil {
 		return nil
 	}
 	return func(ctx context.Context, root string, data []byte) (secassesssvc.Counts, error) {
-		rep, err := seam.Import(ctx, root, "other", data)
+		rep, err := imp(ctx, root, "other", data)
 		if err != nil {
 			if errors.Is(err, dashapi.ErrSARIFImportInput) {
 				return secassesssvc.Counts{}, errors.Join(secassesssvc.ErrInputRefused, err)
@@ -1417,9 +1456,9 @@ func (s *Server) handleSecurityAssessImport(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	rec, err := secassesssvc.RunImport(ctx, secassesssvc.ImportInput{
-		ProjectRoot: root, Run: run, Selected: s.securityAssessImportSelected(r), Seam: securityAssessSeam(s.opts.SARIFImport), Now: time.Now(),
-		Known: s.securityAssessKnown(ctx, run),
-		Side:  secassesssvc.Shared(secassesssvc.Path(s.opts.DBPath)).Side(), Derive: securityAssessDeriveSettings(s.securityAssessConfig().Security.Assessments),
+		ProjectRoot: root, Run: run, Selected: s.securityAssessImportSelected(r), Seam: securityAssessSeam(s.opts.SARIFImport),
+		SeamUncapped: securityAssessSeamUncapped(s.opts.SARIFImport), Now: time.Now(), Known: s.securityAssessKnown(ctx, run),
+		Side: secassesssvc.Shared(secassesssvc.Path(s.opts.DBPath)).Side(), Derive: securityAssessDeriveSettings(s.securityAssessConfig().Security.Assessments),
 	})
 	if err != nil {
 		switch {

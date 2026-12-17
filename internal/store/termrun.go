@@ -314,8 +314,11 @@ func (s *Store) LowerTerminalRunCapture(ctx context.Context, runID string, h Ter
 // launch's tier; once the node answers, class and egressTier (closed
 // sandboxvocab words the caller mapped from the node's words) replace them,
 // so every reader of the stored class (analytics, Security, exports, the
-// org wire) sees the box the node made. Only a row whose stack is exactly
-// backend is touched, so a node's answer never rewrites a local run.
+// org wire) sees the box the node made. The values are the node's claim,
+// not something this machine verified, and the org wire carries no
+// "claimed" marker for them (ledger SANDHOLD-CLI-6). Only a row whose stack
+// is exactly backend is touched, so a node's answer never rewrites a local
+// run.
 // egressTier "" keeps the recorded tier. The evidence digest is resealed
 // over the new facts (reseal, as LowerTerminalRunCapture does).
 // changed=false: no such run, another backend's run, or already recorded.

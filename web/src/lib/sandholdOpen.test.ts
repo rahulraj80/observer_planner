@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { nodeCallNote, openHelp, openTarget, replaceNote } from "./sandholdOpen.ts";
 
-const node = "https://sandhold.superbased.app:48000";
+const node = "https://node.example:48000";
 
 test("the tab goes to the node's own portal only", () => {
   const a = { url: node + "/app/#/handoff?code=sbh_x", signed_in: true, node, via: "org" };

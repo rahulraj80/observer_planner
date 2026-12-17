@@ -226,6 +226,7 @@ func TestA3bChainClaudeCodePreToolUse(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n := newOrgLockNode(t, tc.managed)
 			tc.tamper(n, t)
+			startTestGuardDaemon(t, n.cfgPath, "")
 			out, err := runGuardCmd(t, "approve", "R-101", "--global", "--config", n.cfgPath)
 			if tc.managed && (err == nil || !strings.Contains(err.Error(), "locked by org policy")) {
 				t.Fatalf("self-approval on a managed node with a broken bundle = %q, %v; want refused", out, err)

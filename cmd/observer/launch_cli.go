@@ -196,7 +196,7 @@ func newLaunchCmd() *cobra.Command {
 			"--profile <name> starts a --sandbox sandhold run from that SandHold sandbox\n" +
 			"profile, the same choice as the New Terminal profile picker (see `observer\n" +
 			"sandbox profiles ls`); without it the run takes\n" +
-			"[terminal.sandbox.hosted.sandhold].template.\n\n" +
+			"[terminal.sandbox.sandhold].template.\n\n" +
 			"With --detach it returns at once with the run id (and the session id once\n" +
 			"--wait session sees it). A session id is linked once the agent has written its\n" +
 			"first session record, which for some tools (OpenCode) is only after the first\n" +
@@ -264,7 +264,7 @@ func newLaunchCmd() *cobra.Command {
 	f.StringVar(&spec.Branch, "branch", "", "branch to check out in a clone or worktree workspace")
 	f.StringVar(&spec.Project, "project", "", "project directory (default: the current directory)")
 	f.StringVar(&spec.Model, "model", "", "model id for the tool, when it takes one")
-	f.StringVar(&spec.Profile, "profile", "", "SandHold sandbox profile for a --sandbox sandhold launch (default: [terminal.sandbox.hosted.sandhold].template; list them with 'observer sandbox profiles ls')")
+	f.StringVar(&spec.Profile, "profile", "", "SandHold sandbox profile for a --sandbox sandhold launch (default: [terminal.sandbox.sandhold].template; list them with 'observer sandbox profiles ls')")
 	f.BoolVar(&detach, "detach", false, "return as soon as the run starts")
 	f.StringVar(&waitFor, "wait", "", "with --detach, wait for the run's session or exit before returning (session|exit); a session is linked once the agent writes its first session record (OpenCode: after the first prompt), never for a hosted box run")
 	f.DurationVar(&timeout, "timeout", 0, "bound --wait (and the wait without --detach); 0 waits up to the daemon's ceiling (24h)")

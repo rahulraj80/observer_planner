@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/marmutapp/superbased-observer/internal/fsatomic"
 	"github.com/marmutapp/superbased-observer/internal/secassess"
 )
 
@@ -58,16 +57,16 @@ type ImportRecord struct {
 	Prepared    int            `json:"prepared"`
 	PrepRefused map[string]int `json:"prep_refused,omitempty"`
 	Dropped     int            `json:"dropped,omitempty"`
+	// Known is how many of a box assessment's dependency and infrastructure findings were
+	// left out because a scan on this machine already holds the same finding (same
+	// advisory or check, same file; secassess.BoxDropKnown).
+	Known int `json:"known,omitempty"`
 	// What the SARIF import reported.
 	Findings    int            `json:"findings"`
 	New         int            `json:"new"`
 	WithLineage int            `json:"with_lineage"`
 	Refused     map[string]int `json:"refused,omitempty"`
 	Truncated   bool           `json:"truncated,omitempty"`
-	// Known is how many of a box assessment's dependency and infrastructure findings were
-	// left out because a scan on this machine already holds the same finding (same
-	// advisory or check, same file; secassess.BoxDropKnown).
-	Known int `json:"known,omitempty"`
 	// Derived is set for the import of a checked model: how many findings
 	// Observer derived from it and how many it left out, by reason.
 	Derived *DerivedRecord `json:"derived,omitempty"`
@@ -210,9 +209,9 @@ type Run struct {
 	// every other run. Tool, Handle and Backend stay empty for such a run.
 	Runner *RunnerRecord `json:"runner,omitempty"`
 
-	// Box belongs to the box assessment (W2): the record of the daemon's own job
-	// in a hosted SandHold box. nil for every other run. Tool, Handle and Backend
-	// stay empty for such a run.
+	// Box belongs to the box assessment: the record of the daemon's own job in a
+	// box on a sandbox row. nil for every other run. Tool, Handle and Backend stay
+	// empty for such a run.
 	Box *BoxRecord `json:"box,omitempty"`
 }
 
@@ -714,7 +713,7 @@ func (s *Store) write(f file, keepID string) error {
 			return err
 		}
 	}
-	return fsatomic.WriteFile(s.path, data, fsatomic.Options{TempPattern: ".secassess-*.tmp"})
+	return writeFileAtomic(s.path, data, ".secassess-*.tmp")
 }
 
 // All returns every recorded run, oldest first. An unreadable record holds

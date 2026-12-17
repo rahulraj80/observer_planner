@@ -48,7 +48,7 @@ func TestRailTablesKeepEveryMergedRail(t *testing.T) {
 
 	wantPins := []string{
 		accessGrantRail, agentConfigPolicyRail, announcementRail, displayPolicyRail,
-		intelRequirementRail, routingPolicyRail,
+		intelRequirementRail, routingPolicyRail, sandholdPolicyRail,
 	}
 	var gotPins []string
 	for _, src := range railPinSources {

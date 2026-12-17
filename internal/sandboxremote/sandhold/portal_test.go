@@ -105,3 +105,32 @@ func TestPortalHandoffOlderNode(t *testing.T) {
 		t.Errorf("plain url with a bad page %s", got)
 	}
 }
+
+// TestValidPortalPage: a page is a path of the portal's own pages; no
+// segment starts with a dash, so `observer sandbox open --page --help`
+// (the page /--help) is refused before the node is asked for a link
+// (SANDHOLD-CLI-13).
+func TestValidPortalPage(t *testing.T) {
+	for page, want := range map[string]bool{
+		"":                             true,
+		"/sandboxes":                   true,
+		"/sandboxes/sbx_1":             true,
+		"/sandboxes/a-b":               true,
+		"/_x":                          true,
+		"/9":                           true,
+		"/--help":                      false,
+		"/-h":                          false,
+		"/-h=1":                        false,
+		"/sandboxes/-x":                false,
+		"/sandboxes/--help":            false,
+		"//evil":                       false,
+		"sandboxes":                    false,
+		"/sandboxes/":                  false,
+		"/sandboxes?x=1":               false,
+		"/" + strings.Repeat("a", 200): false,
+	} {
+		if got := ValidPortalPage(page); got != want {
+			t.Errorf("ValidPortalPage(%q) = %v, want %v", page, got, want)
+		}
+	}
+}

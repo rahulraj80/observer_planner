@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
@@ -430,6 +431,9 @@ func TestAPIGuardApprovals(t *testing.T) {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if method != http.MethodGet {
+			withDecisionConfirm(req)
+		}
 		s.Handler().ServeHTTP(rec, req)
 		return rec
 	}
@@ -560,8 +564,8 @@ func TestAPIGuardMCP(t *testing.T) {
 
 	// Approve → status transitions.
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/api/guard/mcp/approve",
-		strings.NewReader(`{"server":"test-srv-zz","client":"claude-code"}`)))
+	s.Handler().ServeHTTP(rec, withDecisionConfirm(httptest.NewRequest("POST", "/api/guard/mcp/approve",
+		strings.NewReader(`{"server":"test-srv-zz","client":"claude-code"}`))))
 	if rec.Code != 200 {
 		t.Fatalf("approve: %d %s", rec.Code, rec.Body.String())
 	}
@@ -581,8 +585,8 @@ func TestAPIGuardMCP(t *testing.T) {
 
 	// Unknown server → 404.
 	rec = httptest.NewRecorder()
-	s.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/api/guard/mcp/approve",
-		strings.NewReader(`{"server":"ghost"}`)))
+	s.Handler().ServeHTTP(rec, withDecisionConfirm(httptest.NewRequest("POST", "/api/guard/mcp/approve",
+		strings.NewReader(`{"server":"ghost"}`))))
 	if rec.Code != 404 {
 		t.Errorf("approve unknown server → %d, want 404", rec.Code)
 	}

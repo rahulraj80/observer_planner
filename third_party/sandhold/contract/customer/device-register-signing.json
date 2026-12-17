@@ -1,0 +1,94 @@
+{
+  "name": "device-register-signing",
+  "about": "A registration signed at a fixed time (2026-12-14T09:00:00Z, the node's clock 30 s later) by the TEST key whose Ed25519 seed is bytes 65..96, for the node https://node.example:48000: signs is the exact text signed (UTF-8, lines joined by a newline, no newline at the end) and the request carries the real signature, so a client checks its signer against it. Ed25519 is deterministic.",
+  "method": "POST",
+  "path": "/v1/device/register",
+  "request": {
+    "accept": {
+      "dpa": "2026-12-06-draft",
+      "terms": "2026-12-06-draft"
+    },
+    "client_id": "Observer on laptop",
+    "nonce": "Y29udHJhY3Qtbm9uY2UtMDYtMDAwMA",
+    "public_key": "rcFAEfgtHFbZVqpPnXPYhYNhpgYEhSXg0Ixjjcdd2Mc",
+    "signature": "KVfZadZqpJHHRzil6YYA3NR3QHsvzGWGcCTygun5WXa2kPc2FFAufYFyHcqVa8CcliNQ2leo3LM54s2if5yCBg",
+    "timestamp": "2026-12-14T09:00:00Z"
+  },
+  "status": 201,
+  "response": {
+    "api_key": "<api-key>",
+    "created": true,
+    "expires_at": "<time>",
+    "key_id": "<key-id>",
+    "offer": {
+      "allowanceUsd": 10,
+      "billingOff": true,
+      "cardCheckUsd": 1,
+      "cardSkips": 0,
+      "expect": "Billing is off on this node, so no card is taken and nothing is charged. Every account keeps the Starter limits: $10 of use at list price within 14 days, then new sandboxes are refused until the node's operator lifts the limits.",
+      "freeDays": 14,
+      "freeLimits": {
+        "atOnce": 2,
+        "cpu": "1",
+        "cpuThrottle": {
+          "abovePercent": 80,
+          "afterMinutes": 10,
+          "toPercent": 25
+        },
+        "disk": "10Gi",
+        "kind": "starter",
+        "maxRunMinutes": 30,
+        "memory": "2Gi",
+        "network": "allowlist",
+        "perDay": 20,
+        "tiers": [
+          "sealed"
+        ]
+      },
+      "grant": "starter",
+      "starter": {
+        "atOnce": 2,
+        "cpu": "1",
+        "cpuThrottle": {
+          "abovePercent": 80,
+          "afterMinutes": 10,
+          "toPercent": 25
+        },
+        "creditUsd": 10,
+        "days": 14,
+        "disk": "10Gi",
+        "kind": "starter",
+        "maxRunMinutes": 30,
+        "memory": "2Gi",
+        "network": "allowlist",
+        "perDay": 20,
+        "tiers": [
+          "sealed"
+        ]
+      },
+      "topUpBelowUsd": 5,
+      "topUpUsd": 20,
+      "verified": {
+        "atOnce": 4,
+        "cpu": "2",
+        "creditUsd": 80,
+        "days": 30,
+        "disk": "10Gi",
+        "kind": "verified",
+        "maxRunMinutes": 120,
+        "memory": "4Gi",
+        "network": "per_domain",
+        "perDay": -1,
+        "tiers": [
+          "shared",
+          "shielded",
+          "sealed",
+          "vault"
+        ]
+      }
+    },
+    "org": "<org-id>",
+    "user": "<user-id>"
+  },
+  "signs": "sandhold-device-register-v1\nhttps://node.example:48000\n2026-12-14T09:00:00Z\nY29udHJhY3Qtbm9uY2UtMDYtMDAwMA\nrcFAEfgtHFbZVqpPnXPYhYNhpgYEhSXg0Ixjjcdd2Mc\n2026-12-06-draft\n2026-12-06-draft"
+}

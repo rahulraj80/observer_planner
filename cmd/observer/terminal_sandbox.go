@@ -211,6 +211,15 @@ func (h *sandboxHolder) reload(full config.Config) {
 	if !cfg.Enabled {
 		h.rt.Store(nil)
 		h.initErr.Store(nil)
+		return
+	}
+	if cfg.Backend == "sandhold" {
+		// The earlier org-member backend is retired: SandHold runs on the
+		// sandhold hosted row (one client, both credentials). The probe
+		// says what to change; every launch fails closed meanwhile.
+		msg := sandholdBackendMoved
+		h.rt.Store(nil)
+		h.initErr.Store(&msg)
 		releaseSandboxDrivers()
 		return
 	}
@@ -329,6 +338,13 @@ func (h *sandboxHolder) ProbeSandbox(ctx context.Context) dashapi.SandboxAvailab
 	}
 	return rt.ProbeSandbox(ctx)
 }
+
+// sandholdBackendMoved is what the retired [terminal.sandbox].backend =
+// "sandhold" says (the probe, and the retired `observer sandbox launch`).
+const sandholdBackendMoved = "the SandHold terminal backend moved: [terminal.sandbox].backend = \"sandhold\" is retired. " +
+	"Connect once with `observer sandbox connect --org` (an org member) or `observer sandbox connect <node-url>`, " +
+	"set backend back to \"bwrap\", list \"sandhold\" in [terminal.sandbox].backends and choose it by name; " +
+	"the run gets the same consent, capture relay and teardown as the other hosted sandboxes"
 
 // Prepare implements termsvc.Sandboxer over the live runtime. With no
 // runtime it returns termsvc.ErrSandboxUnavailable — the SAME fail-closed
@@ -1265,6 +1281,12 @@ func (r *sandboxRuntime) createRun(ctx context.Context, req termsvc.PrepareReque
 		if err := r.shellRefusal(d); err != nil {
 			return termsvc.CreateResult{}, err
 		}
+	}
+	// A launch's own SandHold profile is read by a hosted row only (the
+	// hosted driver then checks its vendor keeps profiles); any other row
+	// refuses it rather than start without it.
+	if err := sandboxProfileRefusal(req.SandboxProfile, d); err != nil {
+		return termsvc.CreateResult{}, err
 	}
 	if d != nil {
 		// The worktree source runs only on bwrap: a launch that asks for it

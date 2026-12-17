@@ -8,13 +8,14 @@ import { ManagedWorkspacesCard } from "@/components/ManagedWorkspacesCard";
 import { Boxes, LayoutGrid, SlidersHorizontal, Swords, type LucideIcon } from "lucide-react";
 import { useUrlTab } from "@/lib/useUrlTab";
 import { usePageTabs } from "@/lib/governance";
+import { useComponentState } from "@/lib/useComponents";
+import { SANDBOXES_TAB_COMPONENT, sandboxesTabShape, withoutHiddenSandboxesTab } from "@/lib/sandboxesTab";
 import {
   TERMINALS_TABS,
   defaultTab,
   terminalsHashTab,
   type TerminalsTab,
 } from "@/lib/nodePageTabs";
-import { TERMINALS_FORK_TABS, withForkTabs, type TerminalsForkTab } from "@/lib/sandboxesTab";
 import {
   ChartShell,
   EmptyState,
@@ -163,30 +164,26 @@ async function putPolicy(
 // The page's three views (`?tab=`, page tabs since the platform tabs plan),
 // each with its own glyph, and the one-line description the header shows
 // for the active view.
-// The fork's Sandboxes tab (lib/sandboxesTab.ts) rides beside the governed
-// tabs: it is shown when this build has the sandbox module, and it is not
-// in the org-governance tab vocabulary.
-type TerminalsView = TerminalsTab | TerminalsForkTab;
-const TERMINALS_TAB_ICONS: Record<TerminalsView, LucideIcon> = {
+const TERMINALS_TAB_ICONS: Record<TerminalsTab, LucideIcon> = {
   workspace: LayoutGrid,
-  sandboxes: Boxes,
   settings: SlidersHorizontal,
+  sandboxes: Boxes,
   arena: Swords,
 };
-const TERMINALS_TAB_LABELS: Record<TerminalsView, string> = { ...TERMINALS_TABS.labels, ...TERMINALS_FORK_TABS.labels };
-const TERMINALS_TAB_DEFS: TabDef<TerminalsView>[] = withForkTabs(TERMINALS_TABS.ids).map((id) => ({
+const TERMINALS_TAB_DEFS: TabDef<TerminalsTab>[] = TERMINALS_TABS.ids.map((id) => ({
   id,
-  label: TERMINALS_TAB_LABELS[id],
+  label: TERMINALS_TABS.labels[id],
   icon: TERMINALS_TAB_ICONS[id],
 }));
 
-const TERMINALS_TAB_SUBS: Record<TerminalsView, string> = {
-  sandboxes: "Where a sandboxed terminal runs, what it may reach, and what happened inside it.",
+const TERMINALS_TAB_SUBS: Record<TerminalsTab, string> = {
   workspace: "Your terminal workspace - run and arrange multiple live terminals on one grid.",
   arena:
     "Run one prompt against several agent harnesses in isolated worktrees, compare judged scorecards, keep the winner.",
   settings:
     "Launch policy, live agent status, and run history for the embedded terminal. Launch policy is an owner-local setting - it only saves from this machine.",
+  sandboxes:
+    "Where a sandboxed run can go, the SandHold node's advice and what its use costs (your usage credits, or your organization's account when you connected through it), app sandbox tokens, and the recent sandboxed runs. Owner-local: read only on this machine.",
 };
 
 export function TerminalsPage() {
@@ -214,12 +211,19 @@ export function TerminalsPage() {
   // "Add to grid" always lands on the grid, even if this page was left on
   // the Settings tab.
   // The tabs the organization left visible on this machine (T-132).
-  const pageTabs = usePageTabs("terminals", TERMINALS_TABS);
-  const viewIds = useMemo<TerminalsView[]>(
-    () => (SANDBOXES_TAB ? withForkTabs(pageTabs.ids) : [...pageTabs.ids]),
-    [pageTabs.ids],
-  );
-  const [urlTab, setTab] = useUrlTab<TerminalsView>(viewIds, defaultTab(pageTabs));
+  const govTabs = usePageTabs("terminals", TERMINALS_TABS);
+  // The Sandboxes tab leaves the strip when this build has no sandbox
+  // module, and shows one turn-it-on notice while the module is off
+  // (lib/sandboxesTab sandboxesTabShape).
+  const componentState = useComponentState();
+  const sandboxesShape = sandboxesTabShape({
+    compiledIn: SANDBOXES_TAB != null,
+    state: componentState.data?.view?.components.find((c) => c.id === SANDBOXES_TAB_COMPONENT)?.state,
+    known: !!componentState.data?.view,
+    failed: !!componentState.error && !componentState.data,
+  });
+  const pageTabs = useMemo(() => withoutHiddenSandboxesTab(govTabs, sandboxesShape), [govTabs, sandboxesShape]);
+  const [urlTab, setTab] = useUrlTab(pageTabs.ids, defaultTab(pageTabs));
   const location = useLocation();
   const navigate = useNavigate();
   // Hash deep-link: /terminals#launch-policy. The launch-policy card lives
@@ -229,7 +233,7 @@ export function TerminalsPage() {
   // The New-Terminal dialog's picker legend (DI-06) links here.
   const linkedTab = terminalsHashTab(location.hash);
   const hashTab = linkedTab && pageTabs.ids.includes(linkedTab) ? linkedTab : null;
-  const tab: TerminalsView = hashTab ?? urlTab;
+  const tab: TerminalsTab = hashTab ?? urlTab;
   useEffect(() => {
     if (!hashTab) return;
     if (urlTab !== hashTab) {
@@ -414,7 +418,7 @@ export function TerminalsPage() {
       <HeldLaunches onStarted={() => runs.reload()} />
 
       <TabStrip
-        tabs={TERMINALS_TAB_DEFS.filter((t) => viewIds.includes(t.id))}
+        tabs={TERMINALS_TAB_DEFS.filter((t) => pageTabs.ids.includes(t.id))}
         value={tab}
         onChange={setTab}
         idPrefix="terminals"
@@ -447,17 +451,21 @@ export function TerminalsPage() {
         </div>
       )}
 
-      {SANDBOXES_TAB && (
-        <TabPanel id="sandboxes" active={tab} idPrefix="terminals">
-          <Suspense fallback={<InlineLoading label="Loading sandboxes" />}>
-            <SANDBOXES_TAB />
-          </Suspense>
-        </TabPanel>
-      )}
-
       <TabPanel id="arena" active={tab} idPrefix="terminals">
         <ArenaTab />
       </TabPanel>
+
+      {/* Terminals > Sandboxes (lane SANDHOLD-P5-TAB): a compgen feature
+          row, null in a build without the Sandboxes and VMs module, which
+          then has no such tab. Mounted only while shown, so its reads and
+          the plan's refresh run only then, and only with the module on. */}
+      {tab === "sandboxes" && SANDBOXES_TAB && (
+        <div id={panelDomId("terminals", "sandboxes")} role="tabpanel" aria-labelledby={tabDomId("terminals", "sandboxes")}>
+          <Suspense fallback={null}>
+            <SANDBOXES_TAB shape={sandboxesShape} />
+          </Suspense>
+        </div>
+      )}
 
       <TabPanel id="settings" active={tab} idPrefix="terminals" className="space-y-6">
         <>

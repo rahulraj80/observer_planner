@@ -1,13 +1,17 @@
-// SandholdProfiles.tsx is the Profiles section of Terminals > Sandboxes
-// (SandHold decision 2026-12-01): the connected node's sandbox profiles,
-// listed, viewed, created, edited, duplicated and deleted. SandHold keeps
-// them and checks every save against the org's rules; this page reaches
-// them through the daemon (cmd/observer/sandbox_sandhold_profiles_routes.go),
-// so the key or token never reaches the page. Every write is conditional:
-// an edit sends the ETag it read, a create says the name must be free, and
-// a change made elsewhere in between comes back as "changed since you read
-// it" with Reload, never a silent overwrite. An AI agent cannot make these
-// changes (the daemon and guard rule R-165 refuse it); a person can.
+// SandholdProfiles.tsx is the Profiles section of the SandHold card
+// (Terminals > Settings > Sandboxes; SandHold decision 2026-12-01): the
+// connected node's sandbox profiles, listed, viewed, created, edited,
+// duplicated and deleted, and the org's secrets they link, set and deleted.
+// SandHold keeps both and checks every save against the org's rules; this
+// page reaches them through the daemon
+// (cmd/observer/sandbox_sandhold_profiles_routes.go), so the key or token
+// never reaches the page. Every profile write is conditional: an edit sends
+// the ETag it read, a create says the name must be free, and a change made
+// elsewhere in between comes back as "changed since you read it" with
+// Reload, never a silent overwrite. A secret's value is write-only: typed
+// here, sent once in the PUT body, never read back (the node never returns
+// one) and dropped from the form after the save. An AI agent cannot make
+// these changes (the daemon and guard rule R-165 refuse it); a person can.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, confirmDialog } from "@/components/primitives";
@@ -24,6 +28,8 @@ import {
   PROFILES_BASE,
   refusalOf,
   saveBody,
+  secretFormOf,
+  secretSaveOf,
   SECRETS_PATH,
   secretWords,
   setupOf,
@@ -35,6 +41,7 @@ import {
   type ProfilesReply,
   type Refusal,
   type Secret,
+  type SecretForm,
   type SecretsReply,
 } from "@/lib/sandholdProfiles";
 
@@ -57,7 +64,24 @@ function RefusalNote({ r, onReload }: { r: Refusal; onReload?: () => void }) {
   );
 }
 
+// ExtraHostsNote names the extra hosts a list of allowed hosts holds for the box
+// assessment (which ones and why) and how to switch them off; nothing when the list
+// holds none. The same sentence the assessment's plan shows (lib/secAssessBox.ts).
+export function ExtraHostsNote({ hosts, testId, className }: { hosts: readonly string[] | undefined; testId: string; className: string }) {
+  const note = boxExtraHostsNote(hosts);
+  if (!note) return null;
+  return (
+    <p className={className} role="note" data-testid={testId}>
+      {note}
+    </p>
+  );
+}
+
 type Editing = { mode: "new" | "edit" | "copy"; form: ProfileForm; base?: Profile };
+
+// SecretEditing is the open Secrets editor: a new secret, or one set again
+// (its hosts, never a value).
+type SecretEditing = { mode: "new" | "again"; form: SecretForm };
 
 // SecretBadge says one secret's hosts, or that it is plain or missing.
 function SecretBadge({ x }: { x: { hosts?: string[]; bound?: boolean; missing?: boolean } }) {
@@ -79,6 +103,10 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
   // The org's secrets with their hosts (never a value), for the editor's
   // picker and the derived network; null when the node could not say.
   const [secrets, setSecrets] = useState<Secret[] | null>(null);
+  const [secretEditing, setSecretEditing] = useState<SecretEditing | null>(null);
+  const [secretErr, setSecretErr] = useState<Refusal | null>(null);
+  // The node's word on the last secret saved (a plain secret's warning).
+  const [secretNote, setSecretNote] = useState("");
 
   const load = useCallback(async () => {
     setLoadErr(null);
@@ -100,25 +128,61 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
   // seconds while the tab is visible (lib/livePoll), but not under an action in
   // flight or an open editor (the person's draft and the form they are filling stay as they are).
   const quietRef = useRef(false);
-  quietRef.current = busy || editing != null;
+  quietRef.current = busy || editing != null || secretEditing != null;
   useLivePoll(load, () => quietRef.current);
 
-  const write = async (method: string, path: string, body: string): Promise<{ profile?: Profile } | null> => {
+  const write = async <T = { profile?: Profile }>(method: string, path: string, body: string, onErr: (r: Refusal | null) => void = setErr): Promise<T | null> => {
     setBusy(true);
-    setErr(null);
+    onErr(null);
     try {
-      return await fetchJSON<{ profile?: Profile }>(path, undefined, {
+      return await fetchJSON<T>(path, undefined, {
         method,
         headers: { "Content-Type": "application/json", "X-Observer-Confirm": confirmToken },
         body,
       });
     } catch (e) {
-      setErr(refusalOf(e));
+      onErr(refusalOf(e));
       return null;
     } finally {
       setBusy(false);
     }
   };
+
+  // saveSecret sends the value once; the form (and the value with it) is
+  // dropped on success and on Cancel.
+  const saveSecret = async () => {
+    if (!secretEditing) return;
+    const { body, problem } = secretSaveOf(secretEditing.form);
+    if (problem || !body) {
+      setSecretErr({ error: problem ?? "The secret could not be read." });
+      return;
+    }
+    const name = secretEditing.form.name.trim();
+    const r = await write<{ secret?: { warning?: string } }>("PUT", `${SECRETS_PATH}/${encodeURIComponent(name)}`, body, setSecretErr);
+    if (r) {
+      setSecretEditing(null);
+      setSecretNote(r.secret?.warning ? `${name}: ${r.secret.warning}` : "");
+      await load();
+    }
+  };
+
+  const removeSecret = async (x: Secret) => {
+    if (
+      !(await confirmDialog({
+        title: `Delete the secret ${x.name}?`,
+        body: "Its value cannot be read back. Profiles that link it show it as missing until it is set again or unlinked.",
+        confirmLabel: "Delete",
+        tone: "danger",
+      }))
+    )
+      return;
+    const r = await write<{ deleted?: string }>("DELETE", `${SECRETS_PATH}/${encodeURIComponent(x.name)}`, "{}", setSecretErr);
+    if (r) {
+      setSecretNote("");
+      await load();
+    }
+  };
+  const setSecret = (patch: Partial<SecretForm>) => secretEditing && setSecretEditing({ ...secretEditing, form: { ...secretEditing.form, ...patch } });
 
   // reloadOne reads one profile again (after "changed since you read it")
   // and reopens the editor on it, keeping nothing of the stale edit.
@@ -206,11 +270,7 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
                     </p>
                   ))}
                   {p.setup.init && <p className="font-mono">Setup command: {p.setup.init}</p>}
-                  {boxExtraHostsNote(p.setup.network?.allow) && (
-                    <p className="rounded-2 border border-line-2 bg-bg-2 p-1 text-fg-1" role="note" data-testid="sandhold-profile-extra-hosts">
-                      {boxExtraHostsNote(p.setup.network?.allow)}
-                    </p>
-                  )}
+                  <ExtraHostsNote hosts={p.setup.network?.allow} testId="sandhold-profile-extra-hosts" className="rounded-2 border border-line-2 bg-bg-2 p-1 text-fg-1" />
                   {(p.secretLinks ?? []).map((l) => (
                     <p key={l.name} className="flex flex-wrap items-center gap-1" data-testid="sandhold-profile-secret">
                       <span className="font-mono">{l.name}</span> <SecretBadge x={l} />
@@ -311,10 +371,8 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
                 Allowed hosts
               </label>
               <input id="sp-hosts" className={inputClass} disabled={editing.form.network !== "limited"} value={editing.form.hosts} placeholder="pypi.org deb.debian.org" onChange={(e) => set({ hosts: e.target.value })} />
-              {editing.form.network === "limited" && boxExtraHostsNote(words(editing.form.hosts)) && (
-                <p className="mt-0.5 text-[10.5px] text-fg-2" data-testid="sandhold-profile-editor-extra-hosts">
-                  {boxExtraHostsNote(words(editing.form.hosts))}
-                </p>
+              {editing.form.network === "limited" && (
+                <ExtraHostsNote hosts={words(editing.form.hosts)} testId="sandhold-profile-editor-extra-hosts" className="mt-0.5 text-[10.5px] text-fg-2" />
               )}
             </div>
             <div>
@@ -343,8 +401,8 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
               )}
               <input id="sp-secrets" className={inputClass} value={editing.form.secrets} placeholder="GH_TOKEN" onChange={(e) => set({ secrets: e.target.value })} />
               <p className="mt-0.5 text-[10.5px] text-fg-3">
-                Linked by name; Observer never sees a value. A secret bound to hosts is a placeholder in the sandbox and its hosts join the network. Add or bind
-                secrets in the SandHold portal or with observer sandbox secrets set.
+                Linked by name; a profile never holds a value. A secret bound to hosts is a placeholder in the sandbox and its hosts join the network. Add or bind
+                secrets in Secrets below, in the SandHold portal or with observer sandbox secrets set.
               </p>
               {(() => {
                 const d = derivedOf(editing.form, secrets ?? []);
@@ -431,6 +489,127 @@ export function SandholdProfiles({ confirmToken }: { confirmToken: string }) {
           </div>
         </form>
       )}
+      <div className="space-y-2 border-t border-line-2 pt-3" data-testid="sandhold-secrets">
+        <p className="text-[12px] font-medium text-fg-1">Secrets</p>
+        <p className="text-[11px] text-fg-3">
+          The org&apos;s secrets, by name and the hosts each is for. A value is write-only: you type it here, it goes to the node once, and neither the node
+          nor this page ever shows it again. A secret bound to hosts is a placeholder inside the sandbox, swapped for the value only on its way to those hosts.
+        </p>
+        {secretNote && (
+          <p className="rounded-2 border border-warn/40 bg-bg-2 p-1 text-[11px] text-fg-1" role="note">
+            {secretNote}
+          </p>
+        )}
+        {secretErr && !secretEditing && <RefusalNote r={secretErr} />}
+        {secrets === null ? (
+          <p className="text-[11px] text-fg-3">The node&apos;s secrets could not be read.</p>
+        ) : secrets.length === 0 ? (
+          <p className="text-[11px] text-fg-2">No secrets yet.</p>
+        ) : (
+          <ul className="divide-y divide-line-2 rounded-2 border border-line-2">
+            {secrets.map((x) => (
+              <li key={x.name} className="flex flex-wrap items-center gap-2 p-2" data-testid="sandhold-secret-row">
+                <span className="font-mono text-[12px] text-fg-1">{x.name}</span>
+                <SecretBadge x={x} />
+                {x.updatedBy && <span className="text-[10.5px] text-fg-3">set by {x.updatedBy}</span>}
+                <span className="ml-auto flex gap-2">
+                  <Button size="sm" disabled={busy || secretEditing != null} onClick={() => setSecretEditing({ mode: "again", form: secretFormOf(x) })}>
+                    Set again
+                  </Button>
+                  <Button size="sm" variant="danger-outline" disabled={busy || secretEditing != null} onClick={() => void removeSecret(x)}>
+                    Delete
+                  </Button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {!secretEditing && (
+          <Button size="sm" onClick={() => setSecretEditing({ mode: "new", form: secretFormOf(null) })}>
+            New secret
+          </Button>
+        )}
+        {secretEditing && (
+          <form
+            className="space-y-2 rounded-2 border border-line-2 bg-bg-1 p-2"
+            data-testid="sandhold-secret-editor"
+            autoComplete="off"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveSecret();
+            }}
+          >
+            <p className="text-[12px] font-medium text-fg-1">{secretEditing.mode === "again" ? `Set ${secretEditing.form.name} again` : "New secret"}</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div>
+                <label className={labelClass} htmlFor="ss-name">
+                  Name
+                </label>
+                <input
+                  id="ss-name"
+                  className={inputClass}
+                  value={secretEditing.form.name}
+                  readOnly={secretEditing.mode === "again"}
+                  placeholder="GH_TOKEN"
+                  onChange={(e) => setSecret({ name: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className={labelClass} htmlFor="ss-value">
+                  Value (write-only)
+                </label>
+                <input
+                  id="ss-value"
+                  type="password"
+                  autoComplete="new-password"
+                  spellCheck={false}
+                  className={inputClass}
+                  value={secretEditing.form.value}
+                  onChange={(e) => setSecret({ value: e.target.value })}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className={labelClass} htmlFor="ss-hosts">
+                  Hosts it is for
+                </label>
+                <input
+                  id="ss-hosts"
+                  className={inputClass}
+                  disabled={secretEditing.form.plain}
+                  value={secretEditing.form.hosts}
+                  placeholder="github.com api.github.com"
+                  onChange={(e) => setSecret({ hosts: e.target.value })}
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-1 text-[11px] text-fg-2">
+              <input type="checkbox" checked={secretEditing.form.plain} onChange={(e) => setSecret({ plain: e.target.checked })} />
+              Plain: the sandbox sees the real value (only if code in it must read it)
+            </label>
+            {secretEditing.form.plain && (
+              <p className="rounded-2 border border-warn/40 bg-bg-2 p-1 text-[11px] text-fg-1" role="note">
+                {PLAIN_SECRET_WARNING}
+              </p>
+            )}
+            {secretErr && <RefusalNote r={secretErr} />}
+            <div className="flex gap-2">
+              <Button size="sm" variant="primary" type="submit" disabled={busy}>
+                {busy ? "Saving" : "Save secret"}
+              </Button>
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => {
+                  setSecretEditing(null);
+                  setSecretErr(null);
+                }}
+              >
+                Cancel
+              </Button>
+            </div>
+          </form>
+        )}
+      </div>
     </div>
   );
 }

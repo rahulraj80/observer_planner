@@ -72,7 +72,7 @@ func startSecurityModule(ctx context.Context, ng *gatedGroup, configPath string,
 		defer securityRT.scanReady.Store(false)
 		securityRT.notify()
 		_ = secipc.ServeWith(ctx, ln, securityQuickScanner(layout, newSecurityQuickScanEngine(securityIdentify(resolved))),
-			secipc.Options{AllowRoot: securityAllowRoot, Feedback: securityFeedbackAnswerer(ctx, configPath, snap), Nudge: newProvenanceNudger(ctx)})
+			secipc.Options{AllowRoot: securityAllowRoot, Feedback: securityFeedbackAnswerer(ctx, configPath, snap), Nudge: newProvenanceNudger(ctx), EnsurePosture: securityEnsurePosture})
 		return nil
 	})
 	startSecurityPhaseC(ctx, ng, configPath, snap.ModuleActive("security.code"))

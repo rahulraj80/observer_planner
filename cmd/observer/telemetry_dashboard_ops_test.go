@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marmutapp/superbased-observer/internal/config"
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
@@ -112,6 +113,7 @@ func TestTelemetryOpsRegisterAndReset(t *testing.T) {
 	}
 	req := httptest.NewRequest("POST", "/api/telemetry/register", strings.NewReader(`{"code":"  `+enrollCode+` "}`))
 	req.Header.Set("Content-Type", "application/json")
+	withTelemetryConfirm(req)
 	mux.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("register: %d %s", rec.Code, rec.Body.String())
@@ -141,8 +143,17 @@ func TestTelemetryOpsRegisterAndReset(t *testing.T) {
 	if _, err := os.Stat(telemetryTokenPath(cfg)); !os.IsNotExist(err) {
 		t.Errorf("token after reset-id: %v, want removed", err)
 	}
-	// data/delete on the cloud lane reach the (here missing) cloud server:
-	// a 502 with the CLI's error, never a panic or a 200.
+	// data/delete on the cloud lane: the server holds no record for this
+	// machine yet, so they answer locally with no network call (TEL-2).
+	if code, res = callTelemetryRoute(t, routes, "GET", "/api/telemetry/data", "", ""); code != http.StatusConflict || res["code"] != "nothing_held" {
+		t.Errorf("data, nothing held: %d %v", code, res)
+	}
+	if code, res = callTelemetryRoute(t, routes, "POST", "/api/telemetry/delete", "application/json", `{"confirm":true}`); code != http.StatusConflict || res["code"] != "nothing_held" {
+		t.Errorf("delete, nothing held: %d %v", code, res)
+	}
+	// Once the server holds a record, they reach the (here missing) cloud
+	// server: a 502 with the CLI's error, never a panic or a 200.
+	markTelemetryCloudRegistered(cfg, time.Now())
 	if code, res = callTelemetryRoute(t, routes, "GET", "/api/telemetry/data", "", ""); code != http.StatusBadGateway || res["error"] == "" {
 		t.Errorf("data: %d %v", code, res)
 	}

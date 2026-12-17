@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
 )
@@ -36,33 +37,6 @@ import (
 //
 // Exit codes (every verb here, `observer api`, `observer org-console` and the
 // `observer cloud` account verbs; the scheme shctl uses, plus 6):
-//
-//	0  the daemon answered 2xx; its JSON body is on stdout
-//	1  error: a local failure, or an answer outside the classes below (a 400
-//	   or 422 bad request: the body on stdout, the status on stderr)
-//	2  usage: a missing argument, a bad flag value, a mutation without --yes
-//	3  not found: HTTP 404 (or 410)
-//	4  refused: HTTP 401, 403, 409, 423 or 429 (signed out, forbidden, a
-//	   policy refusal such as a component gate, the box-caller refusal or a
-//	   conflict), or the daemon now serves another database
-//	5  upstream failure: HTTP 5xx, or the daemon/server did not answer
-//	   (connection refused, timeout, no daemon serves this database)
-//	6  held: the daemon attributed the request to an agent and holds the launch
-//	   for a human's confirm (HTTP 202, code confirm_required); nothing ran yet.
-//	   The same code `observer launch` uses for a held launch.
-
-// The CLI half of web/CLI parity for the local dashboard
-// (T10, 2026-12-06): every page and action the dashboard serves to the web UI
-// has a CLI verb with the same permission, JSON output and scripting-safe
-// exit codes. A verb here never reimplements a page: it calls the very route
-// the page calls, on the daemon that serves THIS database (resolveDaemonHandoff,
-// the one hand-off seam), so the data source, the guards (component gate,
-// org-hidden sections, the box-caller refusal, the launch hold) and the
-// permission are the route's own by construction. the dashboardWebParity table maps every
-// registered route to its verb; daemon_handoff_test.go fails when one has none.
-//
-// Exit codes (every verb here, `observer api` and the `observer cloud`
-// console verbs; the scheme shctl uses, plus 6):
 //
 //	0  the daemon answered 2xx; its JSON body is on stdout
 //	1  error: a local failure, or an answer outside the classes below (a 400
@@ -230,6 +204,12 @@ func dashConfirmToken() string {
 // verbatim (to --output when given, for a download such as the xlsx export),
 // and maps the status onto the exit code.
 func dashPrint(cmd *cobra.Command, resp dashResponse, outPath string) error {
+	return dashPrintFrom(cmd, resp, outPath, "the daemon")
+}
+
+// dashPrintFrom is dashPrint naming who answered ("the daemon", "the org
+// server") in the failure line.
+func dashPrintFrom(cmd *cobra.Command, resp dashResponse, outPath, who string) error {
 	out := cmd.OutOrStdout()
 	// A launch held for a human is not a download and not a success: its JSON
 	// answer (the hold's id) goes to stdout even under --output, the confirm
@@ -258,11 +238,11 @@ func dashPrint(cmd *cobra.Command, resp dashResponse, outPath string) error {
 		}
 	}
 	if held {
-		fmt.Fprintf(cmd.ErrOrStderr(), "observer: the daemon holds this for a human's confirm and nothing has started: run `observer terminals confirm <id>` (the id is in the answer above) in your own terminal, or confirm it on the dashboard's Terminals page\n")
+		fmt.Fprintf(cmd.ErrOrStderr(), "observer: %s holds this for a human's confirm and nothing has started: run `observer approvals approve <id>` (the id is in the answer above) in your own terminal, or approve it on the dashboard's Approvals page\n", who)
 		return exitErr(dashExitHeld)
 	}
 	if resp.Status < 200 || resp.Status >= 300 {
-		fmt.Fprintf(cmd.ErrOrStderr(), "observer: the daemon answered HTTP %d\n", resp.Status)
+		fmt.Fprintf(cmd.ErrOrStderr(), "observer: %s answered HTTP %d\n", who, resp.Status)
 		return exitErr(dashExitForStatus(resp.Status))
 	}
 	return nil
@@ -278,7 +258,7 @@ func dashHeldForConfirm(resp dashResponse) bool {
 	var b struct {
 		Code string `json:"code"`
 	}
-	return json.Unmarshal(resp.Body, &b) == nil && b.Code == dashapi.PendingCodeConfirmRequired
+	return json.Unmarshal(resp.Body, &b) == nil && (b.Code == dashapi.PendingCodeConfirmRequired || b.Code == "approval_required")
 }
 
 // dashField is one flag of a daemon verb: a query parameter on a GET, a JSON
@@ -317,7 +297,7 @@ type dashVerb struct {
 	NeedsBody bool
 }
 
-// dashVerbs is every daemon-backed verb (the named verbs the dashboardWebParity table points
+// dashVerbs is every daemon-backed verb (the named verbs webparity.go points
 // web routes at). Each row names exactly the route its page calls.
 var dashVerbs = []dashVerb{
 	// Activity (Sessions > activity feed).
@@ -385,20 +365,24 @@ var dashVerbs = []dashVerb{
 	{Path: "remote sessions revoke-all", Short: "Revoke every remote session", Method: http.MethodPost, Route: "/api/remote/sessions/revoke-all", Destructive: true},
 	// Sandbox refusals (Terminals > refusals).
 	{Path: "sandbox refusals", Short: "List what the sandbox refused (Terminals > refusals)", Method: http.MethodGet, Route: "/api/sandbox/refusals"},
-	// SDK apps (Your apps > SDK apps).
+	// SDK apps (Your apps > SDK apps). The daemon serves rel's app token
+	// routes (sdk_sandbox_routes.go: GET /api/sdk/apps, POST mint, revoke and
+	// consent); a token is minted by `observer apps sandbox token mint`. The
+	// fork's approve, deny, allow and rm verbs called its request-and-approve
+	// routes, which the merge dropped with the fork's SDK app card, so they
+	// are not offered.
 	{Path: "sdk apps list", Short: "List apps that asked to use the SDK on this machine", Method: http.MethodGet, Route: "GET /api/sdk/apps"},
-	{Path: "sdk apps approve", Short: "Approve an SDK app", Method: http.MethodPost, Route: "/api/sdk/apps/{id}/approve", Args: []string{"id"}},
-	{Path: "sdk apps deny", Short: "Deny an SDK app", Method: http.MethodPost, Route: "/api/sdk/apps/{id}/deny", Args: []string{"id"}},
 	{Path: "sdk apps revoke", Short: "Revoke an approved SDK app", Method: http.MethodPost, Route: "/api/sdk/apps/{id}/revoke", Args: []string{"id"}, Destructive: true},
-	{Path: "sdk apps allow", Short: "Allow an SDK app a capability", Method: http.MethodPost, Route: "/api/sdk/apps/{id}/allow", Args: []string{"id"}},
 	{Path: "sdk apps consent", Short: "Record consent for an SDK app", Method: http.MethodPost, Route: "/api/sdk/apps/{id}/consent", Args: []string{"id"}},
-	{Path: "sdk apps rm", Short: "Forget an SDK app", Method: http.MethodDelete, Route: "/api/sdk/apps/{id}", Args: []string{"id"}, Destructive: true},
 	// Suggestions page.
 	{Path: "suggestions list", Short: "List suggestions (Suggestions page)", Method: http.MethodGet, Route: "/api/suggestions"},
 	{
 		Path: "suggestions set", Short: "Set a suggestion's state (done, dismissed, snoozed)", Method: http.MethodPost, Route: "/api/suggestions/state",
 		Args: []string{"dedup_key"}, Fields: []dashField{{Flag: "status", JSON: "status", Usage: "new state, as the page sets it"}, {Flag: "snooze-days", JSON: "snooze_days", Kind: "int"}},
 	},
+	// Downloads.
+	{Path: "guard evidence", Short: "Download the guard evidence bundle (Security > Coverage)", Method: http.MethodGet, Route: "/api/guard/evidence/download", Download: true},
+	{Path: "export-xlsx", Short: "Download the spreadsheet export the dashboard offers", Method: http.MethodGet, Route: "/api/export.xlsx", Download: true, Fields: dashWindowFields},
 	// Briefing, evidence, reports and license usage (this fork's Briefing family).
 	{Path: "briefing show", Short: "Show the cost briefing (Briefing page)", Method: http.MethodGet, Route: "/api/briefing", Fields: dashWindowFields},
 	{Path: "briefing opportunities", Short: "Savings opportunities (Briefing page)", Method: http.MethodGet, Route: "/api/briefing/opportunities", Fields: dashWindowFields},
@@ -413,9 +397,6 @@ var dashVerbs = []dashVerb{
 	{Path: "report errors", Short: "Errors report (Analysis > Reports)", Method: http.MethodGet, Route: "/api/reports/errors", Fields: dashWindowFields},
 	{Path: "report cache", Short: "Cache report (Analysis > Reports)", Method: http.MethodGet, Route: "/api/reports/cache", Fields: dashWindowFields},
 	{Path: "license usage", Short: "Seat and license use (Cost page)", Method: http.MethodGet, Route: "/api/license/usage"},
-	// Downloads.
-	{Path: "guard evidence", Short: "Download the guard evidence bundle (Security > Coverage)", Method: http.MethodGet, Route: "/api/guard/evidence/download", Download: true},
-	{Path: "export-xlsx", Short: "Download the spreadsheet export the dashboard offers", Method: http.MethodGet, Route: "/api/export.xlsx", Download: true, Fields: dashWindowFields},
 	// Briefing page: questions, coaching and the action buttons (T10b).
 	{
 		Path: "briefing ask", Short: "Ask the briefing a question about a day (Briefing > Ask; an LLM call)", Method: http.MethodPost, Route: "/api/briefing/ask",
@@ -458,12 +439,6 @@ var dashVerbs = []dashVerb{
 		Path: "briefing resume", Short: "Resume a snoozed or paused briefing action", Method: http.MethodPost, Route: "/api/briefing/cta/resume",
 		Args: []string{"dedup_key"}, Fields: []dashField{{Flag: "change-id", JSON: "change_id"}},
 	},
-	// SandHold placement advice (Terminals > SandHold > Advise).
-	{Path: "sandbox sandhold advise questions", Short: "The three placement questions SandHold asks", Method: http.MethodGet, Route: "GET /api/terminal/sandbox/sandhold/advise"},
-	{
-		Path: "sandbox sandhold advise answer", Short: "Answer the placement questions; SandHold advises where to run", Method: http.MethodPost, Route: "POST /api/terminal/sandbox/sandhold/advise",
-		Fields: []dashField{{Flag: "runs", JSON: "runs"}, {Flag: "trust", JSON: "trust"}},
-	},
 }
 
 // dashWindowFields are the time-window query flags the analytics pages send.
@@ -472,7 +447,7 @@ var dashWindowFields = []dashField{
 	{Flag: "project", JSON: "project", Usage: "limit to one project"},
 }
 
-// dashVerbRoutePattern is the route as the dashboardWebParity table keys it: the Route with
+// dashVerbRoutePattern is the route as webparity.go keys it: the Route with
 // any method prefix kept (a method-split registration) and "{x}" segments
 // reduced to the registered subtree prefix when the registration is a bare
 // subtree ("/api/action/{id}" -> "/api/action/").
@@ -732,7 +707,7 @@ func dashChild(parent *cobra.Command, name string) *cobra.Command {
 
 // newAPICmd is `observer api`: the generic caller of any dashboard route the
 // web UI uses ("gh api" for the local dashboard), for a route whose named
-// verb is still on the parity TODO list (the dashboardWebParity table) and for scripts. Same
+// verb is still on the parity TODO list (webparity.go) and for scripts. Same
 // daemon, same route, same guards and permission as the page.
 func newAPICmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -856,4 +831,27 @@ func newAPIRoutesCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the table as JSON")
 	return cmd
+}
+
+// remoteVerbFlags lists a built verb's own flags the way the guard reads
+// them (policy.RemoteVerb): every spelling of a flag that takes a value, and
+// of one that takes none (pflag's NoOptDefVal), help left out (the guard
+// knows -h and --help). Shared by the remote verb trees that register with
+// policy.RegisterRemoteVerbs (cloud_account_verbs.go, orgconsole.go).
+func remoteVerbFlags(cmd *cobra.Command) (value, boolean []string) {
+	cmd.Flags().VisitAll(func(f *pflag.Flag) {
+		if f.Name == "help" {
+			return
+		}
+		names := []string{"--" + f.Name}
+		if f.Shorthand != "" {
+			names = append(names, "-"+f.Shorthand)
+		}
+		if f.NoOptDefVal != "" {
+			boolean = append(boolean, names...)
+		} else {
+			value = append(value, names...)
+		}
+	})
+	return value, boolean
 }

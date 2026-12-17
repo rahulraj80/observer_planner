@@ -1,6 +1,6 @@
-// Package forktrack is the fork-owned migration track: the schema steps this
-// fork (rahulraj80/superbased-observer-private, rahulraj80/observer_planner)
-// adds to a store, kept out of upstream's numbered lineage.
+// Package forktrack is the fork-owned migration track: the schema steps that
+// Rahul Raj's fork (merged in v1.49.1) adds to a store, kept out of
+// upstream's numbered lineage.
 //
 // Why a second track. Upstream (marmutapp/superbased-observer) owns the
 // numbered lineages and reserves no numbers for the fork. Five times a sync
@@ -169,6 +169,32 @@ type Transition struct {
 	// Moves lists the fork steps the last pre-track builds recorded, in
 	// ascending From order.
 	Moves []Move
+}
+
+// UpstreamStep is an upstream step that took a number the fork's pre-track
+// builds once recorded (a Transition move's From, or an old renumber
+// generation's next), with the object that step creates. No fork build ever
+// created that object, so a store that holds it ran upstream's own step
+// there: the record at that number is upstream's, not the fork's (planner
+// bug of 2026-12-02: upstream 1.45's 262_cloud_relay_state read as the
+// fork's 262 re-ran a plain CREATE TABLE). Column "" probes the table alone.
+type UpstreamStep struct {
+	Number int
+	Table  string
+	Column string
+}
+
+// Without returns t minus the moves whose From upstream ran itself
+// (ranUpstream[From]): those records are upstream's steps and stay where
+// they are.
+func (t Transition) Without(ranUpstream map[int]bool) Transition {
+	out := Transition{Base: t.Base}
+	for _, mv := range t.Moves {
+		if !ranUpstream[mv.From] {
+			out.Moves = append(out.Moves, mv)
+		}
+	}
+	return out
 }
 
 // Max returns the highest upstream number the transition moves.

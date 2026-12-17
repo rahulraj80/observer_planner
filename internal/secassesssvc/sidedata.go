@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/marmutapp/superbased-observer/internal/fsatomic"
 	"github.com/marmutapp/superbased-observer/internal/secassess"
 )
 
@@ -58,8 +57,9 @@ var sideCaps = map[string]int{
 	SideProbes: 1 << 20,
 	// The LLM red team's checkpoint (llmrt_store.go): one JSON line per attempt.
 	SideLLMRTAttempts: maxSideAttempts,
-	// The box assessment's checkpoint and witness (box_store.go).
-	SideBoxRaw:     maxSideBoxRaw,
+	// The box assessment's checkpoint (box_store.go): the steps done so far.
+	SideBoxRaw: maxSideBoxRaw,
+	// The sandbox's own report of each box of a box run (box_store.go).
 	SideBoxWitness: maxSideBoxWitness,
 }
 
@@ -127,7 +127,7 @@ func (d *SideData) Put(runID, name string, data []byte) error {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if err := fsatomic.WriteFile(p, data, fsatomic.Options{TempPattern: ".side-*.tmp"}); err != nil {
+	if err := writeFileAtomic(p, data, ".side-*.tmp"); err != nil {
 		return fmt.Errorf("secassesssvc.SideData.Put: %w", err)
 	}
 	return nil

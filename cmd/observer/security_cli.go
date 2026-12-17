@@ -45,10 +45,11 @@ type securityProjectState struct {
 
 // securityStatusReport is `observer security status --json`.
 type securityStatusReport struct {
-	Module      string                 `json:"module"`
-	RulePack    string                 `json:"rule_pack"`
-	SecurityDir string                 `json:"security_dir"`
-	Projects    []securityProjectState `json:"projects"`
+	Module         string                 `json:"module"`
+	RulePack       string                 `json:"rule_pack"`
+	SecurityDir    string                 `json:"security_dir"`
+	Projects       []securityProjectState `json:"projects"`
+	quickScanReady bool
 }
 
 // securityModuleName names a module signal.
@@ -83,13 +84,35 @@ func readSecurityStatus(ctx context.Context, configPath string, st *store.Store)
 	if err != nil {
 		return rep, err
 	}
-	for _, root := range roots {
-		r := secposture.Load(layout, root, module, now, secposture.Versions{})
+	seen := make(map[string]bool, len(roots))
+	addReading := func(hash string, r secposture.Reading) {
+		if hash == "" || seen[hash] {
+			return
+		}
+		seen[hash] = true
+		if r.File != nil && r.File.QuickScanAvailable {
+			rep.quickScanReady = true
+		}
 		rep.Projects = append(rep.Projects, securityProjectState{
-			ProjectRootHash: secposture.ProjectRootHash(root), State: string(r.State.Posture),
+			ProjectRootHash: hash, State: string(r.State.Posture),
 			Reason: string(r.State.Reason), Blocking: r.State.Blocking,
 			quickScanBudget: secposture.EffectiveQuickScanBudget(r),
 		})
+	}
+	for _, root := range roots {
+		r := secposture.Load(layout, root, module, now, secposture.Versions{})
+		addReading(secposture.ProjectRootHash(root), r)
+	}
+	// Also include projects signed via DirtySince / EnsureProject whose roots
+	// are not in SecActiveProjectRoots, so status and doctor match posture/*.json.
+	if diskHashes, err := secposture.PostureHashes(layout); err == nil {
+		for _, h := range diskHashes {
+			if seen[h] {
+				continue
+			}
+			r := secposture.LoadHash(layout, h, module, now, secposture.Versions{})
+			addReading(h, r)
+		}
 	}
 	return rep, nil
 }
@@ -424,7 +447,11 @@ func securityDoctorCheck(ctx context.Context, configPath string, st *store.Store
 	for _, k := range keys {
 		c.Details = append(c.Details, fmt.Sprintf("%d project(s) %s", byState[k], k))
 	}
-	c.Details = append(c.Details, "rule pack "+rep.RulePack, "quick scan: not available in this release")
+	qsLine := "quick scan: not serving"
+	if rep.quickScanReady {
+		qsLine = "quick scan: active"
+	}
+	c.Details = append(c.Details, "rule pack "+rep.RulePack, qsLine)
 	if line, warn := securityDirtyDetail(secposture.Layout{Dir: rep.SecurityDir}, time.Now()); line != "" {
 		c.Details = append(c.Details, line)
 		if warn {

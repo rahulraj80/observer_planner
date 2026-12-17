@@ -30,6 +30,7 @@ var NavSectionIDs = []string{
 	"app-traces", "app-sessions", "app-analytics", "app-end-users", "app-evals", "app-scores", "app-prompts", "app-alerts",
 	"app-model-calls",
 	"you", "policies", "agent-config", "privacy", "terminals", "remote", "messages", "requests", "settings",
+	"approvals",
 }
 
 // SettingsSectionIDs is the closed set of node-dashboard Settings
@@ -66,7 +67,7 @@ var SettingsSectionIDs = []string{
 // "you" joined it with the You page (2026-11-07): it carries the developer's
 // own consent withdrawals and the view of what this machine shares, so no
 // policy may hide or lock it; as with messages, no org body ever names it.
-var UnhideableNavSectionIDs = []string{"settings", "privacy", "requests", "messages", "you"}
+var UnhideableNavSectionIDs = []string{"settings", "privacy", "requests", "messages", "you", "approvals"}
 
 // UnhideableSettingsSectionIDs is the same floor one level down: the
 // Settings sub-sections that render the enrolment, the grant, and the org

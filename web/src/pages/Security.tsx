@@ -39,7 +39,7 @@ import { CopyOnClick } from "@/components/CopyOnClick";
 import { GuardOverrideCard } from "@/components/GuardOverrideCard";
 import { useApi, type ApiState } from "@/lib/useApi";
 import { promptGuardLine, type PromptGuardPosture } from "@/lib/guardRecipes";
-import { fetchJSON } from "@/lib/api";
+import { fetchJSON, localConfirmHeaders } from "@/lib/api";
 import { saveConfigSection } from "@/lib/configSectionSave";
 import { markRestartPending } from "@/lib/restartPending";
 import { dollarsShown, fmtClock, fmtCompact, fmtDateTime, fmtShortId, fmtUSD } from "@/lib/format";
@@ -1344,7 +1344,7 @@ function MCPPinsCard() {
     try {
       await fetchJSON("/api/guard/mcp/approve", undefined, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await localConfirmHeaders(),
         body: JSON.stringify({ server: name, client }),
       });
       api.reload();
@@ -2487,7 +2487,7 @@ function PolicyLayersCard({ api }: { api: ApiState<GuardPolicyView> }) {
       }
       await fetchJSON("/api/guard/policy", undefined, {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: await localConfirmHeaders(),
         body: JSON.stringify({ content: text }),
       });
       markRestartPending("guard-policy");
@@ -2505,7 +2505,7 @@ function PolicyLayersCard({ api }: { api: ApiState<GuardPolicyView> }) {
     setBusy(true);
     setError("");
     try {
-      await fetchJSON("/api/guard/policy/backup", undefined, { method: "POST" });
+      await fetchJSON("/api/guard/policy/backup", undefined, { method: "POST", headers: await localConfirmHeaders(), body: "{}" });
       markRestartPending("guard-policy");
       setConfirmRestore(false);
       setEditing(false);
@@ -2816,7 +2816,7 @@ function ApprovalsCard({
     try {
       const res = await fetchJSON<{ id?: number; existing?: boolean }>("/api/guard/approvals", undefined, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await localConfirmHeaders(),
         body: JSON.stringify({
           rule_id: ruleId.trim(),
           scope,
@@ -2844,7 +2844,7 @@ function ApprovalsCard({
     setBusy(true);
     setError("");
     try {
-      await fetchJSON(`/api/guard/approvals/${id}`, undefined, { method: "DELETE" });
+      await fetchJSON(`/api/guard/approvals/${id}`, undefined, { method: "DELETE", headers: await localConfirmHeaders() });
       api.reload();
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : String(e));
@@ -3260,7 +3260,7 @@ function PromptGuardCard() {
     try {
       await fetchJSON("/api/guard/prompt/clear", undefined, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await localConfirmHeaders(),
         body: JSON.stringify({ fingerprint }),
       });
       reload();
@@ -3275,7 +3275,7 @@ function PromptGuardCard() {
     setBusy(true);
     setErr("");
     try {
-      await fetchJSON(`/api/guard/prompt/allow/${id}`, undefined, { method: "DELETE" });
+      await fetchJSON(`/api/guard/prompt/allow/${id}`, undefined, { method: "DELETE", headers: await localConfirmHeaders() });
       reload();
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : String(e));

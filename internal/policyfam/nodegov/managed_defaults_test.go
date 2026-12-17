@@ -177,6 +177,7 @@ func TestManagedDefaultsClassification(t *testing.T) {
 		{"remote", R, V},
 		{"messages", V, V},
 		{"requests", V, V},
+		{"approvals", V, V},
 		{"settings", V, V},
 	}
 	settings := []row{

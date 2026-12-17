@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 
 	"github.com/marmutapp/superbased-observer/internal/config"
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
@@ -29,15 +31,153 @@ import (
 // request an AI agent's process sent is refused (as for the other consent
 // routes).
 
+// telemetryNoticeVersion bumps when the notice changes; the record beside the
+// store (telemetryNoticeMarker) and the banner's dismissal are kept per
+// version, so a bump shows the notice once more (since the 2026-12-15 ruling
+// it never holds a batch back). 3 (v1.49.1): the notice says why it is on (not signed in to
+// SuperBased Cloud) and is recorded as shown before the first batch. 4
+// (v1.49.2, operator ruling): the corrected notice (the turn id is made from
+// a random key on this machine, the telemetry-only key, deep sends no command
+// lines yet). It promises no machines page or linking: those depend on the
+// telemetry server (cloud.superbased.app offers them with the v1.49.2 lane
+// on), the Settings card asks the server, and privacy policy version 5
+// section 2.1 describes them. They do not change what is collected, so the
+// notice stays 4 (operator ruling 2026-12-12). Fork delta (2026-12-14 and
+// 2026-12-15 rulings): the notice text no longer ties the default to a
+// sign-in and the notice no longer holds a batch back, but its version stays
+// 4: a new notice version is announced by a new Product Privacy Policy
+// version (TestTelemetryNoticeFollowsWhatItCovers), which is the owner's to
+// publish.
+const telemetryNoticeVersion = 4
+
+// telemetryNoticeView is GET /api/telemetry/notice: the posture the banner
+// and VS Code read (no data that was sent).
+type telemetryNoticeView struct {
+	// Active: telemetry runs now: this machine's settings allow it and the
+	// telemetry server's last answer does not pause or stop it.
+	Active bool `json:"active"`
+	// Pending: telemetry runs and this version's notice has not been shown
+	// to a person yet; the banner or VS Code shows it and records it. It
+	// never holds a batch back (2026-12-15 ruling, fork delta).
+	Pending bool `json:"pending"`
+	// Recorded: the notice was shown and recorded.
+	Recorded bool   `json:"recorded"`
+	Rule     string `json:"rule"`
+	Reason   string `json:"reason"`
+	Tier     string `json:"tier"`
+	Endpoint string `json:"endpoint"`
+	// EndpointSource says why Endpoint is in force: "default",
+	// "OBSERVER_TELEMETRY_ENDPOINT" or "config" (config.ResolveEndpoint).
+	EndpointSource string `json:"endpoint_source"`
+	// EndpointWarning is set when an endpoint override or the config file's
+	// endpoint was refused; it says why and what is used instead.
+	EndpointWarning string `json:"endpoint_warning"`
+	// Consented: a recorded consent for the tier in force, so telemetry
+	// runs because the person turned it on, not on the default.
+	Consented bool `json:"consented"`
+	// Text is the notice as the terminal shows it.
+	Text    string `json:"text"`
+	Version int    `json:"version"`
+}
+
+func telemetryNoticeFor(cfg config.Config) telemetryNoticeView {
+	// The server's last answers (the daemon's record) fold in: Active is
+	// the effective state, and the notice is due only while it sends.
+	f, dec := telemetryWithServer(telemetryFacts(cfg))
+	ep := cfg.Telemetry.ResolveEndpoint()
+	return telemetryNoticeView{
+		Active:          dec.On,
+		Consented:       f.Consented(),
+		Pending:         telemetryNoticeDue(cfg, dec),
+		Recorded:        telemetryNoticeRecorded(cfg),
+		Rule:            string(dec.Rule),
+		Reason:          dec.Rule.Text(),
+		Tier:            cfg.Telemetry.EffectiveTier(),
+		Endpoint:        ep.URL,
+		EndpointSource:  ep.Source,
+		EndpointWarning: ep.Warning,
+		Text:            telemetryNoticeText(cfg),
+		Version:         telemetryNoticeVersion,
+	}
+}
+
+// telemetryNoticeHandler serves GET /api/telemetry/notice.
+func telemetryNoticeHandler(w http.ResponseWriter, _ *http.Request) {
+	cfg, err := loadTelemetryConfig()
+	if err != nil {
+		telemetryJSONError(w, http.StatusInternalServerError, err.Error(), "")
+		return
+	}
+	telemetryJSON(w, http.StatusOK, telemetryNoticeFor(cfg))
+}
+
+// telemetryNoticeShownHandler is POST /api/telemetry/notice/shown
+// {"via": "dashboard"|"vscode"}: the banner or VS Code showed the notice to
+// the person, so it is recorded (TEL-S1) and not shown again. It never
+// starts or stops telemetry (2026-12-15 ruling, fork delta). Only a person's request is admitted (an AI
+// agent's process is refused by the caller wrapper).
+func telemetryNoticeShownHandler(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Via string `json:"via"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&req); err != nil {
+		telemetryJSONError(w, http.StatusBadRequest, "invalid JSON body", "")
+		return
+	}
+	via := strings.TrimSpace(req.Via)
+	if via != telemetryViaDashboard && via != telemetryViaVSCode {
+		telemetryJSONError(w, http.StatusBadRequest, `via must be "dashboard" or "vscode"`, "bad_via")
+		return
+	}
+	cfg, err := loadTelemetryConfig()
+	if err != nil {
+		telemetryJSONError(w, http.StatusInternalServerError, err.Error(), "")
+		return
+	}
+	if !telemetryNoticeRecorded(cfg) {
+		if err := recordTelemetryNoticeShown(cfg, via, time.Now()); err != nil {
+			telemetryJSONError(w, http.StatusInternalServerError, err.Error(), "")
+			return
+		}
+		telemetryRuntimeChanged()
+	}
+	telemetryJSON(w, http.StatusOK, telemetryNoticeFor(cfg))
+}
+
 // telemetrySettingsView is GET /api/telemetry/settings.
 type telemetrySettingsView struct {
-	Tier           string   `json:"tier"`
-	Enabled        bool     `json:"enabled"`
-	Active         bool     `json:"active"`
-	KillSwitch     bool     `json:"kill_switch"`
-	Endpoint       string   `json:"endpoint"`
-	EndpointSource string   `json:"endpoint_source"`
-	Reporter       bool     `json:"reporter"`
+	Tier    string `json:"tier"`
+	Enabled bool   `json:"enabled"`
+	// Active: this daemon sends now: LocalActive, and the telemetry server's
+	// last answer neither pauses nor stops it (node e2e F3).
+	Active bool `json:"active"`
+	// LocalActive: this machine's own settings allow telemetry (tier,
+	// consent, kill switch), before the server's answer.
+	LocalActive bool `json:"local_active"`
+	// EffectiveTier is the tier this daemon sends at now ("off" when it
+	// does not send): the configured tier, lowered to the server's ceiling.
+	EffectiveTier string `json:"effective_tier"`
+	// Server is the telemetry server's last answer to this daemon.
+	Server telemetryServerView `json:"server"`
+	// PauseDropped is how many staged events, not sent yet, the telemetry
+	// server's ceiling dropped on this machine (a pause, or a ceiling below
+	// the local tier), and PauseDroppedAt when it last dropped any (RFC 3339
+	// UTC; "" when never). They are never sent (telemetry_pause_drops.go).
+	PauseDropped   int64  `json:"pause_dropped"`
+	PauseDroppedAt string `json:"pause_dropped_at"`
+	KillSwitch     bool   `json:"kill_switch"`
+	Endpoint       string `json:"endpoint"`
+	EndpointSource string `json:"endpoint_source"`
+	// EndpointWarning is set when an endpoint override or the config file's
+	// endpoint was refused (NODE-F12 follow-up 8: the view had no warning).
+	EndpointWarning string `json:"endpoint_warning"`
+	Reporter        bool   `json:"reporter"`
+	// Rule and Reason say why telemetry is on or off (telemetrygate),
+	// the server's answer included.
+	Rule   string `json:"rule"`
+	Reason string `json:"reason"`
+	// Consented: the person recorded a consent for the tier in force.
+	Consented      bool     `json:"consented"`
 	Choices        []string `json:"choices"`
 	DeepDisclosure string   `json:"deep_disclosure"`
 	DeepDigest     string   `json:"deep_digest"`
@@ -49,18 +189,34 @@ type telemetrySettingsView struct {
 func telemetrySettingsFor(cfg config.Config) telemetrySettingsView {
 	tc := cfg.Telemetry
 	ep := tc.ResolveEndpoint()
+	st := telemetryDecisionShown(cfg)
+	dec, facts := st.Effective, st.Facts
+	dropped, droppedAt := readTelemetryPauseDropped(cfg)
+	droppedAtText := ""
+	if !droppedAt.IsZero() {
+		droppedAtText = droppedAt.UTC().Format(time.RFC3339)
+	}
 	return telemetrySettingsView{
-		Tier:           tc.EffectiveTier(),
-		Enabled:        tc.Enabled,
-		Active:         telemetryShouldStart(cfg),
-		KillSwitch:     config.TelemetryKillSwitchActive(),
-		Endpoint:       ep.URL,
-		EndpointSource: ep.Source,
-		Reporter:       telemetryLoadToken(cfg) != "",
-		Choices:        telemetryTierChoices,
-		DeepDisclosure: contract.DeepDisclosure,
-		DeepDigest:     contract.DeepDisclosureDigest(),
-		Live:           true,
+		Tier:            tc.EffectiveTier(),
+		Enabled:         tc.Enabled,
+		Active:          dec.On,
+		LocalActive:     st.Local.On,
+		EffectiveTier:   dec.Tier,
+		Server:          telemetryServerViewFor(facts.Server, st.CheckedAt, dec),
+		PauseDropped:    dropped,
+		PauseDroppedAt:  droppedAtText,
+		Rule:            string(dec.Rule),
+		Reason:          dec.Rule.Text(),
+		Consented:       facts.Consented(),
+		KillSwitch:      config.TelemetryKillSwitchActive(),
+		Endpoint:        ep.URL,
+		EndpointSource:  ep.Source,
+		EndpointWarning: ep.Warning,
+		Reporter:        telemetryLoadToken(cfg) != "",
+		Choices:         telemetryTierChoices,
+		DeepDisclosure:  contract.DeepDisclosure,
+		DeepDigest:      contract.DeepDisclosureDigest(),
+		Live:            true,
 	}
 }
 
@@ -81,6 +237,14 @@ func telemetryDashboardRoutes(caller func(context.Context, netip.AddrPort, netip
 					return
 				}
 			}
+			// The dashboard's double-submit confirm token, as every other
+			// write route checks it (TEL-S7): a page on another origin can
+			// post JSON with a simple request it cannot read, but it cannot
+			// read or set the cookie, so it cannot send the matching header.
+			if !telemetryConfirmed(r) {
+				telemetryJSONError(w, http.StatusForbidden, "This change needs the dashboard's confirm token. Reload the page and try again.", "confirm_token")
+				return
+			}
 			h(w, r)
 		}
 	}
@@ -88,6 +252,8 @@ func telemetryDashboardRoutes(caller func(context.Context, netip.AddrPort, netip
 		return dashapi.ExtraRoute{Pattern: pattern, Capability: dashapi.CapabilityLocal, Handler: h}
 	}
 	routes := []dashapi.ExtraRoute{
+		route("GET /api/telemetry/notice", telemetryNoticeHandler),
+		route("POST /api/telemetry/notice/shown", person(telemetryNoticeShownHandler)),
 		route("GET /api/telemetry/settings", telemetrySettingsHandler),
 		route("POST /api/telemetry/consent", person(telemetryConsentHandler)),
 		route("GET /api/telemetry/link", telemetryLinkHandler(func(ctx context.Context, cfg config.Config, _ map[string]string) (telemetryLinkView, error) {
@@ -110,6 +276,16 @@ func telemetryDashboardRoutes(caller func(context.Context, netip.AddrPort, netip
 	routes = append(routes, telemetryViewRoutes(person, route)...)
 	// The other `observer telemetry` verbs (telemetry_dashboard_ops.go).
 	return append(routes, telemetryOpsRoutes(person, route)...)
+}
+
+// telemetryConfirmed reports whether r carries the dashboard's confirm token:
+// the X-Observer-Confirm header equal to the sb_remote_confirm cookie
+// (cliTwinWrite's check; the web app, the CLI's dashCall and VS Code send
+// both).
+func telemetryConfirmed(r *http.Request) bool {
+	h := strings.TrimSpace(r.Header.Get(cliTwinConfirmHeader))
+	ck, err := r.Cookie(cliTwinConfirmCookie)
+	return h != "" && err == nil && subtle.ConstantTimeCompare([]byte(h), []byte(strings.TrimSpace(ck.Value))) == 1
 }
 
 func telemetrySettingsHandler(w http.ResponseWriter, _ *http.Request) {
@@ -158,9 +334,10 @@ func telemetryConsentHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	res, err := applyTelemetryConsentChange(tier)
+	res, err := applyTelemetryConsentChange(tier, telemetryViaDashboard)
 	if err != nil {
-		telemetryJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error(), "warnings": res.Warnings})
+		status, code := telemetryFailure(err)
+		telemetryJSON(w, status, map[string]any{"error": err.Error(), "code": code, "warnings": res.Warnings})
 		return
 	}
 	telemetryRuntimeChanged()

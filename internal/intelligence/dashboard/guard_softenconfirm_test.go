@@ -28,8 +28,8 @@ func TestApprovalsPOSTSoftenGrantAllowsConfirmOnALockedRule(t *testing.T) {
 	s.orgOverride.set = orgOverrideSet{at: s.now(), posture: guard.OrgOverridePosture{OrgApplies: true, LocksEveryRule: true}}
 	post := func() int {
 		rec := httptest.NewRecorder()
-		s.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/api/guard/approvals",
-			strings.NewReader(`{"rule_id":"R-101","scope":"session","session_id":"sA","ttl_hours":1}`)))
+		s.Handler().ServeHTTP(rec, withDecisionConfirm(httptest.NewRequest("POST", "/api/guard/approvals",
+			strings.NewReader(`{"rule_id":"R-101","scope":"session","session_id":"sA","ttl_hours":1}`))))
 		return rec.Code
 	}
 	if code := post(); code != 403 {

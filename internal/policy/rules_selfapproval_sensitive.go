@@ -19,7 +19,10 @@ package policy
 // One subtree is left out on purpose (sensitiveKeysOwnedElsewhere): R-167
 // owns [terminal.sandbox] and denies the writes that loosen the sandbox
 // while letting a tightening through, which a blanket R-165 row would
-// override.
+// override. Its [terminal.sandbox.apps] table is not R-167's: it is a D19
+// family (settingsApprovalPrefixes). Nor are the three keys Use SandHold
+// writes (sandboxed launches on, Run in sandbox by default, the backend
+// order): sandboxPlacementKeys makes them R-165's at any value.
 var sensitiveConfigKeys = []string{
 	"browser.granularity_ceiling",
 	"browser.listener.allow_non_loopback",
@@ -100,28 +103,6 @@ var sensitiveConfigKeys = []string{
 	"proxy.org_route.terminal_policy",
 	"proxy.require_client_auth",
 	"proxy.upstreams",
-	"remote.allow_remote_terminal_takeover",
-	"remote.allow_standing_terminal_control",
-	"remote.allow_terminal",
-	"remote.allow_terminal_view",
-	"remote.bind_addr",
-	"remote.capability_ttl_minutes",
-	"remote.enabled",
-	"remote.max_sessions",
-	"remote.mode",
-	"remote.notify.enabled",
-	"remote.notify.events",
-	"remote.notify.kind",
-	"remote.notify.url",
-	"remote.rate_limit_per_min",
-	"remote.require_tls",
-	"remote.revoke_standing_on_takeover",
-	"remote.session_idle_minutes",
-	"remote.session_ttl_minutes",
-	"remote.tailscale_backend_addr",
-	"remote.trusted_hosts",
-	"remote.writer_lease_idle_minutes",
-	"remote.writer_lease_max_minutes",
 	"routing.enabled",
 	"routing.mode",
 	"selfobs.enabled",

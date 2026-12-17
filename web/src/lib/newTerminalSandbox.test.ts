@@ -16,6 +16,7 @@ import {
   sandboxSourceNotes,
   sandboxSourceOptions,
   isolationPickerProps,
+  isolationTierOptions,
   sandboxLaunchFields,
   sandboxDisabledReason,
   sandboxStartBlock,
@@ -47,7 +48,7 @@ test("sandboxDisabledReason: every branch, in priority order", () => {
     ["runtime failed: quotes the server, never says enable", "claude-code", { available: false, default_on: false, verdict: "runtime_init_failed", reason: "workspaces_dir is not writable" }, /enabled but the daemon could not start it - workspaces_dir is not writable/],
     ["an environment gap, quoted verbatim", "claude-code", { available: false, default_on: false, verdict: "backend_missing", reason: "bwrap is not installed" }, /^Sandbox unavailable - bwrap is not installed$/],
     ["an environment gap with no reason", "claude-code", { available: false, default_on: false, verdict: "userns_denied" }, /^Sandbox unavailable - sandboxing is unavailable on this daemon$/],
-    ["the plain shell", SHELL_TOOL, ready, /plain shell has no AI-tool state dirs/],
+    ["the plain shell", SHELL_TOOL, ready, /plain shell runs on this machine here.*observer sandbox shell/],
     ["a tool with its own reason", "aider", ready, /^aider keeps its state in the repository/],
     ["a tool with no reason", "codex", ready, /^No grounded sandbox profile for this tool/],
     ["a tool missing from the map", "gemini", ready, /^No grounded sandbox profile for this tool/],
@@ -294,6 +295,16 @@ test("sandboxLaunchFields: the sign-in step's answer rides Start", () => {
   assert.deepEqual(sandboxLaunchFields({ ...base, sandboxOn: false, signInSeed: true }), {});
 });
 
+// Lane SANDHOLD-P5-PROFILES: the SandHold profile picked for a launch rides
+// Start as sandbox_profile; none picked ("") sends nothing, nor does off.
+test("sandboxLaunchFields: the picked SandHold profile rides Start", () => {
+  const base = { sandboxOn: true, isolationChoice: "sandhold", workspaceSource: "", workspaceRemote: "", workspaceBranch: "", branchApplies: false };
+  assert.equal(sandboxLaunchFields({ ...base, sandboxProfile: "tools" }).sandbox_profile, "tools");
+  assert.equal("sandbox_profile" in sandboxLaunchFields({ ...base, sandboxProfile: "" }), false);
+  assert.equal("sandbox_profile" in sandboxLaunchFields(base), false);
+  assert.deepEqual(sandboxLaunchFields({ ...base, sandboxOn: false, sandboxProfile: "tools" }), {});
+});
+
 // Lane UX (items H4, H5, H8, H10): what the dialog says before Start about
 // a hosted row, from the row's own probe facts, never its id.
 const toolLine = {
@@ -531,4 +542,28 @@ test("sandboxStartBlock: an invalid clone address blocks Start with plain words"
   const empty = sandboxStartBlock({ ...base, remote: "", row: hostedRow });
   assert.equal(empty.remoteURLMissing, true);
   assert.equal(empty.remoteURLProblem, null);
+});
+
+test("isolationTierOptions: one choice per known class, none for a single isolation", () => {
+  assert.deepEqual(isolationTierOptions(undefined), []);
+  assert.deepEqual(isolationTierOptions({ tiers: [{ tier: "standard", title: "Standard", class: "container" }] }), []);
+  // A tier with no known class cannot be asked for, so one known class is no choice.
+  assert.deepEqual(isolationTierOptions({ tiers: [{ tier: "standard", title: "Standard", class: "container" }, { tier: "odd", title: "Odd" }] }), []);
+  const opts = isolationTierOptions({
+    tiers: [
+      { tier: "standard", title: "Standard", class: "container" },
+      { tier: "standard2", title: "Standard again", class: "container" },
+      { tier: "microvm", title: "MicroVM", class: "hw_vm", targets: ["eu-1"] },
+    ],
+  });
+  assert.deepEqual(opts.map((o) => [o.value, o.label]), [["", "Node default"], ["container", "Standard"], ["hw_vm", "MicroVM"]]);
+  assert.match(opts[2].title, /on eu-1/);
+});
+
+test("sandboxLaunchFields: the isolation class is sent only when picked", () => {
+  const base = { sandboxOn: true, isolationChoice: "sandhold", workspaceSource: "live", workspaceRemote: "", workspaceBranch: "", branchApplies: false };
+  assert.equal(sandboxLaunchFields(base).sandbox_isolation, undefined);
+  assert.equal(sandboxLaunchFields({ ...base, sandboxIsolation: "" }).sandbox_isolation, undefined);
+  assert.equal(sandboxLaunchFields({ ...base, sandboxIsolation: "hw_vm" }).sandbox_isolation, "hw_vm");
+  assert.deepEqual(sandboxLaunchFields({ ...base, sandboxOn: false, sandboxIsolation: "hw_vm" }), {});
 });

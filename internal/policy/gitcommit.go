@@ -521,6 +521,12 @@ func readCommitRow(row commitShellRow, args []string) (GitWrite, bool) {
 	// last of --dry-run and --no-dry-run (or --abort and --no-abort), so a
 	// skip option followed by its negation still writes (RB1 sweep H1).
 	skipped := false
+	// ffOnly tracks --ff-only on merge/pull (last flag wins against --ff /
+	// --no-ff / --no-ff-only); fast-forward-only merges never create a local
+	// commit, whereas `pull --rebase --ff-only` still rebases.
+	ffOnly := false
+	rebaseContinue := false
+	rebaseOtherMode := false
 	for i := 0; i < len(args); i++ {
 		t := args[i]
 		if rest || !strings.HasPrefix(t, "-") || t == "-" {
@@ -538,8 +544,24 @@ func readCommitRow(row commitShellRow, args []string) (GitWrite, bool) {
 		if negatesSkip(row.skip, t) {
 			skipped = false
 		}
+		if row.sub == "merge" || row.sub == "pull" {
+			switch t {
+			case "--ff-only":
+				ffOnly = true
+			case "--ff", "--no-ff", "--no-ff-only":
+				ffOnly = false
+			}
+		}
 		name, val, hasVal := strings.Cut(t, "=")
 		if strings.HasPrefix(t, "--") {
+			if row.sub == "rebase" {
+				switch {
+				case !hasVal && (name == "--continue" || (len(name) >= len("--con") && strings.HasPrefix("--continue", name))):
+					rebaseContinue = true
+				case name == "--skip" || name == "--interactive" || name == "--onto" || name == "--root" || name == "--keep-base" || name == "--reapply-cherry-picks":
+					rebaseOtherMode = true
+				}
+			}
 			applyLongFlag(row, &in, name, val, hasVal)
 			// git accepts any unambiguous prefix of a long option, so an
 			// abbreviated value option (--mes) takes the next word too.
@@ -554,6 +576,9 @@ func readCommitRow(row commitShellRow, args []string) (GitWrite, bool) {
 		// A short cluster: letters until one that takes a value.
 		for j := 1; j < len(t); j++ {
 			l := t[j]
+			if row.sub == "rebase" && l == 'i' {
+				rebaseOtherMode = true
+			}
 			applyShortFlag(row, &in, l)
 			if strings.IndexByte(vals.shortAttached, l) >= 0 {
 				break
@@ -568,6 +593,12 @@ func readCommitRow(row commitShellRow, args []string) (GitWrite, bool) {
 	}
 	if skipped {
 		return GitWrite{}, false
+	}
+	if ffOnly && in.Form == GitWriteMerge {
+		return GitWrite{}, false
+	}
+	if row.sub == "rebase" {
+		in.RebaseContinue = rebaseContinue && !rebaseOtherMode && !in.Exec && len(operands) == 0
 	}
 	if row.onlyActions != nil {
 		act := ""
@@ -1234,4 +1265,235 @@ func stagingPathReadable(p string) bool {
 		}
 	}
 	return true
+}
+
+
+// quickScanSafeReadOnlyBases are non-git commands that cannot create or edit
+// files when they carry no output redirection and no unanalysed payload.
+var quickScanSafeReadOnlyBases = setOf(
+	"echo", "printf", "pwd", "true", "false", "test", "[", "ls", "dir",
+	"stat", "date", "whoami", "cat", "head", "tail", "wc", "grep", "egrep",
+	"fgrep", "rg", "which", "type", "file",
+)
+
+// quickScanForbiddenGitEnv are git environment overrides that redirect the
+// repository, working tree or index away from the target checkout.
+var quickScanForbiddenGitEnv = setOf(
+	"GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+	"GIT_DIR", "GIT_WORK_TREE",
+)
+
+// QuickScanLineStaging inspects a shell event to decide whether every unit on
+// the line is safe to pre-scan before execution (no file-mutating non-git
+// commands, no unreadable index rewrites, no redirections or unanalysed
+// shells) and collects any staging from same-line `git add` units so the quick
+// scan covers those working-tree and untracked files too.
+//
+// allowDir reports whether a git `-C <dir>` value names the single target
+// checkout being scanned; nil accepts only units with no `-C`.
+func QuickScanLineStaging(ctx *MatchContext, allowDir func(string) bool) (extraAll, extraUntracked bool, extraPaths []string, safe bool) {
+	if ctx == nil || ctx.Event == nil || ctx.Event.Kind != KindShellExec {
+		return false, false, nil, false
+	}
+	ev := ctx.Event
+	var aliases map[string]string
+	if ctx.Cfg != nil && ctx.Cfg.GitAliases != nil {
+		dir := ev.Cwd
+		if dir == "" {
+			dir = ev.ProjectRoot
+		}
+		if table, ok := ctx.Cfg.GitAliases(dir); ok {
+			aliases = table
+		}
+	}
+	if len(ev.Args) > 0 {
+		return quickScanStagingOfCommands(ParseArgv(ev.Args, ev.Dialect), aliases, allowDir)
+	}
+	all1, un1, paths1, ok1 := quickScanStagingOfCommands(ParseCommand(ev.Target, ev.Dialect), aliases, allowDir)
+	if !ok1 {
+		return false, false, nil, false
+	}
+	if alt := ev.AltDialect; alt != "" && normDialect(alt) != normDialect(ev.Dialect) {
+		all2, un2, paths2, ok2 := quickScanStagingOfCommands(ParseCommand(ev.Target, alt), aliases, allowDir)
+		if !ok2 || all1 != all2 || un1 != un2 || !sameStringSlice(paths1, paths2) {
+			return false, false, nil, false
+		}
+	}
+	return all1, un1, paths1, true
+}
+
+func sameStringSlice(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func quickScanStagingOfCommands(cmds []Command, aliases map[string]string, allowDir func(string) bool) (extraAll, extraUntracked bool, extraPaths []string, safe bool) {
+	if len(cmds) == 0 {
+		return false, false, nil, false
+	}
+	inline := map[string]string{}
+	seenPath := map[string]bool{}
+	for i := range cmds {
+		c := &cmds[i]
+		if len(c.RedirectTargets) > 0 || c.Unanalyzed != "" || c.Payload != "" {
+			return false, false, nil, false
+		}
+		base := strings.ToLower(c.Base)
+		switch {
+		case base == "cd" || base == "pushd" || base == "chdir" || base == "set-location" || base == "push-location":
+			continue
+		case base == "set":
+			for _, a := range c.Args() {
+				if !strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "+") {
+					return false, false, nil, false
+				}
+			}
+			continue
+		case quickScanSafeReadOnlyBases[base]:
+			continue
+		case base != "git":
+			return false, false, nil, false
+		}
+		for _, kv := range c.Env {
+			k, _, _ := strings.Cut(kv, "=")
+			if quickScanForbiddenGitEnv[strings.ToUpper(k)] {
+				return false, false, nil, false
+			}
+		}
+		all, un, paths, ok := quickScanGitUnit(c, c.Argv, inline, aliases, allowDir, 0)
+		if !ok {
+			return false, false, nil, false
+		}
+		recordAliasDefinition(c.Argv, inline)
+		if all {
+			extraAll = true
+		}
+		if un {
+			extraUntracked = true
+		}
+		for _, p := range paths {
+			if seenPath[p] {
+				continue
+			}
+			if len(extraPaths) >= maxStagedScopes {
+				return false, false, nil, false
+			}
+			seenPath[p] = true
+			extraPaths = append(extraPaths, p)
+		}
+	}
+	return extraAll, extraUntracked, extraPaths, true
+}
+
+func quickScanGitUnit(c *Command, argv []string, inline, table map[string]string, allowDir func(string) bool, depth int) (extraAll, extraUntracked bool, extraPaths []string, safe bool) {
+	if gitDirOption(argv) != "" || gitWorkTreeOption(argv) {
+		return false, false, nil, false
+	}
+	inv := parseGitInvocation(argv)
+	if inv.sub == "" {
+		return false, false, nil, false
+	}
+	if inv.dir != "" && (allowDir == nil || !allowDir(inv.dir)) {
+		return false, false, nil, false
+	}
+	for _, e := range inv.config {
+		if name, ok := strings.CutPrefix(e.key, "alias."); ok && e.seen {
+			inline[strings.ToLower(name)] = e.value
+		}
+	}
+	switch inv.sub {
+	case "status", "diff", "log", "show", "rev-parse", "fetch":
+		return false, false, nil, true
+	case "remote":
+		if len(inv.args) == 0 {
+			return false, false, nil, true
+		}
+		if len(inv.args) == 1 && (inv.args[0] == "-v" || inv.args[0] == "--verbose") {
+			return false, false, nil, true
+		}
+		if inv.args[0] == "get-url" {
+			return false, false, nil, true
+		}
+		return false, false, nil, false
+	case "branch":
+		for _, a := range inv.args {
+			switch a {
+			case "-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--list", "--show-current":
+			default:
+				return false, false, nil, false
+			}
+		}
+		return false, false, nil, true
+	case "add":
+		if commandHadSubstitution(c) {
+			return false, false, nil, false
+		}
+		scopes, reason := stagingAdd(inv.args)
+		if reason != "" {
+			return false, false, nil, false
+		}
+		for _, sc := range scopes {
+			switch {
+			case sc.WholeTree && sc.TrackedOnly:
+				extraAll = true
+			case sc.WholeTree || sc.Path == ".":
+				extraAll = true
+				extraUntracked = true
+			case sc.Path != "":
+				extraPaths = append(extraPaths, sc.Path)
+				extraUntracked = true
+			}
+		}
+		return extraAll, extraUntracked, extraPaths, true
+	case "commit":
+		for _, a := range inv.args {
+			name, _, _ := strings.Cut(a, "=")
+			if stagingCommitUnreadable[name] {
+				return false, false, nil, false
+			}
+		}
+		return false, false, nil, true
+	case "push":
+		return false, false, nil, true
+	case "merge", "pull":
+		for _, row := range commitShellTable {
+			if row.sub == inv.sub {
+				if _, ok := readCommitRow(row, inv.args); !ok {
+					return false, false, nil, true
+				}
+				return false, false, nil, false
+			}
+		}
+		return false, false, nil, false
+	case "rebase":
+		for _, row := range commitShellTable {
+			if row.sub == "rebase" {
+				w, ok := readCommitRow(row, inv.args)
+				if !ok || w.RebaseContinue {
+					return false, false, nil, true
+				}
+				return false, false, nil, false
+			}
+		}
+		return false, false, nil, false
+	}
+	if gitBuiltinSubs[inv.sub] || depth >= maxGitAliasDepth {
+		return false, false, nil, false
+	}
+	exp, ok := inline[strings.ToLower(inv.sub)]
+	if !ok && table != nil {
+		exp, ok = table[strings.ToLower(inv.sub)]
+	}
+	if !ok || strings.HasPrefix(exp, "!") {
+		return false, false, nil, false
+	}
+	next := append([]string{"git"}, splitGitAlias(exp)...)
+	return quickScanGitUnit(c, append(next, inv.args...), inline, table, allowDir, depth+1)
 }

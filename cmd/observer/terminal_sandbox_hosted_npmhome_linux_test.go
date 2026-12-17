@@ -12,11 +12,12 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/sandboxremote"
 )
 
-// Fork change (upstream's installTool on a NoRootExec vendor): SandHold runs
-// every exec as the box's non-root user, so upstream's `npm install -g` into
-// the image's global prefix fails with EACCES. The npm way installs under
-// the box user's home instead, its cache is removed afterwards, and the
-// prefix's bin is on PATH; any other vendor keeps upstream's flow.
+// From the fork's test of the same name: SandHold runs every exec as the
+// box's non-root user (NoRootExec), so an `npm install -g` into the image's
+// global prefix fails with EACCES. The npm way installs under the box user's
+// home instead, its cache is removed afterwards, and the prefix's bin is on
+// PATH (installTool, terminal_sandbox_hosted_host.go); any other vendor, and
+// any other install way, keeps the global install.
 
 // hostedInstallSpecs runs installTool with choice on vendor id and returns
 // the exec specs the box saw.

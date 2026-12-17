@@ -40,7 +40,7 @@ func webDashboardRoutes(t *testing.T) []string {
 		extraPatterns(hostedDashboardRoutes("", nil)),
 		extraPatterns(gatesSandboxDashboardRoutes("")),
 		extraPatterns(sandholdDashboardRoutes("", nil)),
-		extraPatterns(sdkSandboxRoutes("", nil)),
+		extraPatterns(sdkSandboxRoutes(context.Background(), "", nil)),
 		extraPatterns(telemetryDashboardRoutes(nil)),
 		extraPatterns(cliTwinDashboardRoutes(cliTwinEnv{})),
 	} {
@@ -79,7 +79,7 @@ func TestDashboardWebCLIParity(t *testing.T) {
 		seen[r] = true
 		p, ok := dashboardWebParity[r]
 		if !ok {
-			t.Errorf("dashboard route %q has no CLI verb: add a verb (one dashVerbs row in daemon_handoff.go) and a parity row, or a reasoned exemption", r)
+			t.Errorf("dashboard route %q has no CLI verb: add a verb (dashverbs.go is one row) and a row in webparity.go, or a reasoned exemption", r)
 			continue
 		}
 		set := 0
@@ -95,7 +95,9 @@ func TestDashboardWebCLIParity(t *testing.T) {
 			t.Errorf("row %q sets Also without Verb", r)
 		}
 		for _, v := range p.names() {
-			if !findVerb(root, v) {
+			// A verb of a component this build compiled out is only its
+			// stand-in, with no subcommands (D-535).
+			if !findVerb(root, v) && !verbCompiledOut(v) {
 				t.Errorf("row %q names `observer %s`, which is not in the command tree", r, v)
 			}
 		}
@@ -104,8 +106,25 @@ func TestDashboardWebCLIParity(t *testing.T) {
 		}
 	}
 	for r := range dashboardWebParity {
-		if !seen[r] {
+		// A route of a component this build compiled out (the obs routes
+		// without obs) is not registered by design.
+		if !seen[r] && !routeCompiledOut(r) {
 			t.Errorf("row %q names a route the dashboard does not register (stale row)", r)
+		}
+	}
+	for prefix, id := range taggedRouteOwners {
+		if compiledOut(id) {
+			continue
+		}
+		covers := false
+		for r := range seen {
+			if routeUnder(r, prefix) {
+				covers = true
+				break
+			}
+		}
+		if !covers {
+			t.Errorf("taggedRouteOwners[%q]: no registered route lies under it (stale row)", prefix)
 		}
 	}
 	if todo > webParityTODOMax {
@@ -139,6 +158,9 @@ func TestDashVerbsCallTheirRoute(t *testing.T) {
 			}
 		}
 		if pattern == "" {
+			if routeCompiledOut(path) {
+				continue // a route of a component this build compiled out (D-535)
+			}
 			t.Errorf("verb %q calls %s %s, which the dashboard does not register", v.Path, method, path)
 			continue
 		}
@@ -158,7 +180,8 @@ func extraPatterns(rs []dashapi.ExtraRoute) []string {
 }
 
 // TestDashVerbExitCodesAndRequests pins what a named verb sends and how the
-// daemon's answer maps onto the exit code (0 ok, 1 refused, 2 usage).
+// daemon's answer maps onto the exit code (dashExitCodesHelp: 0 ok, 1 error,
+// 2 usage, 3 not found, 4 refused, 5 upstream).
 func TestDashVerbExitCodesAndRequests(t *testing.T) {
 	type call struct{ method, path, body string }
 	var got []call
@@ -214,7 +237,13 @@ func TestDashVerbExitCodesAndRequests(t *testing.T) {
 	for _, tc := range cases {
 		got = nil
 		status = tc.status
-		if e := exitOf(run(tc.args...)); e != tc.exit {
+		args, omitted := editionVerbArgs(t, tc.args)
+		e := exitOf(run(args...))
+		if omitted {
+			checkOmittedVerb(t, tc.args, e, len(got))
+			continue
+		}
+		if e != tc.exit {
 			t.Errorf("%v: exit %d, want %d", tc.args, e, tc.exit)
 		}
 		switch {
@@ -234,9 +263,9 @@ func TestDashVerbExitCodesAndRequests(t *testing.T) {
 func TestEveryDashVerbSendsItsRoute(t *testing.T) {
 	type call struct{ method, path string }
 	var got []call
-	orig, origHosted := dashCall, hostedActive
-	t.Cleanup(func() { dashCall, hostedActive = orig, origHosted })
-	hostedActive = func(context.Context, string) bool { return true } // the hosted group's own gate, not the route's
+	orig := dashCall
+	t.Cleanup(func() { dashCall = orig })
+	hostedActiveForTest(t, true) // the hosted group's own gate, not the route's
 	dashCall = func(_ context.Context, _ string, method, path string, _ []byte) (dashResponse, error) {
 		got = append(got, call{method, path})
 		return dashResponse{Status: 200, Body: []byte(`{}`)}, nil
@@ -250,7 +279,12 @@ func TestEveryDashVerbSendsItsRoute(t *testing.T) {
 	}
 	for _, v := range dashVerbs {
 		method, route := v.routePath()
-		args := strings.Fields(v.Path)
+		args, omitted := editionVerbArgs(t, strings.Fields(v.Path))
+		if omitted {
+			got = nil
+			checkOmittedVerb(t, args, verbExitCode(run(args...)), len(got))
+			continue
+		}
 		want := route
 		for i, a := range v.Args {
 			name := strings.TrimSuffix(a, "...")
@@ -313,7 +347,7 @@ func TestDashExitCodeMapping(t *testing.T) {
 		"another database":        {&dashCallError{dashExitRefused, errors.New("another database")}, 4},
 		"wrapped no daemon":       {fmt.Errorf("x: %w", &dashCallError{dashExitUpstream, errors.New("y")}), 5},
 		"a local failure":         {errors.New("bad config"), 1},
-		"wrapped refused connect": {fmt.Errorf("the server did not answer: %w", refused), 5},
+		"wrapped refused connect": {fmt.Errorf("the org server did not answer: %w", refused), 5},
 	} {
 		if got := dashErrExit(tc.err); got != tc.want {
 			t.Errorf("%s: exit %d, want %d", name, got, tc.want)

@@ -1,4 +1,4 @@
-//go:build linux && !sbo_omit_security && !sbo_omit_security_deps && !sbo_omit_security_scan_osv && !sbo_omit_security_scan_trivy && !sbo_omit_terminals_sandbox_sandhold && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
+//go:build linux && !sbo_omit_security && !sbo_omit_security_deps && !sbo_omit_security_scan_osv && !sbo_omit_security_scan_trivy && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
 
 package main
 
@@ -115,10 +115,10 @@ func TestBoxSCAAndIaCAreUnavailableWithoutTheirComponent(t *testing.T) {
 	// Trivy is opt-in (no block selects nothing); osv-scanner is on unless the person turns it off.
 	cfg.Components.Remove = []string{depscan.OSVComponent}
 	w := &boxWire{cfg: cfg}
-	if e := w.scaAvail(); e.Available || e.Code != "not_installed" || !strings.Contains(e.Reason, "component is not selected") {
+	if e := w.scaAvail(cfg); e.Available || e.Code != "not_installed" || !strings.Contains(e.Reason, "component is not selected") {
 		t.Errorf("sca: %+v", e)
 	}
-	if e := w.iacAvail(); e.Available || e.Code != "not_installed" || !strings.Contains(e.Reason, "component is not selected") {
+	if e := w.iacAvail(cfg); e.Available || e.Code != "not_installed" || !strings.Contains(e.Reason, "component is not selected") {
 		t.Errorf("iac: %+v", e)
 	}
 }

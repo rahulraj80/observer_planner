@@ -12,6 +12,8 @@ import (
 // endpoint is in force and why, and warns when the override is refused.
 func TestTelemetryShowNamesEndpointSource(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	// The endpoint line is this shell's when no daemon answers.
+	noTelemetryDaemon(t)
 	cases := []struct {
 		env  string
 		want []string

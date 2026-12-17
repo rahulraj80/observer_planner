@@ -12,6 +12,9 @@
 // session cookie before any route decision is made, so the reload-bounce no
 // longer happens for a user with a live cookie.
 
+import type { CreditsCard, CreditsGrant, CreditsUsage } from "./lib/creditsModel";
+import type { SignupDocument } from "./lib/signInModel";
+
 let csrfToken: string | null = null;
 let accountId: string | null = null;
 let authMode: AuthMode | null = null;
@@ -575,6 +578,12 @@ export interface AuthConfig {
   auth_mode: AuthMode;
   workos_browser_enabled: boolean;
   personal_plane?: PersonalPlaneState;
+  /** The documents a new account accepts, the list the sign-up start
+   * carries back, and whether sign-up signals are kept (signup.go). Absent
+   * on an older server. */
+  signup_documents?: SignupDocument[];
+  signup_accept?: string;
+  signup_signals?: boolean;
 }
 
 // ---- API functions --------------------------------------------------------
@@ -900,6 +909,31 @@ export async function downloadExport(exportId: string): Promise<void> {
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+
+/**
+ * signupAcceptanceNonce asks the server for the sign-up page's one-time
+ * acceptance nonce (POST /portal/auth/signup/acceptance). The server also
+ * sets it in an HttpOnly cookie; the start link carries it back as
+ * accept_nonce, and the server records the acceptance only when the two
+ * match. accept is the documents' list the page showed.
+ */
+export async function signupAcceptanceNonce(accept: string): Promise<string> {
+  const res = await fetch("/portal/auth/signup/acceptance", {
+    method: "POST",
+    credentials: "include",
+    cache: "no-store",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify({ accept }),
+  });
+  if (!res.ok) {
+    throw await parseError(res);
+  }
+  const body = (await res.json()) as { accept_nonce?: string };
+  if (!body.accept_nonce) {
+    throw new ApiError(res.status, "invalid_response", "the server sent no sign-up nonce");
+  }
+  return body.accept_nonce;
 }
 
 /**
@@ -1282,6 +1316,9 @@ export interface BillingView {
    * organization (after its move onto it): the plan lives there, so `plan` is
    * absent and the page reads the subscription's plan instead. */
   paid_through_personal_org?: boolean;
+  /** The deployment runs usage credits: only then does the page load
+   * /portal/api/credits. */
+  usage_credits?: boolean;
 }
 
 /** getBilling loads the account's plan + subscription status + checkout
@@ -1578,6 +1615,85 @@ export function createBillingPortalSession(): Promise<PortalSession> {
   return mutate<PortalSession>("/portal/api/billing/portal-session", "POST", {});
 }
 
+/** CreditsView is GET /portal/api/credits: the account's own usage-credits
+ * wallet (docs/credits-billing.md "Portal"). Money is integer cents. */
+export interface CreditsView {
+  wallet: string;
+  balanceCents: number;
+  creditLeftCents: number;
+  openUsageCents: number;
+  monthPaygCents: number;
+  capCents: number;
+  maxCapCents: number;
+  mayCreate: boolean;
+  code?: string;
+  reason?: string;
+  /** Why auto top-up is off (the card declined one); absent while it is
+   *  on. turnAutoTopUpOn, or a new card, turns it on again. */
+  autoTopUpOff?: string;
+  grants: CreditsGrant[];
+  usage: CreditsUsage[];
+  card: CreditsCard;
+  invoices: CreditsInvoice[];
+  provider: { provider: string; label: string; testMode: boolean; simulated: boolean };
+  grantRules: { kind: string; when: string; cents: number }[];
+}
+
+/** CreditsInvoice is one closed month. */
+export interface CreditsInvoice {
+  id: string;
+  period: string;
+  usageCents: number;
+  creditAppliedCents: number;
+  billedCents: number;
+  /** Past the spend cap, or with no card on file: written off, not billed.
+   * Older servers omit it. */
+  notBilledCents?: number;
+  status: string;
+}
+
+/** CreditsSession is POST /portal/api/credits/session's answer: where to
+ * finish a card or top-up (Paddle.js for a transaction, or the simulated
+ * page on a local service). */
+export interface CreditsSession {
+  session: string;
+  provider: string;
+  url: string;
+  testMode: boolean;
+  simulated: boolean;
+  paddle?: { transactionId: string; clientToken: string; environment: "sandbox" | "production" | string; scriptUrl: string };
+}
+
+/** getCredits loads the account's wallet, or null when the deployment has
+ * no usage credits (501 credits_not_configured). */
+export async function getCredits(): Promise<CreditsView | null> {
+  try {
+    return await getJSON<CreditsView>("/portal/api/credits");
+  } catch (err) {
+    if (err instanceof ApiError && err.code === "credits_not_configured") {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/** setCreditsCap sets the monthly pay-as-you-go cap (whole dollars, in
+ * cents) and returns the new view. */
+export function setCreditsCap(capCents: number): Promise<CreditsView> {
+  return mutate<CreditsView>("/portal/api/credits/cap", "PUT", { capCents });
+}
+
+/** turnAutoTopUpOn turns auto top-up on again after a declined one turned
+ * it off, and returns the new view. */
+export function turnAutoTopUpOn(): Promise<CreditsView> {
+  return mutate<CreditsView>("/portal/api/credits/auto-topup", "POST", {});
+}
+
+/** startCreditsSession opens a card (amount 0) or top-up session. */
+export function startCreditsSession(purpose: "card" | "topup", amountCents: number): Promise<CreditsSession> {
+  return mutate<CreditsSession>("/portal/api/credits/session", "POST", { purpose, amountCents });
+}
+
 /** createOrgBillingPortalSession opens an org's Paddle customer portal (its
  * billing owner only). */
 export function createOrgBillingPortalSession(id: string): Promise<PortalSession> {
@@ -1737,6 +1853,10 @@ export interface AccountDeletionPrecheck {
   /** memberships_removed: the teams the account leaves; their data stays
    * with the team. */
   memberships_removed: OrgRef[];
+  /** credits_final_cents: the usage-credits final charge the deletion sends
+   * now (the open month, charged to the card on file before it is
+   * removed). Absent when usage credits are not configured. */
+  credits_final_cents?: number;
 }
 
 /** getAccountDeletionPrecheck reads what blocks the account's deletion and
@@ -1944,10 +2064,21 @@ export interface ConnectRequestView {
   client?: string;
   client_version?: string;
   project_name?: string;
-  /** target_ready says whether the chosen dashboard is active yet (sdk_key
-   * only; a new personal dashboard is set up after the approval). */
+  /** target_ready says whether the chosen dashboard is active yet, for any
+   * approved request with a target. An older server sends it for an SDK key
+   * only. false with no target_state when an answer could not read the
+   * dashboard's state (a GET answers a 5xx instead, read again by the wait). */
   target_ready?: boolean;
+  /** target_state is the chosen dashboard's state, sent with target_ready:
+   * "provisioning" while it is being set up (a new personal dashboard is
+   * set up after the approval, and its address answers 404 until then),
+   * "active", or "unavailable" for anything else (suspended, on its way
+   * out, a parked create). */
+  target_state?: ConnectTargetState;
 }
+
+/** ConnectTargetState is a connect target's state (target_state). */
+export type ConnectTargetState = "provisioning" | "active" | "unavailable";
 
 /** ConnectMachine is one recent approval on the account home. */
 export interface ConnectMachine {
@@ -1956,8 +2087,12 @@ export interface ConnectMachine {
   os: string;
   approved_at: string;
   target: ConnectTarget | null;
-  /** open_url opens the dashboard the machine connected to (server-built). */
+  /** open_url opens the dashboard the machine connected to (server-built),
+   * sent once that dashboard is active. */
   open_url?: string;
+  /** target_state is that dashboard's state (absent with no dashboard, or
+   * when the server could not read it). */
+  target_state?: ConnectTargetState;
 }
 
 /** ConnectHome is GET /portal/api/connect/machines. */

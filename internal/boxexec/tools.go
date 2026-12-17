@@ -18,9 +18,9 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/toolresolve"
 )
 
-// PartBytes is the most one uploaded part carries: the SandHold client's own
-// batch limit is 64 MiB and the node's 100 MiB per file, so a larger file goes
-// in parts and is joined in the box.
+// PartBytes is the most one uploaded part carries: a wire client packs files in
+// batches of its own size and a node bounds one file, so a file over this goes in
+// parts and is joined in the box.
 const PartBytes = 48 << 20
 
 // Tool is one program (or data file) the daemon puts in the box: its bytes are
@@ -236,7 +236,7 @@ type Provider struct{ Label string }
 // Name is the isolation named on the run record.
 func (p Provider) Name() string {
 	if p.Label == "" {
-		return "sandhold_box"
+		return "remote_box"
 	}
 	return p.Label
 }

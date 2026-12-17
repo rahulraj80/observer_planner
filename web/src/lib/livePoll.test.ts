@@ -154,15 +154,10 @@ test("a failing read does not stop the poll, and stop() ends it and unsubscribes
   assert.equal(n, 2);
 });
 
-// The two cards must use the poller; they read once before (the bug).
-test("the Apps and Profiles cards poll through useLivePoll", () => {
-  for (const f of ["SandholdApps.tsx", "SandholdProfiles.tsx"]) {
-    const src = readFileSync(new URL(`../components/${f}`, import.meta.url), "utf8");
-    assert.match(src, /useLivePoll\(load, /, f);
-    assert.match(src, /if \(loadErr && !reply\)/, `${f} keeps the list when a refresh fails`);
-  }
-  const apps = readFileSync(new URL("../components/SandholdApps.tsx", import.meta.url), "utf8");
-  assert.match(apps, /busyRef\.current = busy/);
+// The Profiles card must use the poller; it read once before (the bug).
+test("the Profiles card polls through useLivePoll", () => {
   const profiles = readFileSync(new URL("../components/SandholdProfiles.tsx", import.meta.url), "utf8");
+  assert.match(profiles, /useLivePoll\(load, /);
+  assert.match(profiles, /if \(loadErr && !reply\)/, "keeps the list when a refresh fails");
   assert.match(profiles, /busy \|\| editing != null/);
 });

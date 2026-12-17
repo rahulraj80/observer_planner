@@ -1,4 +1,4 @@
-//go:build !sbo_omit_security && !sbo_omit_terminals_sandbox_sandhold && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
+//go:build !sbo_omit_security && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
 
 package main
 
@@ -20,16 +20,20 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/secengine"
 )
 
-// security_assess_box_dast.go is the pinned app scanner of the box assessment's
-// phase 3 (W2): where the program lives on this machine, how the pinned release
-// zip is checked and unpacked (by a person's command; Observer never downloads
-// it), the flags and the templates that go to the box, and how a match is read.
-// The templates are Observer's own small, plain GET checks (no payload, no form,
-// no credential), so nothing is fetched at scan time and the set is part of the
-// build: a template that is not in this file is not run.
+// security_assess_box_dast.go is the pinned app scanner of the box assessment: where
+// the program lives on this machine, how the pinned release zip is checked and
+// unpacked (from a zip a person names, or the pinned download a person starts:
+// security_assess_box_nuclei_get.go), the flags and the
+// templates that go to the box, and how a match is read. The templates are Observer's
+// own small, plain GET checks (no payload, no form, no credential), so nothing is
+// fetched at scan time and the set is part of the build: a template that is not in
+// this file is not run.
+//
+// Ported from the fork's security_assess_box_dast.go. The program is hashed with the
+// one file hasher (fileSHA256Of) and the pin is secengine's.
 
-// nucleiRecord is the install record beside the program: the pin it was
-// unpacked from and the program's own digest.
+// nucleiRecord is the install record beside the program: the pin it was unpacked from
+// and the program's own digest.
 type nucleiRecord struct {
 	Version       string `json:"version"`
 	ZipSHA256     string `json:"zip_sha256"`
@@ -51,9 +55,8 @@ type nucleiProgramFile struct {
 	Digest string
 }
 
-// nucleiProgram returns the installed program after re-checking it against the
-// record the install wrote and the pin the record names. The closed code says why
-// not.
+// nucleiProgram returns the installed program after re-checking it against the record
+// the install wrote and the pin the record names. The closed code says why not.
 func (w *boxWire) nucleiProgram() (nucleiProgramFile, string) {
 	dir, err := nucleiDir()
 	if err != nil {
@@ -72,7 +75,7 @@ func (w *boxWire) nucleiProgram() (nucleiProgramFile, string) {
 	if json.Unmarshal(b, &rec) != nil || rec.Version != secengine.NucleiVersion || rec.ZipSHA256 != secengine.NucleiZipSHA256 || len(rec.ProgramSHA256) != sha256.Size*2 {
 		return nucleiProgramFile{}, "driver_unverified"
 	}
-	sum, err := fileSHA256(prog)
+	sum, err := fileSHA256Of(prog)
 	if err != nil || sum != rec.ProgramSHA256 {
 		return nucleiProgramFile{}, "driver_unverified"
 	}
@@ -80,24 +83,23 @@ func (w *boxWire) nucleiProgram() (nucleiProgramFile, string) {
 }
 
 // nucleiAvail is the plan's word for the app scan.
-func (w *boxWire) nucleiAvail() dashapi.BoxEngine {
+func (w *boxWire) nucleiAvail() dashapi.BoxEngineFact {
 	if _, code := w.nucleiProgram(); code != "" {
-		why := "nuclei " + secengine.NucleiVersion + " is not installed on this machine (observer security assess box install-nuclei --zip FILE; the pinned release is " + secengine.NucleiURL() + ")."
+		why := "nuclei " + secengine.NucleiVersion + " is not installed on this machine. Install it here, or with observer security assess box install-nuclei."
 		if code == "driver_unverified" {
-			why = "The nuclei on this machine does not match the pinned release, so it is not sent to a box (install it again with observer security assess box install-nuclei)."
+			why = "The nuclei on this machine does not match the pinned release, so it is not sent to a box. Install it again here, or with observer security assess box install-nuclei."
 		}
-		return dashapi.BoxEngine{Code: code, Reason: why}
+		if blocked := w.nucleiBlocked(); blocked != "" {
+			why = "nuclei " + secengine.NucleiVersion + " is not installed on this machine. " + blocked
+		}
+		return dashapi.BoxEngineFact{Code: code, Reason: why, Install: dashapi.BoxInstallNuclei}
 	}
-	return dashapi.BoxEngine{Available: true}
+	return dashapi.BoxEngineFact{Available: true}
 }
 
-func nucleiFlags() []string { return secengine.NucleiFlags() }
-
-func nucleiVersion() string { return secengine.NucleiVersion }
-
-// installNuclei checks the zip a person supplies against the pinned digest and
-// size, extracts the one program, and writes the install record. Nothing is
-// written before the zip verifies.
+// installNuclei checks the zip a person supplies against the pinned digest and size,
+// extracts the one program, and writes the install record. Nothing is written before
+// the zip verifies.
 func installNuclei(zipPath string) (string, error) {
 	fi, err := os.Lstat(zipPath) //nolint:gosec // G703: false positive; the zip path the person typed on the command line, checked regular and against the pinned size and digest before anything is read
 	if err != nil {
@@ -112,6 +114,16 @@ func installNuclei(zipPath string) (string, error) {
 	data, err := os.ReadFile(zipPath) //nolint:gosec // G304: the path a person named, read once, size-checked above
 	if err != nil {
 		return "", err
+	}
+	return installNucleiBytes(data)
+}
+
+// installNucleiBytes checks the pinned release zip's bytes (from a person's file or
+// the pinned download) against the pinned size and digest, extracts the one program,
+// and writes the install record. Nothing is written before the zip verifies.
+func installNucleiBytes(data []byte) (string, error) {
+	if int64(len(data)) != secengine.NucleiZipBytes {
+		return "", fmt.Errorf("the zip is %d bytes; the pinned release %s is %d", len(data), secengine.NucleiAsset, secengine.NucleiZipBytes)
 	}
 	sum := sha256.Sum256(data)
 	if hex.EncodeToString(sum[:]) != secengine.NucleiZipSHA256 {
@@ -177,8 +189,8 @@ func nucleiMatch(line []byte) (dashapi.BoxFinding, bool) {
 	if json.Unmarshal(line, &m) != nil || m.TemplateID == "" || m.MatchedAt == "" {
 		return dashapi.BoxFinding{}, false
 	}
-	// Only Observer's own templates run, so only their ids are believed: a line for
-	// a template this build did not send is dropped.
+	// Only Observer's own templates run, so only their ids are believed: a line for a
+	// template this build did not send is dropped.
 	if _, ok := boxNucleiTemplates()[m.TemplateID+".yaml"]; !ok {
 		return dashapi.BoxFinding{}, false
 	}
@@ -197,8 +209,8 @@ func nucleiMatch(line []byte) (dashapi.BoxFinding, bool) {
 	return dashapi.BoxFinding{Step: "dast", Engine: "nuclei", RuleID: m.TemplateID, Level: level, Message: "The app answered an Observer check: " + m.TemplateID + ".", Path: p, Line: 0}, true
 }
 
-// boxNucleiTemplates are Observer's own templates: plain GETs, each with a
-// matcher on what the app sends back.
+// boxNucleiTemplates are Observer's own templates: plain GETs, each with a matcher on
+// what the app sends back.
 func boxNucleiTemplates() map[string][]byte {
 	return map[string][]byte{
 		"observer-exposed-git.yaml": []byte(nucleiTemplate("observer-exposed-git", "Exposed git metadata", "high", "/.git/HEAD",

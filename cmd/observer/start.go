@@ -108,6 +108,11 @@ func newStartCmd() *cobra.Command {
 			// opened the default ~/.observer DB).
 			setDaemonConfigPath(configPath)
 
+			// State lost while the daemon was not running: put it back from
+			// the copies before anything opens or creates a database
+			// (protect_start.go; [protect] backup and recover).
+			restoreLostStateAtStart(ctx, configPath, cmd.ErrOrStderr())
+
 			// Config schema auto-migration (daemon-only write owner):
 			// rewrite deprecated keys (renamed or removed config keys, see
 			// internal/config/migrate) in place before anything Loads the file, so
@@ -117,14 +122,8 @@ func newStartCmd() *cobra.Command {
 			// concurrent subprocesses and only the daemon should write.
 			// Fail-open: a migration error never blocks startup.
 			if migPath, perr := config.ResolveGlobalPath(configPath); perr == nil {
-				if mres, merr := config.MigrateFile(migPath); merr != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "WARN config auto-migrate failed for %s: %v (continuing)\n", migPath, merr)
-				} else if mres.Skipped {
-					fmt.Fprintf(cmd.ErrOrStderr(), "WARN config auto-migrate skipped %s: %s\n", migPath, mres.SkipReason)
-				} else if mres.Migrated {
-					fmt.Fprintf(cmd.ErrOrStderr(), "migrated config %s (schema %d → %d, %d change(s)); backup at %s.bak\n",
-						migPath, mres.FromVersion, mres.ToVersion, len(mres.Changes), migPath)
-				}
+				mres, merr := config.MigrateFile(migPath)
+				reportAutoMigrate(cmd.ErrOrStderr(), migPath, mres, merr)
 			}
 
 			// Review C156-04 (T-354): a managed node that enrolled before a
@@ -149,6 +148,10 @@ func newStartCmd() *cobra.Command {
 			// plain-language lines and warnings; the full log goes to
 			// daemon.log (consolelog.go). Installed before any logger below
 			// is built.
+			// The cap on one repeating log line ([protect]
+			// log_repeats_per_minute, logbudget_wire.go). Installed first so
+			// every logger built below, the split one included, is under it.
+			installLogBudget(cfgForLock.Protect.LogRepeatsPerMinute)
 			consoleLogPath := ""
 			if lockErr == nil {
 				consoleLogPath = installStartConsoleLog(cfgForLock.Observer.LogLevel, cfgForLock.Observer.DBPath)
@@ -202,6 +205,9 @@ func newStartCmd() *cobra.Command {
 			}
 			stopWatchdog := daemonShutdownWatchdog(stopTracker, cmd.ErrOrStderr(), shutdownStackDir(stopDBPath))
 			defer stopWatchdog.Disarm()
+			// The SDK sandbox facility's graceful stop keeps inside what is
+			// left of this window (sdkStopBudget).
+			setSDKSandboxStopClock(func() time.Duration { return daemonShutdownBound - stopWatchdog.Elapsed() })
 			startupHandoff()
 			go func() {
 				<-ctx.Done()
@@ -254,6 +260,13 @@ func newStartCmd() *cobra.Command {
 								"via `observer init` so they run in this daemon's context.\n",
 							sib.Path, sib.Origin, cfgForLock.Observer.DBPath)
 					}
+				}
+
+				// Notes a build-tagged piece adds (a hosted box from an
+				// earlier run that still holds its agent, offered for a
+				// re-attach).
+				for _, note := range startNotes {
+					note(cmd.ErrOrStderr())
 				}
 
 				// DI-07: [terminal.launch].allowed_tools and
@@ -901,15 +914,17 @@ func newStartCmd() *cobra.Command {
 			// never block the daemon).
 			var telemetryCollector *telemetry.Collector
 			if lockErr == nil {
+				// Baseline is on by default everywhere (2026-12-14 ruling,
+				// fork delta); the one-time notice (TEL-S1) is shown now
+				// when this daemon runs on a terminal, and never holds the
+				// first batch back (2026-12-15 ruling).
+				offerTelemetryNotice(configPath, cmd.OutOrStdout(), slog.Default())
 				tc, telCleanup, telEnabled, terr := buildTelemetryCollector(ctx, configPath)
 				if terr != nil {
-					fmt.Fprintf(cmd.ErrOrStderr(), "telemetry collector disabled: init failed: %v\n", terr)
+					fmt.Fprintf(cmd.ErrOrStderr(), "telemetry collector disabled, init failed: %v\n", terr)
 				} else if telEnabled {
 					telemetryCollector = tc
 					defer telCleanup()
-					// Step 5.7: baseline is on by default; say so once,
-					// before the first batch (which waits ~15 min).
-					showTelemetryNoticeOnce(configPath, cmd.OutOrStdout(), slog.Default())
 				}
 			}
 
@@ -980,6 +995,7 @@ func newStartCmd() *cobra.Command {
 					return err
 				}
 				defer surfaces.close()
+				surfaces.noteComponents(comps)
 				// The sandbox posture aggregate (sandbox plan v2 section 8.4):
 				// the org push composes it only while the Sandboxes and VMs
 				// module is active and a prober exists.
@@ -1096,7 +1112,7 @@ func newStartCmd() *cobra.Command {
 				// instance the proxy enforces. The obs routes ride the
 				// hot-enable gate (obs_wire_apps.go): every pattern is
 				// registered now, served once AI Apps is on.
-				opts.ExtraRoutes = append(apps.gatedRoutes(obsDashboardRoutes(ctx, cfg, configPath, database, admissionHandle, slog.Default())), append(append(hostedDashboardRoutes(configPath, surfaces.launchCaller), gatesSandboxDashboardRoutes(configPath)...), append(sandholdDashboardRoutes(configPath, surfaces.launchCaller), sdkSandboxRoutes(configPath, surfaces.launchCaller)...)...)...)
+				opts.ExtraRoutes = append(apps.gatedRoutes(obsDashboardRoutes(ctx, cfg, configPath, database, admissionHandle, slog.Default())), append(append(hostedDashboardRoutes(configPath, surfaces.launchCaller), sandholdDashboardRoutes(configPath, surfaces.launchCaller)...), append(gatesSandboxDashboardRoutes(configPath), sdkSandboxRoutes(ctx, configPath, surfaces.launchCaller)...)...)...)
 				// Usage telemetry card: switch, tier and linked machines
 				// (telemetry_dashboard.go).
 				opts.ExtraRoutes = append(opts.ExtraRoutes, telemetryDashboardRoutes(surfaces.launchCaller)...)
@@ -1136,6 +1152,12 @@ func newStartCmd() *cobra.Command {
 				// handed over (proxy_handover.go).
 				opts.RestartHandover = daemonHandoverReport
 				opts.LiveSandboxRuns = startLiveRuns(configPath, cancel, surfaces.mgr, database)
+				// A store recovery's in-place restart waits for the dashboard
+				// terminals it would end (protect_wire.go).
+				if mgr := surfaces.mgr; mgr != nil {
+					live := mgr.LiveCount
+					storeRecoveryLiveTerminals.Store(&live)
+				}
 				// In-place binary update (enterprise-update-management plan
 				// §3.7/§3.10). The seam runs the drain and the
 				// fork-exec-and-watch handshake IN THIS PROCESS, because they are
@@ -1288,6 +1310,7 @@ func newStartCmd() *cobra.Command {
 					return err
 				}
 				defer surfaces.close()
+				surfaces.noteComponents(comps)
 				// Same governance identity loader as the dashboard branch:
 				// even with no dashboard to govern, the node must still
 				// report a truthful node.governance effective-state row.
@@ -1453,6 +1476,35 @@ func newStartCmd() *cobra.Command {
 			}
 			// A sandboxed run's projected transcripts (lane SBX-P3C, G27).
 			setSandboxProjectionWatcher(w.AddProjectionRoot)
+			// Store health (storehealth_wire.go): the probe that notices the
+			// database or its directory vanishing under the daemon, and the
+			// watcher's gate on it. Installed before Watch so the first file
+			// is already behind the gate.
+			// [protect] monitor = false turns the probe off: nothing is then
+			// watched or parked, as before this existed.
+			if cfgForLock.Protect.Monitor {
+				w.SetStoreGate(watcherStoreGate())
+				ng.Go("store-health", func() error {
+					storeHealthLoop(gctx, configPath, daemonRestartFunc(configPath, cancel))
+					return nil
+				})
+			}
+			// [protect] monitor: the daemon's watch on its own CPU, memory and
+			// disk use (footprint_wire.go).
+			if cfgForLock.Protect.Monitor {
+				ng.Go("footprint", func() error {
+					footprintLoop(gctx, configPath, daemonRestartFunc(configPath, cancel))
+					return nil
+				})
+			}
+			// [protect] backup: copies of the small critical files, outside
+			// the state directory (protect_wire.go).
+			if cfgForLock.Protect.Backup {
+				ng.Go("protect-backup", func() error {
+					protectBackupLoop(gctx, configPath)
+					return nil
+				})
+			}
 			ng.Go("watcher", func() error {
 				if err := w.Watch(gctx); err != nil && !errors.Is(err, context.Canceled) {
 					return fmt.Errorf("watcher: %w", err)
@@ -2468,6 +2520,10 @@ func newStartCmd() *cobra.Command {
 				return runNodeIntervention(gctx, configPath, w)
 			})
 			waitErr := g.Wait()
+			// The SDK sandbox facility's graceful stop began at the signal
+			// (its held boxes are deleted, each bounded); wait for it, or run
+			// it now when a component failure ended the daemon instead.
+			runSDKSandboxStops()
 			// Every component has returned: checkpoint the WAL once on the
 			// daemon's own handle, then the deferred cleanups run (T-553).
 			stopTracker.SetStage(shutdown.StageCheckpoint)
@@ -3194,3 +3250,10 @@ func allowedNotWatchedWarning(unwatched []string, enabledLen, defaultLen int) st
 		len(unwatched), enabledLen, defaultLen, strings.Join(unwatched, ", "),
 	)
 }
+
+// startNotes are lines `observer start` prints as it starts, each added by a
+// build-tagged piece from its init (a piece absent from a build adds none).
+// A piece may also clear there what the previous daemon left for its own
+// stop, printing nothing (the hosted stop mark,
+// terminal_sandbox_hosted_stopwindow_linux.go).
+var startNotes []func(w io.Writer)

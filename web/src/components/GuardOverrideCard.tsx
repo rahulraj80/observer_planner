@@ -4,7 +4,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { DataTable } from "@/components/DataTable";
 import { ChartShell, Pill, Tooltip } from "@/components/primitives";
 import { useApi } from "@/lib/useApi";
-import { fetchJSON, apiReason } from "@/lib/api";
+import { fetchJSON, apiReason, localConfirmHeaders } from "@/lib/api";
 import { fmtDateTime, fmtShortId } from "@/lib/format";
 
 // Org-granted override, node-dashboard surface (Track B of the org
@@ -144,7 +144,7 @@ export function GuardOverrideCard() {
     try {
       await fetchJSON("/api/guard/approvals", undefined, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: await localConfirmHeaders(),
         body: JSON.stringify({
           rule_id: ev.rule_id,
           scope: "session",

@@ -10,19 +10,20 @@ import (
 	"strings"
 	"time"
 
+	"github.com/marmutapp/superbased-observer/internal/sandboxremote"
 	"github.com/marmutapp/superbased-observer/internal/sandboxremote/sandhold"
 )
 
 // sandbox_sandhold_connect.go is the one implementation of connecting this
 // machine to a SandHold node by the node's browser sign-in (RFC 8628 device
-// flow, SandHold note 42). Two callers share it: `observer sandbox connect`
+// flow). Two callers share it: `observer sandbox connect`
 // (runSandholdConnect, which prints) and the dashboard's Connect button
-// (sandbox_sandhold_connect_routes.go, which runs it in the daemon and shows
-// the code on the SandHold card). Both pick the node the same way
-// (sandholdConnectNode), read the node's free offer the same way
-// (sandholdNodeOffer), and keep what an approval gives the same way
+// (sandbox_sandhold_routes.go, which runs it in the daemon and shows the
+// code on the SandHold card). Both pick the node the same way
+// (sandholdConnectNode) and keep what an approval gives the same way
 // (sandholdSignInKeep): the key in the keystore, the connection record
-// beside it, the old key revoked.
+// beside it, the old key revoked. There is no default node: the person
+// names theirs (or SANDHOLD_URL, or the saved connection's).
 
 // sandholdKept is what one approved sign-in set up on this machine.
 type sandholdKept struct {
@@ -111,13 +112,24 @@ func sandholdKeepGrant(ctx context.Context, deps sandholdDeps, node string, g sa
 		// the host-kernel tiers or an open network.
 		conn.Offers, conn.Starter = sandhold.OffersWithin(targets, limits), limits
 	} else {
-		conn.TargetsError = sandhold.PlainLine(terr.Error())
+		conn.TargetsError = sandhold.PlainLine(sandboxremote.Redact(terr.Error(), []string{g.Key}))
 		k.targetsFailed = true
 	}
-	if plan, err := c.Offer(ctx); err == nil && plan != nil {
-		plan.CheckedAt = deps.now().UTC()
-		conn.Plan = plan
+	// Where the account stands (GET /v1/offer), shown in usage-credits
+	// words; a node without it, or a failed read, leaves no plan. Scrubbed
+	// of the key before it is kept: the connection record never holds the
+	// key, and a node that echoes it is dropped rather than kept (round 3,
+	// S-2).
+	if p, err := c.Offer(ctx); err == nil && p != nil {
+		if p = sandholdScrubPlan(p, []string{g.Key}); p != nil {
+			p.CheckedAt = deps.now().UTC()
+			conn.Plan = p
+		}
 	}
+	// Every node-sent word is scrubbed of the new key before the record is
+	// written: the place route reads no keychain to scrub it later (round
+	// 4, item 2).
+	sandholdScrubRecord(&conn, []string{g.Key})
 	if err := sandholdSaveConnection(deps.observerDir, conn); err != nil {
 		return sandholdKept{}, fmt.Errorf("the key is kept, but the connection record could not be written: %w", err)
 	}
@@ -173,12 +185,6 @@ func runSandholdConnectWith(ctx context.Context, w io.Writer, deps sandholdDeps,
 	if defaulted {
 		fmt.Fprintf(out, "No node given: connecting to SandHold at %s (another node: observer sandbox connect <node-url>).\n", node)
 	}
-	if lines := sandholdNodeOffer(ctx, node); len(lines) > 0 {
-		for _, l := range lines {
-			fmt.Fprintln(out, l)
-		}
-		fmt.Fprintln(out)
-	}
 	shown := func(s sandhold.Start, sameNode bool) {
 		fmt.Fprintf(out, "To connect, approve this machine in your browser:\n\n  %s\n\nCode: %s   (the page must show this same code)\n\n", s.Page(), sandhold.PlainLine(s.UserCode))
 		switch {
@@ -219,9 +225,10 @@ func sandholdCodeMinutes(s sandhold.Start) int {
 
 // sandholdConnectTarget picks the node `observer sandbox connect` signs in
 // to: the one named, else SANDHOLD_URL, else the saved connection's node,
-// else the default node (defaulted is then true).
+// else the default node (defaulted is then true; this fork: upstream has no
+// default node).
 func sandholdConnectTarget(deps sandholdDeps, raw string, saved *sandhold.Credential) (string, bool) {
-	if raw == "" && deps.lookupEnv != nil {
+	if strings.TrimSpace(raw) == "" && deps.lookupEnv != nil {
 		raw, _ = deps.lookupEnv(sandhold.EnvURL)
 	}
 	fromSaved := false
@@ -246,8 +253,8 @@ func sandholdConnectTarget(deps sandholdDeps, raw string, saved *sandhold.Creden
 }
 
 // sandholdPrintConnected prints what `observer sandbox connect` set up:
-// who the key belongs to, where it is kept, the plan and the isolation
-// the node offers.
+// who the key belongs to, where it is kept and the isolation the node
+// offers.
 func sandholdPrintConnected(out io.Writer, node, where string, conn sandhold.Connection, expires time.Time, whoErr error, targetsFailed bool) {
 	fmt.Fprintf(out, "\nConnected to %s", node)
 	if who, in := conn.Who(); who != "" {
@@ -266,18 +273,6 @@ func sandholdPrintConnected(out io.Writer, node, where string, conn sandhold.Con
 	if whoErr != nil {
 		fmt.Fprintf(out, "  Note: the node did not say who the key belongs to (%s).\n", sandhold.PlainLine(whoErr.Error()))
 	}
-	if conn.Plan != nil {
-		fmt.Fprintf(out, "  Plan: %s\n", conn.Plan.Summary)
-		if l := conn.Plan.CardLine(); l != "" {
-			fmt.Fprintf(out, "  %s\n", l)
-		}
-		if l := conn.Plan.LimitsLine(); l != "" {
-			fmt.Fprintf(out, "  %s\n", l)
-		}
-		if l := conn.Plan.ExpectLine(); l != "" {
-			fmt.Fprintf(out, "  What to expect: %s\n", l)
-		}
-	}
 	fmt.Fprintln(out)
 	switch {
 	case targetsFailed:
@@ -293,36 +288,24 @@ func sandholdPrintConnected(out io.Writer, node, where string, conn sandhold.Con
 			fmt.Fprintf(out, "  (Your account's Starter limits: %s or stronger, and an allow list of package sources and model APIs, never the whole internet.)\n", sandhold.TierTitle(conn.Starter.Isolation))
 		}
 	}
+	sandholdPrintPlan(out, conn.Plan)
 	fmt.Fprintln(out, "\nThe node appears in Observer's sandbox backends as \"sandhold\" (observer sandbox status --backend sandhold).")
-	fmt.Fprintln(out, "Next: Use SandHold on Terminals > Sandboxes (or `observer sandbox use sandhold`) makes New Terminal start on it. Before its first run from a project, New Terminal shows what a run sends to the node and asks you to agree (`observer sandbox hosted consent sandhold --workspace <project folder>` does the same here).")
+	fmt.Fprintln(out, "Next: Use SandHold on Terminals > Settings > Sandboxes (or `observer sandbox use sandhold`) makes New Terminal start on it. Before its first run from a project, New Terminal shows what a run sends to the node and asks you to agree (`observer sandbox hosted consent sandhold --workspace <project folder>` does the same here).")
 }
 
-// sandholdNodeOffer is the node's free offer, in its words, as the
-// lines shown before the browser step (best effort: a node without
-// self-serve sign-up, or one that does not answer quickly, gives none).
-func sandholdNodeOffer(ctx context.Context, node string) []string {
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	info, err := sandhold.NewClient(node, "").Signup(cctx)
-	if err != nil || info == nil || !info.SelfServe {
-		return nil
+// sandholdPrintPlan prints where the account stands in usage-credits words
+// (single billing: never SandHold's prices, card check or billing page);
+// nothing for an account without a plan.
+func sandholdPrintPlan(out io.Writer, p *sandhold.Plan) {
+	if p == nil {
+		return
 	}
-	var lines []string
-	if l := info.Offer.Line(); l != "" {
-		lines = append(lines, "New to SandHold? "+l)
-		if e := info.Offer.Expect; e != "" {
-			lines = append(lines, "What to expect: "+sandhold.PlainLine(e))
+	fmt.Fprintf(out, "\nCredits: %s\n", p.ChargesLine())
+	for _, l := range []string{p.GrantLine(), p.LimitsLine(), p.CardLine()} {
+		if l = sandhold.PlainLine(l); l != "" {
+			fmt.Fprintf(out, "  %s\n", l)
 		}
 	}
-	switch {
-	case info.SignupClosed && info.InviteAccepted:
-		lines = append(lines, "This node takes new accounts by invitation for now: with an invite code, create your account on the page that opens; with an account, just sign in.")
-	case info.SignupClosed:
-		lines = append(lines, "This node is not taking new accounts right now; with an account, just sign in.")
-	default:
-		lines = append(lines, "On the page that opens, create your account "+info.CreateAccountWords()+" (or sign in) and this machine is connected in the same step.")
-	}
-	return lines
 }
 
 // sandholdConnectOneStep is connect's one-step sign-up: done is false when
@@ -333,6 +316,18 @@ func sandholdConnectOneStep(ctx context.Context, out io.Writer, deps sandholdDep
 	switch {
 	case !acct.Needed:
 		return false, nil
+	case acct.Org:
+		// The org delivered its SandHold node: connect through the org (no
+		// account, no Terms, no key kept), the same step as Use SandHold.
+		for _, l := range acct.Lines {
+			fmt.Fprintln(out, l)
+		}
+		k, err := sandholdUseConnectOrg(ctx, deps, acct.Node)
+		if err != nil {
+			return true, fmt.Errorf("sandbox connect: %w", err)
+		}
+		fmt.Fprintln(out, sandholdUseResult{Kept: &k, Org: true}.connectedLine())
+		return true, nil
 	case acct.Browser:
 		fmt.Fprintf(out, "%s has no one-step sign-up yet: using its browser sign-in.\n", acct.Node)
 		return false, nil

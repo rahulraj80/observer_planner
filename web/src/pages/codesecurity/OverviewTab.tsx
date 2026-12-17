@@ -18,7 +18,6 @@ import { problemCounts, scannerProblems, type ScannerProblem, type ScannerProble
 import { coverageSummary, hasCoverage, reasonGroups } from "@/lib/secCoverage";
 import type { CodeSecurityTab } from "@/lib/nodePageTabs";
 import { toneOf } from "@shared/lib/tone";
-import { BoxAssessCard } from "@/components/secassess/BoxAssessCard";
 import { SecAssessCard } from "@/components/secassess/SecAssessCard";
 import { FrameworkReportCard } from "./FrameworkReportCard";
 import { NamedLoading } from "./NamedLoading";
@@ -414,8 +413,6 @@ export function OverviewTab({
         </Card>
 
         <SecAssessCard projects={projects} />
-
-        <BoxAssessCard projects={projects} />
 
         <FrameworkReportCard />
       </div>

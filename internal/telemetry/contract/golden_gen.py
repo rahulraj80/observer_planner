@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """gen_contract.py — emit the golden artifacts for verify-telemetry-contract.
 
-Writes (into contract/golden/):
+Writes (into internal/telemetry/contract/golden/):
   contract.json                  machine-readable contract description
                                  (version, vocabularies, event matrix, tiers)
   sample_batch.json.gz           one valid §D3 envelope (gzip JSON)
   sample_batch_invalid.json.gz   schema-violating envelope (unknown event
                                  name) for quarantine-path tests
 
-verify-telemetry-contract (Makefile target) regenerates these into a temp
-dir and diffs against the committed copies — any contract drift fails the
-gate in this repo, and the observer repo mirrors the same artifacts from its
-internal/telemetry contract copy.
+verify-telemetry-contract (Makefile) regenerates these into a temp dir and
+diffs against the committed copies — any contract drift fails the gate in
+this repo. The artifacts are BYTE-IDENTICAL to the server repo's
+(observer_reporter contract/golden/): this generator is a faithful port of
+observer_reporter/tools/gen_contract.py and must be kept in lockstep with it
+(any drift shows up as a verify-telemetry-contract failure in either repo).
 """
 from __future__ import annotations
 
@@ -23,7 +25,16 @@ import sys
 import tempfile
 from pathlib import Path
 
-CONTRACT_VERSION = "1.3.0"
+CONTRACT_VERSION = "1.4.0"
+# 1.4.0: counter fields are integers in [0, MAX_COUNTER] (COUNTERS).
+MAX_COUNTER = 1_000_000_000_000
+COUNTERS = {
+    "tool_use": ["count"],
+    "token_use": ["cache_read", "tokens_in", "tokens_out"],
+    "session_end": ["duration_ms"],
+    "batch_meta": ["dropped_count", "retry_count"],
+    "prompt_cycle": ["end_to_end_duration_ms", "input_size", "output_size"],
+}
 ENVELOPE_VERSION = "v1"
 SCHEMA_VERSION = "2026-09-14T00:00:00Z"
 
@@ -109,14 +120,13 @@ TIERS = {
 
 
 def deep_disclosure_digest() -> str:
-    """sha256 of the canonical deep-tier disclosure text, extracted from
-    contract/contract.go — single source of truth; regenerating after any
-    wording change updates the golden, and both repos' tests pin their Go
-    DeepDisclosureDigest() against this value."""
-    src = (Path(__file__).resolve().parent.parent / "contract" / "contract.go").read_text()
+    """sha256 of the canonical deep-tier disclosure text, extracted from this
+    repo's contract.go — same value the server's gen_contract.py embeds; the
+    two goldens must stay byte-identical."""
+    src = (Path(__file__).resolve().parent / "contract.go").read_text()
     m = re.search(r"const DeepDisclosure = `(.*?)`", src, re.S)
     if not m:
-        raise SystemExit("DeepDisclosure constant not found in contract/contract.go")
+        raise SystemExit("DeepDisclosure constant not found in contract.go")
     return hashlib.sha256(m.group(1).encode()).hexdigest()
 
 
@@ -166,10 +176,11 @@ def sample_invalid() -> dict:
 
 
 def main() -> int:
-    out = Path(sys.argv[1] if len(sys.argv) > 1 else "contract/golden")
+    out = Path(sys.argv[1] if len(sys.argv) > 1 else "internal/telemetry/contract/golden")
     doc = {"contract_version": CONTRACT_VERSION, "envelope_version": ENVELOPE_VERSION,
            "schema_version": SCHEMA_VERSION,
            "max_uncompressed_bytes": 1 << 20, "max_argv_len": 120,
+           "max_counter": MAX_COUNTER, "counters": COUNTERS,
            "deep_disclosure_digest": deep_disclosure_digest(),
            "vocabularies": VOCABS, "events": EVENTS, "tiers": TIERS,
            "fields": FIELDS, "ident_pattern": IDENT_PATTERN,

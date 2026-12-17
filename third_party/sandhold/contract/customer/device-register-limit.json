@@ -1,0 +1,23 @@
+{
+  "name": "device-register-limit",
+  "about": "A new account beyond what the node takes from one network in a day (or in all): signup_limit, 429 with Retry-After; device and passkey sign-ups count together.",
+  "method": "POST",
+  "path": "/v1/device/register",
+  "request": {
+    "accept": {
+      "dpa": "<day>-draft",
+      "terms": "<day>-draft"
+    },
+    "client_id": "Observer on laptop",
+    "nonce": "Y29udHJhY3Qtbm9uY2UtMDctMDAwMA",
+    "public_key": "iC0Oo7KGTnpYfz5pjOpEWZmDEuZV4F-l6LURnYuqyM0",
+    "signature": "<signature>",
+    "timestamp": "<time>"
+  },
+  "status": 429,
+  "response": {
+    "error": "signup_limit",
+    "error_description": "2 accounts were already made from your network today, the most this node allows",
+    "fix": "sign in with a browser to an account you already have (the device sign-in), or try again after Retry-After"
+  }
+}

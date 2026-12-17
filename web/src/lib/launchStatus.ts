@@ -119,6 +119,26 @@ export function closeReapsSession(token: string, pendingToken: string | undefine
   return !(status === "open" || status === "connecting" || status === "reconnecting");
 }
 
+// CloseWords are what a dock pill's close button says (S4, v1.49.1 round 2):
+// its tooltip and label, whether a click arms first, and the armed note.
+export type CloseWords = { tip: string; confirm: boolean; note?: string };
+
+// closeWords picks a pill's close words. A guided install still running that
+// the dialog waits on is only hidden (closeReapsSession), so its button says
+// the install keeps running in the background and needs no "Stop?" arming;
+// any other live pill ends its process, and says so.
+export function closeWords(tool: string, status: Status | undefined, hideOnly: boolean): CloseWords {
+  if (hideOnly) {
+    return { tip: "Hide: the install keeps running in the background, and New Terminal comes back when it ends", confirm: false };
+  }
+  const st = status ?? "connecting";
+  return {
+    tip: st === "open" ? "Stop the running process and close" : "Close",
+    confirm: st === "open" || st === "connecting",
+    note: `Ends the running ${tool} process.`,
+  };
+}
+
 // foldAgentExits makes a dock tile follow its run's end at once (R-183):
 // the daemon's status stream reports a run "exited" (trusted, from the
 // process itself) as soon as the child ends, while the tile's own socket

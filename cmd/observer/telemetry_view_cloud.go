@@ -1,9 +1,8 @@
-//go:build !sbo_omit_cloud_intelligence
-
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -14,8 +13,14 @@ import (
 // telemetry_view_cloud.go is the network half of view tokens
 // (telemetry_view.go), over the cloud telemetry lane. Making, listing and
 // revoking a token are the person's own actions on their own data (the
-// lane's Own* calls): they work with usage telemetry off, like
-// `observer telemetry data` and `delete`.
+// lane's Own* calls). They need usage telemetry on (telemetryViewPrecheck,
+// TEL-1): a view token shows what this machine sends, and asking for one
+// with telemetry off would create the server record the person refused.
+
+// errTelemetryViewNothingYet: the server holds no usage for this machine yet,
+// so there is nothing for a view token to show. Asking never creates the
+// record (N1); the first batch the sender uploads does.
+var errTelemetryViewNothingYet = errors.New("the telemetry server holds no usage for this machine yet; make a view token after Observer has sent its first batch (about 15 minutes after telemetry starts)")
 
 // telemetryViewLane opens the lane after the local check and confirms the
 // server serves view tokens (its config lists "view").
@@ -25,7 +30,9 @@ func telemetryViewLane(ctx context.Context, cfg config.Config) (*cloudgateway.Te
 		st.Reason = r
 		return nil, st, errTelemetryViewUnavailable
 	}
-	lane, err := ownTelemetryLane(cfg)
+	// With no registration of its own yet, the support check below reads only
+	// the server's config, and each action answers locally (M4).
+	lane, err := telemetrySupportLane(cfg)
 	if err != nil {
 		return nil, st, err
 	}
@@ -65,10 +72,18 @@ func telemetryViewList(parent context.Context, cfg config.Config) (telemetryView
 	if err != nil {
 		return st, err
 	}
+	if !telemetryCloudRegistered(cfg) {
+		return st, nil // nothing held, so no tokens; nothing asked (M4)
+	}
 	list, err := lane.OwnViewTokens(ctx)
+	if errors.Is(err, cloudgateway.ErrTelemetryNotRegistered) {
+		clearTelemetryCloudRegistered(cfg) // nothing held, so no tokens (N1)
+		return st, nil
+	}
 	if err != nil {
 		return st, fmt.Errorf("list view tokens: %w", err)
 	}
+	markTelemetryCloudRegistered(cfg, time.Now())
 	return fillTelemetryViewState(cfg, st, list), nil
 }
 
@@ -82,13 +97,21 @@ func telemetryViewCreate(parent context.Context, cfg config.Config, scope string
 	if err != nil {
 		return telemetryViewMinted{telemetryViewState: st}, err
 	}
+	if !telemetryCloudRegistered(cfg) {
+		return telemetryViewMinted{telemetryViewState: st}, errTelemetryViewNothingYet
+	}
 	m, err := lane.OwnViewTokenCreate(ctx, scope, ttl)
 	if err != nil {
+		if errors.Is(err, cloudgateway.ErrTelemetryNotRegistered) {
+			clearTelemetryCloudRegistered(cfg)
+			return telemetryViewMinted{telemetryViewState: st}, errTelemetryViewNothingYet
+		}
 		if status, code, ok := cloudgateway.TelemetryErrorCode(err); ok && status == 409 && code == "too_many_view_tokens" {
 			return telemetryViewMinted{telemetryViewState: st}, fmt.Errorf("this machine already has 10 live view tokens; revoke one first (observer telemetry view-token ls, then revoke <id>)")
 		}
 		return telemetryViewMinted{telemetryViewState: st}, fmt.Errorf("make a view token: %w", err)
 	}
+	markTelemetryCloudRegistered(cfg, time.Now())
 	if m.ViewPath != "" {
 		st.WebURL = telemetryViewWebURL(cfg, m.ViewPath)
 	}
@@ -107,7 +130,19 @@ func telemetryViewRevoke(parent context.Context, cfg config.Config, id string) (
 	if err != nil {
 		return st, 0, err
 	}
-	n, err := lane.OwnViewTokenRevoke(ctx, id)
+	var n int
+	if telemetryCloudRegistered(cfg) {
+		n, err = lane.OwnViewTokenRevoke(ctx, id)
+	} else {
+		err = cloudgateway.ErrTelemetryNotRegistered // nothing asked (M4)
+	}
+	if errors.Is(err, cloudgateway.ErrTelemetryNotRegistered) {
+		clearTelemetryCloudRegistered(cfg) // nothing held, so no tokens
+		if id == "" {
+			return st, 0, nil
+		}
+		return st, 0, fmt.Errorf("no view token %s on this machine (observer telemetry view-token ls lists them)", id)
+	}
 	if err != nil {
 		if status, _, ok := cloudgateway.TelemetryErrorCode(err); ok && status == 404 {
 			return st, 0, fmt.Errorf("no view token %s on this machine (observer telemetry view-token ls lists them)", id)

@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
-	"time"
 
 	"github.com/marmutapp/superbased-observer/internal/agentconfig"
 	"github.com/marmutapp/superbased-observer/internal/artifactstate"
@@ -189,6 +188,10 @@ type Options struct {
 	// held there, never started. Nil refuses such a launch (it cannot be
 	// held, and it may not run unconfirmed).
 	PendingLaunches PendingLaunches
+	// OpenBrowser opens a URL in the person's default browser (the
+	// Approvals page's "Open in my browser", approvals plan 3.4). Nil
+	// answers that the daemon cannot open one, with the command to run.
+	OpenBrowser func(url string)
 	// MonthlyBudgetUSD surfaces on the Analysis tab as a spend-budget
 	// progress tile. Zero hides the budget readout. Sourced from
 	// `intelligence.monthly_budget_usd` in config.toml.
@@ -197,12 +200,6 @@ type Options struct {
 	// Settings page's GET /api/config + PUT /api/config/pricing
 	// endpoints. Empty disables the Settings save path (read-only).
 	ConfigPath string
-	// AggregateShareStatus reads the community aggregate-sharing switch and
-	// its consent receipt for the You page. It is filled by cmd/observer only
-	// in a build that carries the egress.aggregate-share component, so the
-	// dashboard never imports that component's packages; nil means the
-	// component is not in this build.
-	AggregateShareStatus func(ctx context.Context) (AggregateShareStatus, error)
 	// RecognizesSessionFile, when non-nil, filters parse_cursors rows
 	// in /api/health/watcher: paths NOT recognised by any current
 	// adapter are tagged orphan_unmatched and excluded from the
@@ -433,6 +430,12 @@ type Options struct {
 	// pattern mirrors BuildHandoff: the dashboard never imports
 	// internal/termsession.
 	LaunchManager LaunchManager
+	// LaunchOff says why LaunchManager is nil when the process built (or
+	// tried to build) the terminal stack: the launch switch is off, the
+	// terminals component is not selected or not in this build, or the
+	// platform has no PTY. The zero value says nothing is known, and the
+	// refusals then name the daemon's dashboard (v1.49.2 S2).
+	LaunchOff LaunchOff
 	// TerminalStatus, when non-nil, backs the F4 agent-status surface
 	// (GET /api/terminal/<handle>/status + GET /ws/terminal/status). Nil is the
 	// honest disabled state (503 / the WS closes).
@@ -640,12 +643,6 @@ type Options struct {
 	// probe; nil (the default) is the honest disabled state, matching the
 	// LaunchManager/BuildHandoff seam pattern (CLAUDE.md #2).
 	SandboxProber SandboxProber
-	// SandboxBoxWords, when non-nil, reports what the node said it made for
-	// a sandboxed run's box (BoxWords), for GET /api/terminal/sandbox/runs:
-	// backend is the run's outermost backend and running whether the run is
-	// still open. ok=false: the backend reports no such words. Nil (the
-	// default) leaves every run with Observer's own recorded words.
-	SandboxBoxWords func(runID, backend string, running bool) (BoxWords, bool)
 	// SandboxSetup, when non-nil, backs the sandbox setup routes
 	// (/api/terminal/sandbox/setup..., sandbox installation lifecycle plan
 	// section 3.6) and the CLI's `observer sandbox setup`. Nil means the
@@ -885,10 +882,11 @@ type Options struct {
 	// cannot run an LLM red team".
 	LLMRT *LLMRT
 
-	// Box, when non-nil, is the box assessment's seam (W2, internal/dashapi/box.go):
-	// the facts a plan needs and the one function that runs an assessment in
-	// hosted SandHold boxes. Injected by cmd/observer/security_assess_box_wire.go.
-	// Nil reads as "this machine cannot run a box assessment".
+	// Box, when non-nil, is the box assessment's seam (internal/dashapi/box.go): the
+	// machine's facts about the sandbox rows that can run it and the function that
+	// runs a planned, person-confirmed assessment in a box. Injected by cmd/observer
+	// (security_assess_box_wire.go). Nil reads as "this machine cannot run a box
+	// assessment".
 	Box *Box
 }
 
@@ -962,23 +960,6 @@ type BinaryInstall struct {
 // compiles without it (pinned equal by TestInitiatorVocabularyMatches in
 // cmd/observer).
 const InitiatorHumanDashboard = "human_dashboard"
-
-// AggregateShareStatus is the community aggregate-sharing posture the You
-// page shows: the [aggregate_share] switch, the consent check result and the
-// current receipt's date, author and schema. Plain values, so the dashboard
-// needs no import of the component that owns them.
-type AggregateShareStatus struct {
-	// Enabled is [aggregate_share].enabled (default off).
-	Enabled bool
-	// Status is the consent check: valid, disabled, missing, or a changed
-	// schema, endpoint or registry that suspends sharing until re-consent.
-	Status string
-	// ConsentedAt, Actor and SchemaVersion describe the current receipt;
-	// zero when there is none.
-	ConsentedAt   time.Time
-	Actor         string
-	SchemaVersion int
-}
 
 // SDKSeams is the cmd-injected SDK key holder (internal/sdkcredsvc through
 // the orgclient lane), so the dashboard never dials the org itself.

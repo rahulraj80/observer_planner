@@ -1,7 +1,8 @@
-// Fork change: the public snapshot (superbasedapp/observer) lacks web2/, the
-// org dashboard. The web tests that read web2/ skip it there, a whole test or
-// only its web2 rows, instead of failing; with web2/ present they run as
-// upstream wrote them. Test support only: no app code imports this.
+// The public tree (superbasedapp/observer, built by scripts/release.sh) lacks
+// web2/, the org dashboard. The web tests that read web2/ skip it there, a
+// whole test or only its web2 rows, instead of failing; with web2/ present
+// (the private tree) they run in full. Test support only: no app code imports
+// this. From Rahul Raj's fork, v1.49.2 PLN-6.
 import { existsSync } from "node:fs";
 
 export const WEB2_ABSENT = !existsSync(new URL("../../../web2/", import.meta.url));

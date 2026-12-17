@@ -66,6 +66,7 @@ func TestGuardPromptStatusCmd(t *testing.T) {
 func TestGuardPromptStatusCmd_SurfacesGlobalApproval(t *testing.T) {
 	probeHookSetupHome(t)
 	cfgPath, _ := writeGuardTestConfig(t)
+	startTestGuardDaemon(t, cfgPath, "")
 
 	if out, err := runGuardCmd(t, "prompt", "allow", "github_pat", "--global", "--ttl", "0", "--config", cfgPath); err != nil {
 		t.Fatalf("seed global allow: %v (%s)", err, out)
@@ -84,8 +85,13 @@ func TestGuardPromptStatusCmd_SurfacesGlobalApproval(t *testing.T) {
 }
 
 func TestGuardPromptAllowCmd(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it pins the home (t.Setenv), as TestGuardApproveRevokeCmds
+	// does. The grant goes through the daemon's route (approvals plan D7),
+	// which applies the org-lock gate, and the process temp home's .observer
+	// is a file that reads as an unverifiable org layer.
+	pinToolHomes(t)
 	cfgPath, dbPath := writeGuardTestConfig(t)
+	startTestGuardDaemon(t, cfgPath, "")
 
 	// A PII detector must map to R-190.
 	out, err := runGuardCmd(t, "prompt", "allow", "credit_card", "--session", "s1", "--config", cfgPath)

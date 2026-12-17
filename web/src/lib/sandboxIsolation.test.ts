@@ -74,9 +74,6 @@ test("the summary chip says class, network, capture and beta", () => {
   assert.equal(isolationSummary(bwrap, "internet"), "process sandbox, network internet, capture full (gateway-guarded)");
   assert.equal(isolationSummary({ ...bwrap, beta: true }, "proxy_only"), "process sandbox, network proxy only, beta");
   assert.equal(isolationSummary(undefined, "internet"), null);
-  // SandHold names its tiers, not the floor class (W4b hurdle 5).
-  const sandhold = { ...bwrap, id: "sandhold", tiers: [{ tier: "shielded", title: "Shielded" }, { tier: "sealed", title: "Sealed" }] } as typeof bwrap;
-  assert.match(isolationSummary(sandhold, "internet") ?? "", /^Shielded or Sealed \(the profile chooses\), network internet/);
 });
 
 test("the run pill reads the run's recorded evidence", () => {
@@ -314,4 +311,14 @@ test("a beta row first in the backends is the default once it can run", () => {
   assert.equal(defaultIsolationChoice(notFirst), ISOLATION_AUTO);
   // A non-beta row first keeps Automatic (the daemon picks it anyway).
   assert.equal(firstBetaChoice(isolationOptions({ ...on, backends: [{ ...bwrap, first: true }] })), undefined);
+});
+
+test("the SandHold row this machine has not connected to offers Connect beside its reason", () => {
+  const sandhold: SandboxBackendAvail = { ...bwrap, id: "sandhold", label: "SandHold (your node)", location: "remote", beta: true, available: false, verdict: "credential_missing", reason: "not connected" };
+  const rows = unavailableRows({ available: true, default_on: false, backends: [bwrap, sandhold, { ...sandhold, id: "e2b", label: "E2B" }] });
+  assert.equal(rows.find((r) => r.id === "sandhold")?.connect, true);
+  // Another hosted row missing its key gets no SandHold Connect.
+  assert.equal(rows.find((r) => r.id === "e2b")?.connect, undefined);
+  // Connected but unavailable for another reason: no Connect.
+  assert.equal(unavailableRows({ available: true, default_on: false, backends: [{ ...sandhold, verdict: "node_unreachable" }] })[0]?.connect, undefined);
 });

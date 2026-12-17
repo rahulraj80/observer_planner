@@ -39,9 +39,12 @@ func (e *Engine) QuickScannerObserved(observe func(root string, r Result)) hookc
 			Root:   req.ProjectRoot,
 			Form: Form{
 				Push: req.Form.Push, All: req.Form.All, Amend: req.Form.Amend,
-				Pathspecs:    append([]string(nil), req.Form.Pathspecs...),
-				PushOperands: append([]string(nil), req.Form.PushOperands...),
-				PushOpaque:   req.Form.PushOpaque,
+				RebaseContinue: req.Form.RebaseContinue,
+				Untracked:      req.Form.Untracked,
+				Pathspecs:      append([]string(nil), req.Form.Pathspecs...),
+				AddPaths:       append([]string(nil), req.Form.AddPaths...),
+				PushOperands:   append([]string(nil), req.Form.PushOperands...),
+				PushOpaque:     req.Form.PushOpaque,
 			},
 			DirtySeen: req.DirtySeen,
 		})
@@ -131,6 +134,8 @@ func seamScannable(f hookctx.CommitForm) bool {
 	}
 	switch {
 	case f.Form == policy.GitWriteCommit && !f.Push:
+		return true
+	case f.Form == policy.GitWriteRebase && f.RebaseContinue && !f.Exec && !f.Push:
 		return true
 	case f.Form == "" && f.Push:
 		return true

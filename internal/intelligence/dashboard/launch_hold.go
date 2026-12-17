@@ -15,6 +15,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/marmutapp/superbased-observer/internal/approvals"
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
 	"github.com/marmutapp/superbased-observer/internal/scrub"
 )
@@ -282,6 +283,20 @@ func (s *Server) holdForHuman(w http.ResponseWriter, r *http.Request, row agentL
 		p.Details = append(append([]dashapi.PendingLaunchDetail(nil), extra.Details...), p.Details...)
 	}
 	p.Front, p.Initiator, p.ParentSessionID = "dashboard", initiator, parent
+	if extra.Card == nil {
+		// Approvals plan phase 4 (Rahul, 2026-12-15: the agent guard
+		// overridable once, for a while, or always): a launch is placed by its
+		// route, tool, folder and sandbox, so the person may let later ones of
+		// the same shape run for a while. A launch with a field marked to
+		// look at twice (unsandboxed, a sign-in copied in, rule relaxations, a
+		// masked secret) is never covered.
+		p.Kind, p.KindLabel = "launch "+row.pattern, row.what
+		p.Subject = approvals.SubjectOf([2]string{"tool", p.Tool}, [2]string{"sandbox", p.Sandbox})
+		if ex, ok := s.approvalsStore().Covering(p.Kind, p.Subject, p.Project, toApprovalDetails(p.Details)); ok {
+			s.runCoveredLaunch(w, r, p, ex, start)
+			return
+		}
+	}
 	held, err := s.opts.PendingLaunches.Hold(p, start)
 	if err != nil {
 		var pe *dashapi.PendingLaunchError
@@ -292,12 +307,17 @@ func (s *Server) holdForHuman(w http.ResponseWriter, r *http.Request, row agentL
 		writeErr(w, err)
 		return
 	}
+	_ = s.approvalsStore().Opened(approvals.Record{
+		ID: held.ID, Kind: held.Kind, KindLabel: held.KindLabel, Subject: held.Subject, Project: held.Project, What: held.What,
+		Details: toApprovalDetails(held.Details), Agent: parent, OpenedAt: held.CreatedAt,
+	})
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"code":    dashapi.PendingCodeConfirmRequired,
-		"message": "an agent asked for this launch; it waits for a human to confirm it on the Terminals page or with `observer terminals confirm " + held.ID + "`",
-		"pending": held,
+		"request_id": held.ID,
+		"code":       dashapi.PendingCodeConfirmRequired,
+		"message":    "an agent asked for this launch; it waits for a human to approve it on the Approvals page (/approvals?item=" + approvals.Short(held.ID) + ") or with `observer approvals approve " + approvals.Short(held.ID) + "`",
+		"pending":    held,
 	})
 }
 
@@ -681,11 +701,17 @@ func (s *Server) handleTerminalPending(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if verb == "reject" {
+		// An agent may not dispose of a held launch either (approvals plan
+		// D6): the same caller check a confirm gets (MayConfirm row K2).
+		if !s.requirePersonCaller(w, r, "reject a held launch") {
+			return
+		}
 		p, err := s.opts.PendingLaunches.Reject(id)
 		if err != nil {
 			writePendingFailure(w, err)
 			return
 		}
+		_ = s.approvalsStore().Closed(approvals.Record{ID: p.ID, What: p.What, State: approvals.StateRejected, DecidedBy: s.decidedBy(r), Via: "web"})
 		writeJSON(w, map[string]any{"rejected": p})
 		return
 	}
@@ -696,6 +722,11 @@ func (s *Server) handleTerminalPending(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordManageAudit(r, "launch_confirm", "pending="+p.ID+" what="+p.What+" initiator="+p.Initiator)
+	state := approvals.StateApproved
+	if res.Status >= 400 {
+		state = approvals.StateFailed
+	}
+	_ = s.approvalsStore().Closed(approvals.Record{ID: p.ID, What: p.What, State: state, DecidedBy: s.decidedBy(r), Via: "web", Span: approvals.SpanOnce, ResultStatus: res.Status})
 	ct := res.ContentType
 	if ct == "" {
 		ct = "application/json"
@@ -726,4 +757,35 @@ func writePendingFailure(w http.ResponseWriter, err error) {
 		return
 	}
 	writeErr(w, err)
+}
+
+// runCoveredLaunch starts an agent's launch that an exception the person
+// made covers (approvals plan phase 4): it runs as a confirmed hold would,
+// recorded as the agent's launch, and History says which exception let it.
+func (s *Server) runCoveredLaunch(w http.ResponseWriter, r *http.Request, p dashapi.PendingLaunch, ex approvals.Exception, start func(ctx context.Context) (dashapi.PendingLaunchResult, error)) {
+	res, err := start(context.WithoutCancel(r.Context()))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	state := approvals.StateCovered
+	if res.Status >= 400 {
+		state = approvals.StateFailed
+	}
+	_ = s.approvalsStore().Closed(approvals.Record{
+		ID: "covered-" + ex.ID + "-" + strconv.Itoa(ex.Uses), Kind: p.Kind, KindLabel: p.KindLabel, Subject: p.Subject, Project: p.Project, What: p.What,
+		Details: toApprovalDetails(p.Details), Agent: p.ParentSessionID, State: state, ExceptionID: ex.ID, DecidedBy: ex.DecidedBy,
+		Via: "exception", ResultStatus: res.Status,
+	})
+	s.recordManageAudit(r, "launch_covered", "exception="+ex.ID+" what="+p.What+" initiator="+p.Initiator)
+	ct := res.ContentType
+	if ct == "" {
+		ct = "application/json"
+	}
+	w.Header().Set("Content-Type", ct)
+	if res.Status == 0 {
+		res.Status = http.StatusOK
+	}
+	w.WriteHeader(res.Status)
+	_, _ = w.Write(res.Body)
 }

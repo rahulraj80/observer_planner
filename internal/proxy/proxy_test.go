@@ -341,8 +341,10 @@ func TestProxy_AnthropicStreaming(t *testing.T) {
 	if tr.StopReason != "end_turn" {
 		t.Errorf("stop_reason: %q", tr.StopReason)
 	}
+	// PLN-7: a streamed turn carries its time to the first upstream byte,
+	// never more than the whole response.
 	if tr.TimeToFirstTokenMS < 0 || tr.TimeToFirstTokenMS > tr.TotalResponseMS {
-		t.Errorf("ttft=%d total=%d: ttft must lie in [0, total] on a real teed stream", tr.TimeToFirstTokenMS, tr.TotalResponseMS)
+		t.Errorf("time_to_first_token_ms: %d, want 0..%d", tr.TimeToFirstTokenMS, tr.TotalResponseMS)
 	}
 }
 

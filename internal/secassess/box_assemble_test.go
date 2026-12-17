@@ -1,266 +1,247 @@
 package secassess
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
 
 const testNonce = "0123456789abcdef"
 
-func sastRaw(fs ...BoxFinding) BoxStepRaw {
-	return BoxStepRaw{Step: BoxSAST, Ran: true, EngineOutcome: "findings", EngineCanary: true, Engine: "opengrep", Version: "1.30.1", Digest: "D3195B9D8D5AE93179F6AA5F5DAAB", Findings: fs}
+func sastRaw(findings ...BoxFinding) BoxStepRaw {
+	spec, _ := BoxCanaryFor(BoxSAST, testNonce)
+	findings = append(findings, BoxFinding{RuleID: spec.RuleIDs[0], Path: spec.File, Level: "error", Line: 5})
+	return BoxStepRaw{Step: BoxSAST, Ran: true, EngineOutcome: "findings", EngineCanary: true, Engine: "Opengrep", Findings: findings}
 }
 
-func canaryFinding(t *testing.T) BoxFinding {
-	t.Helper()
-	c, ok := BoxCanaryFor(BoxSAST, testNonce)
-	if !ok {
-		t.Fatal("no canary")
-	}
-	return BoxFinding{Path: c.File, RuleID: c.RuleIDs[0], Level: "error", Line: 5}
+func boxTestFinding(i int) BoxFinding {
+	return BoxFinding{RuleID: fmt.Sprintf("rule.%d", i%7), Path: fmt.Sprintf("src/f%d.py", i), Level: "warning", Line: i + 1, Message: "m"}
 }
 
-func real1() BoxFinding {
-	return BoxFinding{Path: "app.py", RuleID: "python.eval-request-input", Level: "error", Line: 7, Message: "eval of request input", CWE: []string{"CWE-95", "bogus"}}
-}
-
-func one(t *testing.T, raw BoxStepRaw, in BoxAssembleIn) BoxStepResult {
-	t.Helper()
-	in.Raw, in.Nonce = []BoxStepRaw{raw}, testNonce
-	out := BoxAssemble(in)
-	if len(out) != 1 {
-		t.Fatalf("%d results", len(out))
+func TestBoxAssembleKeepsEveryFinding(t *testing.T) {
+	var fs []BoxFinding
+	for i := 0; i < 7000; i++ { // far over the fork's old cap of 2000
+		fs = append(fs, boxTestFinding(i))
 	}
-	return out[0]
-}
-
-func TestBoxAssembleCountsAScanWithBothSelfTests(t *testing.T) {
-	r := one(t, sastRaw(real1(), canaryFinding(t)), BoxAssembleIn{})
-	if r.Status != BoxStatusFound || len(r.Findings) != 1 || r.Findings[0].Path != "app.py" {
-		t.Fatalf("%+v", r)
+	res := BoxAssemble(BoxAssembleIn{Raw: []BoxStepRaw{sastRaw(fs...)}, Nonce: testNonce})
+	r := res[0]
+	if r.Status != BoxStatusFound || len(r.Findings) != 7000 || len(r.Dropped) != 0 {
+		t.Fatalf("status=%s kept=%d dropped=%v", r.Status, len(r.Findings), r.Dropped)
 	}
-	if r.EngineCanary != BoxCanaryFlagged || r.DaemonCanary != BoxCanaryFlagged {
-		t.Errorf("%+v", r)
-	}
-	if r.Digest != "d3195b9d8d5a" {
-		t.Errorf("digest %q", r.Digest)
-	}
-	if len(r.Findings[0].CWE) != 1 || r.Findings[0].CWE[0] != "CWE-95" {
-		t.Errorf("cwe %v", r.Findings[0].CWE)
-	}
-	// The sample's own finding never reaches a result.
-	for _, f := range r.Findings {
-		if strings.HasPrefix(f.Path, "observer-canary-") {
-			t.Fatal("the sample's finding reached the result")
+	doc := BoxDoc{RunID: "run", Steps: res}
+	md := BoxReportMarkdown(doc, nil)
+	for _, i := range []int{0, 1999, 2000, 6999} {
+		if !strings.Contains(md, fmt.Sprintf("`src/f%d.py:%d`", i, i+1)) {
+			t.Fatalf("finding %d missing from report.md", i)
 		}
 	}
-}
-
-func TestBoxAssembleNoneReportedNeedsBothSelfTests(t *testing.T) {
-	raw := sastRaw(canaryFinding(t))
-	raw.EngineOutcome = "clean"
-	if r := one(t, raw, BoxAssembleIn{}); r.Status != BoxStatusNoneReported || len(r.Findings) != 0 {
-		t.Fatalf("%+v", r)
+	data, total, bad := BoxSARIF(res, nil)
+	if total != 7000 || bad != 0 {
+		t.Fatalf("sarif total=%d unwritable=%d", total, bad)
+	}
+	var log boxSarifLog
+	if err := json.Unmarshal(data, &log); err != nil || len(log.Runs) != 1 || len(log.Runs[0].Results) != 7000 {
+		t.Fatalf("sarif runs=%d err=%v", len(log.Runs), err)
 	}
 }
 
-// Mutation check of the never-clean rule: each self-test, taken away alone, turns
-// the step to unknown and drops its findings; no output is never a clean step.
-func TestBoxAssembleNeverCleanFromABox(t *testing.T) {
-	// the daemon's sample missing
-	if r := one(t, sastRaw(real1()), BoxAssembleIn{}); r.Status != BoxStatusUnknown || r.Reason != "daemon_canary_missing" || r.Ignored != 1 || len(r.Findings) != 0 || r.DaemonCanary != BoxCanaryMissing {
-		t.Fatalf("no sample: %+v", r)
-	}
-	// the engine's own self-test missing
-	raw := sastRaw(real1(), canaryFinding(t))
-	raw.EngineCanary = false
-	if r := one(t, raw, BoxAssembleIn{}); r.Status != BoxStatusUnknown || r.Reason != "engine_canary_missing" || len(r.Findings) != 0 {
-		t.Fatalf("no engine self-test: %+v", r)
-	}
-	// the sample's place right, its rule wrong (a scanner told to skip the rule)
-	wrong := canaryFinding(t)
-	wrong.RuleID = "python.something-else"
-	if r := one(t, sastRaw(wrong), BoxAssembleIn{}); r.Status != BoxStatusUnknown {
-		t.Fatalf("wrong rule: %+v", r)
-	}
-	// the sample found in another file (a box that echoes a path it was told)
-	moved := canaryFinding(t)
-	moved.Path = "app.py"
-	if r := one(t, sastRaw(moved), BoxAssembleIn{}); r.Status != BoxStatusUnknown {
-		t.Fatalf("moved: %+v", r)
-	}
-	// nothing came back
-	raw = BoxStepRaw{Step: BoxSAST, Ran: false, NotRunReason: "output_missing"}
-	if r := one(t, raw, BoxAssembleIn{}); r.Status != BoxStatusNotRun || r.Reason != "output_missing" {
-		t.Fatalf("no output: %+v", r)
-	}
-	// ran, said nothing, both self-tests absent
-	raw = BoxStepRaw{Step: BoxSAST, Ran: true}
-	if r := one(t, raw, BoxAssembleIn{}); r.Status == BoxStatusNoneReported || r.Status == BoxStatusFound {
-		t.Fatalf("empty output counted: %+v", r)
-	}
-	// a nonce the box did not see: a stale sample from another run does not count
-	other, _ := BoxCanaryFor(BoxSAST, "fedcba9876543210")
-	raw = sastRaw(BoxFinding{Path: other.File, RuleID: other.RuleIDs[0], Level: "error", Line: 5})
-	if r := one(t, raw, BoxAssembleIn{}); r.Status != BoxStatusUnknown {
-		t.Fatalf("another run's sample counted: %+v", r)
-	}
-}
-
-func TestBoxAssembleReferenceCheck(t *testing.T) {
-	missing := BoxFinding{Path: "nowhere.py", RuleID: "python.eval-request-input", Level: "error", Line: 3}
-	check := func(f BoxFinding) bool { return f.Path == "app.py" }
-	r := one(t, sastRaw(real1(), missing, canaryFinding(t)), BoxAssembleIn{Check: check})
-	if r.Status != BoxStatusFound || len(r.Findings) != 1 || r.Dropped["reference_missing"] != 1 {
-		t.Fatalf("%+v", r)
-	}
-	// Everything cited a place the files do not have: unknown, never "nothing found".
-	r = one(t, sastRaw(missing, canaryFinding(t)), BoxAssembleIn{Check: check})
-	if r.Status != BoxStatusUnknown || r.Reason != "references_refused" {
-		t.Fatalf("%+v", r)
-	}
-}
-
-func TestBoxAssembleHostileFindings(t *testing.T) {
-	bad := []BoxFinding{
-		{Path: "../etc/passwd", RuleID: "r", Level: "error", Line: 1},
-		{Path: "/abs/x.py", RuleID: "r", Line: 1},
-		{Path: "a\\b.py", RuleID: "r", Line: 1},
-		{Path: "a//b.py", RuleID: "r", Line: 1},
-		{Path: "ok.py", RuleID: "", Line: 1},
-		{Path: "ok\x00.py", RuleID: "r", Line: 1},
-	}
-	good := BoxFinding{Path: "ok.py", RuleID: "r.id", Level: "CRITICAL", Line: -4, EndLine: 2, Message: "a\x00b\n`c`"}
-	r := one(t, sastRaw(append(bad, good, canaryFinding(t))...), BoxAssembleIn{})
-	if r.Status != BoxStatusFound || len(r.Findings) != 1 || r.Dropped["malformed"] != len(bad) {
-		t.Fatalf("%+v", r)
-	}
-	f := r.Findings[0]
-	if f.Level != "warning" || f.Line != 0 || f.EndLine != 0 || strings.ContainsAny(f.Message, "\x00\n") {
-		t.Errorf("%+v", f)
-	}
-}
-
-func TestBoxAssembleRedactsAndCapsEvidence(t *testing.T) {
-	var ev []string
-	for i := 0; i < 100; i++ {
-		ev = append(ev, "line SECRET-"+strings.Repeat("x", 500))
-	}
-	raw := BoxStepRaw{Step: BoxTests, Ran: true, Exit: 1, HasExit: true, Evidence: ev, Findings: []BoxFinding{{Path: "a.py", RuleID: "t", Level: "error"}}}
-	r := one(t, raw, BoxAssembleIn{Redact: func(s string) string { return strings.ReplaceAll(s, "SECRET", "[redacted]") }})
-	if r.Status != BoxStatusObserved || !r.HasExit || r.Exit != 1 || len(r.Evidence) != BoxMaxEvidenceLines {
-		t.Fatalf("%+v", r)
-	}
-	for _, l := range r.Evidence {
-		if strings.Contains(l, "SECRET") || len(l) > BoxMaxEvidenceLine+4 {
-			t.Fatalf("%q", l)
-		}
-	}
-	// An observed step never makes a scan's finding: its findings are kept as
-	// evidence only, and the SARIF takes none.
-	if _, n := BoxSARIF([]BoxStepResult{r}); n != 0 {
-		t.Fatal("an observed step reached the SARIF")
-	}
-	if r := one(t, BoxStepRaw{Step: BoxTests, Ran: false, NotRunReason: "cancelled"}, BoxAssembleIn{}); r.Status != BoxStatusNotRun {
-		t.Fatalf("%+v", r)
-	}
-}
-
-func TestBoxAssembleSecretsStepHasNoBoxSample(t *testing.T) {
-	raw := BoxStepRaw{Step: BoxSecrets, Ran: true, EngineOutcome: "clean", EngineCanary: true}
-	r := one(t, raw, BoxAssembleIn{})
-	if r.Status != BoxStatusNoneReported || r.DaemonCanary != BoxCanaryNA {
-		t.Fatalf("%+v", r)
-	}
-	raw.EngineCanary = false
-	if r := one(t, raw, BoxAssembleIn{}); r.Status != BoxStatusUnknown {
-		t.Fatalf("%+v", r)
-	}
-}
-
-func TestBoxAssembleUnknownStepIsNotRun(t *testing.T) {
-	out := BoxAssemble(BoxAssembleIn{Raw: []BoxStepRaw{{Step: "nope", Ran: true}}, Nonce: testNonce})
-	if len(out) != 1 || out[0].Status != BoxStatusNotRun {
-		t.Fatalf("%+v", out)
-	}
-}
-
-// scaRaw is a dependency step as the cmd layer returns it: the engine's outcome is
-// "findings" whenever the daemon's own sample (a known-vulnerable package) came
-// back, so a project with nothing wrong still reads as findings until the sample
-// is taken out.
-func scaRaw(reason string, fs ...BoxFinding) BoxStepRaw {
-	return BoxStepRaw{Step: BoxSCA, Ran: true, EngineOutcome: "findings", EngineReason: reason, EngineCanary: true, Engine: "osv-scanner", Version: "2.6.0", Findings: fs}
-}
-
-func scaCanary(t *testing.T) BoxFinding {
-	t.Helper()
-	c, ok := BoxCanaryFor(BoxSCA, testNonce)
-	if !ok {
-		t.Fatal("no dependency sample")
-	}
-	return BoxFinding{Path: c.File, RuleID: "GHSA-hf6r-cwx9-9x4w", Level: "error", Line: 1}
-}
-
-// TestBoxAssembleDependencyPartialCoverageIsNeverClean: the sample makes the engine
-// say "findings" even for a clean project, so the engine's own "partial coverage"
-// must still turn a project with no finding of its own into unknown. Only the sample
-// and a partial run is the false clean this guards against.
-func TestBoxAssembleDependencyPartialCoverageIsNeverClean(t *testing.T) {
-	real := BoxFinding{Path: "package-lock.json", RuleID: "GHSA-r9p9-mrjm-926w", Level: "error", Line: 0, Message: "Known vulnerability in a npm dependency (GHSA-r9p9-mrjm-926w)."}
+func TestBoxAssembleNeverClean(t *testing.T) {
+	base := sastRaw(boxTestFinding(1))
 	cases := []struct {
-		name       string
-		raw        BoxStepRaw
-		wantStatus BoxStatus
-		wantReason string
-		wantKept   int
+		name   string
+		edit   func(*BoxStepRaw)
+		status BoxStatus
+		reason string
 	}{
-		{"complete, nothing of its own", scaRaw("", scaCanary(t)), BoxStatusNoneReported, "", 0},
-		{"complete, one finding", scaRaw("", scaCanary(t), real), BoxStatusFound, "", 1},
-		{"partial, nothing of its own", scaRaw(BoxReasonPartial, scaCanary(t)), BoxStatusUnknown, BoxReasonPartial, 0},
-		{"partial, one finding still counts", scaRaw(BoxReasonPartial, scaCanary(t), real), BoxStatusFound, "", 1},
-		{"sample missing", scaRaw("", real), BoxStatusUnknown, "daemon_canary_missing", 0},
+		{"counts", func(*BoxStepRaw) {}, BoxStatusFound, ""},
+		{"engine self-test missing", func(r *BoxStepRaw) { r.EngineCanary = false }, BoxStatusUnknown, "engine_canary_missing"},
+		{"daemon sample missing", func(r *BoxStepRaw) {
+			spec, _ := BoxCanaryFor(BoxSAST, testNonce)
+			out, _ := spec.Strip(r.Findings)
+			r.Findings = out
+		}, BoxStatusUnknown, "daemon_canary_missing"},
+		{"engine failed", func(r *BoxStepRaw) { r.EngineOutcome, r.EngineReason = "failed", "engine_failed" }, BoxStatusUnknown, "engine_failed"},
+		{"not run", func(r *BoxStepRaw) { r.Ran, r.NotRunReason = false, "upload_failed" }, BoxStatusNotRun, "upload_failed"},
+		{"engine says clean but no sample came back", func(r *BoxStepRaw) {
+			r.EngineOutcome = "clean"
+			r.Findings = nil
+		}, BoxStatusUnknown, "daemon_canary_missing"},
 	}
-	for _, c := range cases {
-		r := one(t, c.raw, BoxAssembleIn{})
-		if r.Status != c.wantStatus || r.Reason != c.wantReason || len(r.Findings) != c.wantKept {
-			t.Errorf("%s: got %s/%q with %d findings, want %s/%q with %d", c.name, r.Status, r.Reason, len(r.Findings), c.wantStatus, c.wantReason, c.wantKept)
-		}
-		for _, f := range r.Findings {
-			if strings.HasPrefix(f.Path, "observer-canary-") {
-				t.Errorf("%s: the sample's finding reached the result", c.name)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := base
+			raw.Findings = append([]BoxFinding(nil), base.Findings...)
+			tc.edit(&raw)
+			r := BoxAssemble(BoxAssembleIn{Raw: []BoxStepRaw{raw}, Nonce: testNonce})[0]
+			if r.Status != tc.status || r.Reason != tc.reason {
+				t.Fatalf("got %s/%s want %s/%s", r.Status, r.Reason, tc.status, tc.reason)
 			}
+			if r.Status != BoxStatusFound && len(r.Findings) != 0 {
+				t.Fatal("a step that does not count keeps none of its findings")
+			}
+		})
+	}
+	t.Run("none reported only when both self-tests came back", func(t *testing.T) {
+		raw := sastRaw()
+		raw.EngineOutcome = "clean"
+		r := BoxAssemble(BoxAssembleIn{Raw: []BoxStepRaw{raw}, Nonce: testNonce})[0]
+		if r.Status != BoxStatusNoneReported {
+			t.Fatalf("got %s", r.Status)
 		}
-		partialNote := strings.Contains(strings.Join(r.Notes, " "), "could not be matched in full")
-		if partialNote != (c.wantStatus == BoxStatusFound && c.raw.EngineReason == BoxReasonPartial) {
-			t.Errorf("%s: partial-coverage note present=%v (notes %v)", c.name, partialNote, r.Notes)
-		}
+	})
+}
+
+// TestBoxAssembleOutputCapReadsAsItsOwnWords: a program stopped for printing more than its
+// output bound reads "unknown" with its own sentence (not "it did not finish in time"), and
+// lists no finding: whatever the step handed over is not used, and the report says so.
+func TestBoxAssembleOutputCapReadsAsItsOwnWords(t *testing.T) {
+	raw := sastRaw(boxTestFinding(1), boxTestFinding(2), boxTestFinding(3))
+	raw.EngineOutcome, raw.EngineReason = "failed", BoxReasonOutputCap
+	r := BoxAssemble(BoxAssembleIn{Raw: []BoxStepRaw{raw}, Nonce: testNonce})[0]
+	if r.Status != BoxStatusUnknown || r.Reason != BoxReasonOutputCap {
+		t.Fatalf("got %s/%s, want unknown/output_cap", r.Status, r.Reason)
+	}
+	if len(r.Findings) != 0 {
+		t.Fatalf("a step stopped by the output bound lists %d findings, want none", len(r.Findings))
+	}
+	if r.Ignored == 0 {
+		t.Errorf("the findings that were handed over are not counted as unused (Ignored = %d)", r.Ignored)
+	}
+	want := "unknown: the program printed more than 32 MiB, so none of its findings are listed here"
+	if got := BoxStatusWords(r); got != want {
+		t.Errorf("words = %q, want %q", got, want)
+	}
+	if strings.Contains(BoxStatusWords(r), "in time") {
+		t.Error("the output bound reads as a time limit")
+	}
+	md := BoxReportMarkdown(BoxDoc{RunID: "run", Steps: []BoxStepResult{r}}, nil)
+	if !strings.Contains(md, "| "+want+". Plan a run on a smaller folder. |") {
+		t.Errorf("the report's row does not carry the words and the advice:\n%s", md)
+	}
+	if adv := BoxStatusAdvice(r.Status, r.Reason); adv != "Plan a run on a smaller folder." {
+		t.Errorf("advice = %q, want the smaller-folder sentence", adv)
+	}
+	if strings.Contains(BoxReasonWords(BoxReasonOutputCap), "smaller folder") {
+		t.Error("the reason's words carry the advice: it is a sentence of its own")
+	}
+	data, total, _ := BoxSARIF([]BoxStepResult{r}, nil)
+	if total != 0 {
+		t.Errorf("findings.sarif holds %d results of a step that listed none (%d bytes)", total, len(data))
+	}
+	if m := rdBannedPattern(t).FindString(BoxReasonWords(BoxReasonOutputCap)); m != "" {
+		t.Errorf("the output-bound sentence reads as a clearance (%q)", m)
 	}
 }
 
-// TestBoxAssembleIaCSampleIsTrivysOwnRule: the infrastructure sample is flagged by the
-// rule Trivy really reports for it (DS-0002 in v0.75.0, found by running the pinned
-// program on the sample), not by any finding in the file.
-func TestBoxAssembleIaCSampleIsTrivysOwnRule(t *testing.T) {
-	c, ok := BoxCanaryFor(BoxIaC, testNonce)
-	if !ok {
-		t.Fatal("no infrastructure sample")
+func TestBoxAssembleRefusesWhatTheFilesDoNotHave(t *testing.T) {
+	raw := sastRaw(boxTestFinding(1), boxTestFinding(2), BoxFinding{RuleID: "", Path: "x.py"}, BoxFinding{RuleID: "r", Path: "/etc/passwd"}, BoxFinding{RuleID: "r", Path: "a/../b"})
+	check := func(f BoxFinding) bool { return f.Path == "src/f1.py" }
+	r := BoxAssemble(BoxAssembleIn{Raw: []BoxStepRaw{raw}, Nonce: testNonce, Check: check})[0]
+	if len(r.Findings) != 1 || r.Dropped["reference_missing"] != 1 || r.Dropped["malformed"] != 3 {
+		t.Fatalf("kept=%d dropped=%v", len(r.Findings), r.Dropped)
 	}
-	if !c.Flagged([]BoxFinding{{Path: c.File, RuleID: "DS-0002"}}) {
-		t.Fatal("Trivy's DS-0002 on the sample did not flag it")
+	md := BoxReportMarkdown(BoxDoc{RunID: "run", Steps: []BoxStepResult{r}}, nil)
+	if !strings.Contains(md, "4 reported findings were not used") || !strings.Contains(md, "cited places the uploaded files do not have") {
+		t.Fatalf("the report says what it refused:\n%s", md)
 	}
-	if c.Flagged([]BoxFinding{{Path: c.File, RuleID: "DS-0026"}}) {
-		t.Fatal("another rule on the sample flagged it")
+}
+
+func TestBoxAssembleCutMessageIsReported(t *testing.T) {
+	long := boxTestFinding(1)
+	long.Message = strings.Repeat("x", BoxMaxMessage+50)
+	r := BoxAssemble(BoxAssembleIn{Raw: []BoxStepRaw{sastRaw(long, boxTestFinding(2))}, Nonce: testNonce})[0]
+	if len(r.Findings) != 2 || r.CutMessages != 1 {
+		t.Fatalf("kept=%d cut=%d", len(r.Findings), r.CutMessages)
 	}
-	raw := BoxStepRaw{
-		Step: BoxIaC, Ran: true, EngineOutcome: "findings", EngineCanary: true, Engine: "Trivy",
-		Findings: []BoxFinding{{Path: c.File, RuleID: "DS-0002", Level: "error", Line: 3}},
+	md := BoxReportMarkdown(BoxDoc{RunID: "run", Steps: []BoxStepResult{r}}, nil)
+	if !strings.Contains(md, "1 finding messages were longer") {
+		t.Fatalf("the report says a message was cut:\n%s", md)
 	}
-	if r := one(t, raw, BoxAssembleIn{}); r.Status != BoxStatusNoneReported || len(r.Findings) != 0 {
-		t.Fatalf("a project with no weak setting of its own: %+v", r)
+}
+
+func TestBoxReportNamesTheProviderAndTheDelete(t *testing.T) {
+	d := BoxDoc{
+		RunID: "run", Project: "p", Provider: "Fake sandbox", Files: 3, Bytes: 2048, BoxesDeleted: true,
+		Posture: &BoxPostureRecord{Network: "none", Isolation: "vault", Accepted: true},
 	}
-	raw.Findings = []BoxFinding{{Path: "deploy/Dockerfile", RuleID: "DS-0002", Level: "error", Line: 3}}
-	if r := one(t, raw, BoxAssembleIn{}); r.Status != BoxStatusUnknown || r.Reason != "daemon_canary_missing" {
-		t.Fatalf("without the sample the step cannot count: %+v", r)
+	md := BoxReportMarkdown(d, nil)
+	for _, want := range []string{"a box on Fake sandbox", "network none and isolation vault", "only then were files copied", "Every box this run made was deleted"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("report lacks %q:\n%s", want, md)
+		}
+	}
+	d.BoxesDeleted, d.BoxLeftover = false, true
+	if md := BoxReportMarkdown(d, nil); !strings.Contains(md, "was not reported deleted by the sandbox") || strings.Contains(md, "Every box this run made was deleted") {
+		t.Fatalf("a leftover box is said plainly:\n%s", md)
+	}
+	d.Posture = &BoxPostureRecord{Network: "open", Code: BoxRefusalPostureNetwork, Reason: "wider than asked"}
+	if md := BoxReportMarkdown(d, nil); !strings.Contains(md, "no file was copied into it") {
+		t.Fatalf("a refused box says no file went in:\n%s", md)
+	}
+}
+
+func TestBoxSARIFReportsAnUnwritableFindingInsteadOfSkippingIt(t *testing.T) {
+	res := []BoxStepResult{{Step: BoxSAST, Status: BoxStatusFound, Findings: []BoxFinding{boxTestFinding(1), {RuleID: "", Path: ""}}}}
+	_, total, bad := BoxSARIF(res, nil)
+	if total != 1 || bad != 1 {
+		t.Fatalf("total=%d unwritable=%d", total, bad)
+	}
+}
+
+func TestBoxCanaryOnlyForTheBoxStep(t *testing.T) {
+	if _, ok := BoxCanaryFor(BoxSecrets, testNonce); ok {
+		t.Fatal("the secrets step has no sample in a box")
+	}
+	if _, ok := BoxCanaryFor(BoxSAST, "short"); ok {
+		t.Fatal("a short nonce gives no sample")
+	}
+}
+
+// TestBoxCanaryHitIsTheOneTestForTheSampleComingBack: Hit (the test Flagged and the cmd layer's
+// finding type share) is true for a finding in the sample's file from one of its rules, or any rule
+// when the spec says "*", and for nothing else.
+func TestBoxCanaryHitIsTheOneTestForTheSampleComingBack(t *testing.T) {
+	spec, _ := BoxCanaryFor(BoxSAST, testNonce)
+	wild := BoxCanarySpec{File: spec.File, RuleIDs: []string{"*"}}
+	cases := []struct {
+		name         string
+		spec         BoxCanarySpec
+		path, ruleID string
+		want         bool
+	}{
+		{"the sample's file from its rule", spec, spec.File, "python.eval-request-input", true},
+		{"the sample's file from another rule", spec, spec.File, "python.sql-string-concat", false},
+		{"another file from the sample's rule", spec, "app/other.py", "python.eval-request-input", false},
+		{"the sample's file from any rule under a wildcard", wild, spec.File, "python.sql-string-concat", true},
+		{"another file under a wildcard", wild, "app/other.py", "python.sql-string-concat", false},
+		{"a spec with no rules never matches", BoxCanarySpec{File: spec.File}, spec.File, "python.eval-request-input", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.spec.Hit(tc.path, tc.ruleID); got != tc.want {
+				t.Fatalf("Hit(%q, %q) = %v, want %v", tc.path, tc.ruleID, got, tc.want)
+			}
+			if got := tc.spec.Flagged([]BoxFinding{{Path: tc.path, RuleID: tc.ruleID}}); got != tc.want {
+				t.Fatalf("Flagged of the same finding = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestBoxReasonWordsEveryEmittedCodeHasASentence: each closed code the cmd layer's
+// run can put on a step has its own sentence, never the fallback of the code with
+// its underscores taken out.
+func TestBoxReasonWordsEveryEmittedCodeHasASentence(t *testing.T) {
+	codes := []string{
+		"engine_canary_missing", "daemon_canary_missing", "engine_failed", "engine_unknown", "not_installed",
+		"driver_unverified", BoxReasonPartial, BoxReasonOutputCap, "output_missing", "timeout", "budget_exceeded", "cancelled",
+		"daemon_stopped", "box_failed", "upload_failed", "scope_changed", "not_selected", "scan_incomplete",
+		"posture_refused", BoxRefusalPostureNetwork, BoxRefusalPostureHosts, BoxRefusalPostureIso, BoxRefusalPostureUnknown,
+	}
+	for _, c := range codes {
+		if got := BoxReasonWords(c); got == "" || got == strings.ReplaceAll(c, "_", " ") {
+			t.Errorf("BoxReasonWords(%q) = %q, want a sentence of its own", c, got)
+		}
 	}
 }

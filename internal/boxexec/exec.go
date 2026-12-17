@@ -27,6 +27,10 @@ type Box interface {
 // per-run value, so a sweep can find the processes a killed run left behind.
 const MarkerEnv = "OBSERVER_BOX_RUN"
 
+// waitGrace is how long past the program's wall time the executor waits for the
+// box to report an exit.
+const waitGrace = 30 * time.Second
+
 // exitCapNotApplied is the exit status of the prelude when a cap could not be
 // set: the program never started.
 const exitCapNotApplied = 125
@@ -198,10 +202,15 @@ func (e *Executor) Exec(ctx context.Context, p extrun.Plan) extrun.ExecFacts {
 	waited := make(chan struct{})
 	var code int
 	var werr error
+	// The exit wait is bounded: a box that never reports an exit must not leave this
+	// goroutine (and the caller's cleanup behind it) waiting past the program's own
+	// wall time and a grace.
+	wctx, wcancel := context.WithTimeout(context.WithoutCancel(ctx), p.Limits.Wall+waitGrace)
+	defer wcancel()
 	go func() {
 		defer close(waited)
 		<-copied // the stream ends at the exit event
-		code, werr = proc.Wait(context.WithoutCancel(ctx))
+		code, werr = proc.Wait(wctx)
 	}()
 	killed := extrun.KillNone
 	select {

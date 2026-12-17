@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/marmutapp/superbased-observer/internal/sandboxremote"
 )
 
 // secrets.go is the node's org secrets (SandHold decision 2026-12-02,
@@ -73,9 +75,13 @@ var secretName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 // put in a path).
 func ValidSecretName(name string) bool { return secretName.MatchString(name) }
 
+// ErrSecretName is a name that cannot be a secret's. It never quotes the
+// name: a value pasted in its place would be echoed.
+var ErrSecretName = errors.New("that is not a secret's name (letters, digits and _, not starting with a digit, at most 64 characters); it is not repeated here, in case it was a value")
+
 func secretPath(name string) (string, error) {
 	if !ValidSecretName(name) {
-		return "", fmt.Errorf("%q cannot be a secret's name: letters, digits and _, not starting with a digit, at most 64", PlainLine(name))
+		return "", ErrSecretName
 	}
 	return "/v1/secrets/" + name, nil
 }
@@ -92,12 +98,13 @@ func (s *Secret) clean() {
 }
 
 // HostsWords says a secret's hosts, or that it is plain.
-func (s Secret) HostsWords() string { return hostsWords(s.Hosts, s.Bound, false) }
+func (s Secret) HostsWords() string { return secretHostsSaid(s.Hosts, s.Bound, false) }
 
 // Words says a link's hosts, or that it is plain or missing.
-func (l SecretLink) Words() string { return hostsWords(l.Hosts, l.Bound, l.Missing) }
+func (l SecretLink) Words() string { return secretHostsSaid(l.Hosts, l.Bound, l.Missing) }
 
-func hostsWords(hosts []string, bound, missing bool) string {
+// secretHostsSaid says a secret's hosts, or that it is plain or missing.
+func secretHostsSaid(hosts []string, bound, missing bool) string {
 	switch {
 	case missing:
 		return "missing (set it again, or unlink it)"
@@ -215,6 +222,9 @@ func (c *Client) PutSecret(ctx context.Context, name, value string, hosts []stri
 	err = c.Do(ctx, http.MethodPut, p, body, &out)
 	clear(body)
 	if err != nil {
+		// The node is not expected to echo the value in a refusal; this
+		// makes sure no caller ever prints it.
+		scrubAPIError(err, []sandboxremote.BoundCredential{{Name: name, Value: value}})
 		return Secret{}, err
 	}
 	out.clean()

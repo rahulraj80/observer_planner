@@ -5,9 +5,8 @@ import (
 	"strings"
 )
 
-// box_hosts.go is the extra hosts of a box assessment (Q2, Rahul 2026-12-03: "tell
-// user explicitly that it is being allowed. User to have an option to switch it
-// off."). A box reaches its profile's hosts; a few of them are beyond the strict
+// box_hosts.go is the extra hosts of a box assessment (the person is told explicitly
+// that a host beyond the strict list is allowed, and can switch them off). A box reaches its profile's hosts; a few of them are beyond the strict
 // list (the package hosts of the run box, github.com for the fetch box) and are
 // used only where they apply: the Go module hosts when the project is a Go project,
 // GitLab or Bitbucket when the repository is there. The person sees which extra
@@ -194,14 +193,20 @@ type BoxHostsGate struct {
 	RepoUnknown bool `json:"repo_unknown,omitempty"`
 	// Words is the plain sentence the plan shows.
 	Words string `json:"words"`
+	// RunDrop and FetchDrop are the profile hosts the run and the fetch box leave out
+	// (extra hosts that are off or do not apply): the box is made with its profile's
+	// hosts minus these, and read back against the same list.
+	RunDrop   []string `json:"-"`
+	FetchDrop []string `json:"-"`
 }
 
 // boxHostsGate fills the plan's extra hosts.
-func boxHostsGate(f BoxFacts, req BoxRequest, g BoxGate) BoxHostsGate {
+func boxHostsGate(f BoxFacts, sf BoxSetupFacts, req BoxRequest, g BoxGate) BoxHostsGate {
 	off := req.NoExtraHosts || f.ExtraHostsOff
 	hg := BoxHostsGate{On: !off, OffBySetting: f.ExtraHostsOff, Allowed: []BoxExtraHost{}}
 	if g.FetchBox {
-		p := BoxFetchBoxHosts(BoxHostsIn{Off: off, RepoHost: BoxRepoHost(req.RepoURL), Profile: f.Fetch.Hosts})
+		p := BoxFetchBoxHosts(BoxHostsIn{Off: off, RepoHost: BoxRepoHost(req.RepoURL), Profile: sf.Fetch.Hosts})
+		hg.FetchDrop = p.Drop
 		hg.Allowed, hg.Withheld, hg.Missing = append(hg.Allowed, p.Allowed...), append(hg.Withheld, p.Withheld...), append(hg.Missing, p.Missing...)
 	}
 	if g.RunBox {
@@ -210,7 +215,8 @@ func boxHostsGate(f BoxFacts, req BoxRequest, g BoxGate) BoxHostsGate {
 			// Not known before the fetch: say what the run box gets if it is one.
 			goMods, hg.RepoUnknown = true, true
 		}
-		p := BoxRunBoxHosts(BoxHostsIn{Off: off, GoModules: goMods, Profile: f.Run.Hosts})
+		p := BoxRunBoxHosts(BoxHostsIn{Off: off, GoModules: goMods, Profile: sf.Run.Hosts})
+		hg.RunDrop = p.Drop
 		hg.Allowed, hg.Withheld, hg.Missing = append(hg.Allowed, p.Allowed...), append(hg.Withheld, p.Withheld...), append(hg.Missing, p.Missing...)
 	}
 	hg.Words = boxHostsGateWords(hg)

@@ -174,6 +174,16 @@ type Vendor struct {
 	// is turned on only once REM-13 is checked live; until then no run starts
 	// a keeper and the agent ends with its stream, as before.
 	GuestReattach bool
+	// KeeperByExec: the box ends a command when the stream that started it
+	// goes (SandHold's node ends a terminal session when its WebSocket
+	// closes), so a keeper held by the agent's own stream would end with
+	// it. The agent's PTY keeper is started detached instead, by a plain
+	// one-shot exec of `sandbox-guest keep` (its key on that exec's stdin),
+	// and every terminal, the first included, reaches the agent through the
+	// attach verb over a pipe exec. Only with GuestReattach: whether the
+	// node keeps the detached keeper after that exec returns is the same
+	// live check (REM-13), so the flag pair stays dark until it is proven.
+	KeeperByExec bool
 	// BoxHome is the writable directory the driver uses as HOME for every
 	// process it starts in the box; the workspace, the in-box observer and
 	// the relay files live under it.
@@ -212,6 +222,15 @@ type Vendor struct {
 	// core writes files as bounded one-shot exec parts whose credit is each
 	// part's exit (flow-controlled: never more than one part in flight).
 	UploadViaExec bool
+	// BoundCredentials (SandHold phase 3, the gateway model route): the
+	// vendor's create takes a credential bound to hosts (BoxSpec.Credentials)
+	// that the box sees only as a placeholder, the value put in on the wire
+	// only on requests to those hosts (in headers, query, path and, on
+	// SandHold, the body too: SANDHOLD-GW-4), with the box's network limited
+	// to an exact allow list that holds every bound host (BoxSpec.AllowHosts
+	// with AllowHostsSet, asked strictly). The gateway route is offered only
+	// on such a row (internal/sandboxroute row G3).
+	BoundCredentials bool
 	// Deliveries are the workspace deliveries the row offers
 	// (internal/workspace Delivery values); the hosted prepare step resolves
 	// the run's source through workspace.DeliveryFor with them. The vendor
@@ -266,6 +285,12 @@ type Vendor struct {
 	// (BoxSpec.Isolation) and the wire client refuses, and deletes, a box
 	// the vendor says got less.
 	SeveralIsolations bool
+	// HostAllowList (the SandHold row): a create can ask for the hosts a
+	// box may reach on the internet tier and the box's network is read
+	// back after it (IP-5), so [terminal.sandbox].egress_allow_hosts is
+	// applied by the vendor rather than refused as it is for a block-all or
+	// allow-all box.
+	HostAllowList bool
 	// DefaultImageLacks are programs the vendor's default image (the one a
 	// box gets when no template is set) is known not to have, each with the
 	// live run or page that showed it (lane UX, item H4). A launch with no
@@ -591,9 +616,22 @@ var vendors = map[string]Vendor{
 		// the relay's second stream is the same socket's pipe mode (exact
 		// bytes, stderr apart, a stdin end of its own), or a second terminal
 		// session put in raw mode on a Shared sandbox or a node from before
-		// the pipe mode. No reattach: the node ends a terminal session when
-		// its socket goes.
-		RelayStdin: true, GuestPTY: false, Reattach: false,
+		// the pipe mode. No vendor reattach: the node ends a terminal session
+		// when its socket goes. The agent's keeper is started detached by a
+		// plain exec (KeeperByExec) and reattached over a pipe; held dark
+		// (GuestReattach false) until a live node shows the detached keeper
+		// outlives its exec (REM-13). A Shared sandbox has no pipe, so it
+		// never gets a keeper.
+		RelayStdin: true, GuestPTY: false, Reattach: false, GuestReattach: false, KeeperByExec: true,
+		// A create takes `credentials` bound to hosts the box sees only as a
+		// placeholder ("sandhold-ph-" + 32 hex). The node's egress layer puts
+		// the value in on HTTPS to those hosts in headers, query, path AND
+		// the request body (JSON, form and text bodies up to 1 MiB), on a
+		// target that enforces an allow list only. Held false in v1.49.1
+		// (SANDHOLD-GW-4): the gateway model route is refused with a plain
+		// reason until a live node check passes (docs/sandbox-sandhold.md
+		// "What is not verified yet").
+		BoundCredentials: false,
 		// The node runs every command as its sandbox user, which has no fixed
 		// home path; /workspace is made and handed to that user at create.
 		BoxHome: "/tmp/observer-home", BoxWorkspace: "/workspace", NoRootExec: true,
@@ -615,16 +653,13 @@ var vendors = map[string]Vendor{
 			"whether a cancelled streamed exec ends the command in the box",
 		},
 		ReadyWaitSeconds: 60,
-		NodeEndpoint:     true, SeveralIsolations: true,
-		// A SandHold profile sets the box up; the agent installs at first
-		// start as with no profile (its network must reach the tool's
-		// registry).
+		NodeEndpoint:     true, SeveralIsolations: true, HostAllowList: true,
+		// A SandHold template is a setup (isolation, network, size,
+		// packages), not an image holding the agent tool, so a launch from
+		// one still installs the tool as a launch with none does.
 		TemplateIsSetup: true,
-		// The live tree uploaded, or a public repository the box clones itself
-		// (the internet tier, over the profile's own allow list: a profile that
-		// does not reach the git host fails the clone, never widens it). The box
-		// assessment's fetch box (security_assess_box_fetch.go) is the one other
-		// reader of this row's remote_clone.
+		// The live tree uploaded, or a public repository the box clones
+		// itself (the internet tier), as on the other vendor rows.
 		Deliveries: []string{"upload_snapshot", "remote_clone"},
 	},
 	// Docker's cloud sandboxes (lane SBX-DOCKER): the Docker Agentic

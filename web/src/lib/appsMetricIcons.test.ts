@@ -24,8 +24,8 @@ test("AI apps metrics have distinct glyphs, unused by the shared table", () => {
   }
 });
 
-// Fork change: web2 is loaded at run time (a computed specifier tsc does not
-// resolve), so the public snapshot, which lacks web2/, skips this test.
+// web2 is loaded at run time (a computed specifier tsc does not resolve), so
+// the public tree, which lacks web2/, skips this test (web2Absent.ts).
 const ORG_ICONS = "../../../web2/src/lib/orgMetricIcons.ts";
 test("an AI apps metric the org also draws uses the org's glyph", { skip: web2Skip("web2/src/lib/orgMetricIcons.ts") }, async () => {
   const { ORG_METRIC_ICONS } = (await import(ORG_ICONS)) as { ORG_METRIC_ICONS: Record<string, unknown> };

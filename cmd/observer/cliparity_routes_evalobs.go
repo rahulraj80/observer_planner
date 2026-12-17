@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -19,9 +20,10 @@ import (
 )
 
 // cliparity_routes_evalobs.go: the T18.3 routes (cliparity_routes.go) of the
-// report verbs that only printed: `report share`, `model-value`, `learn`,
-// `loc reconcile`, `guidance scan` and `export`. (The eval and admission
-// routes of the private fork are AI Apps work, which stays out of this one.) Each handler calls the function its verb
+// eval and admission verbs, and of the report verbs that only printed: `eval
+// run`, `eval dataset create-from-traces`, `obs admission lint / simulate /
+// verify`, `report share`, `model-value`, `learn`, `loc reconcile`,
+// `guidance scan` and `export`. Each handler calls the function its verb
 // calls. `chart cache-share` needs no route: it draws the buckets
 // GET /api/timeseries/cost already serves, and the Cost page now charts them.
 // None of these verbs is guarded for an agent, so neither is its route.
@@ -29,12 +31,17 @@ import (
 func init() {
 	cliTwinRouteFuncs = append(cliTwinRouteFuncs, evalobsCLITwinRoutes)
 	for pattern, row := range map[string]webParity{
-		"GET /api/report/share":            {Verb: "report share"},
-		"GET /api/routing/model-value":     {Verb: "model-value"},
-		"POST /api/learn":                  {Verb: "learn"},
-		"POST /api/loc/reconcile":          {Verb: "loc reconcile"},
-		"POST /api/projects/guidance/scan": {Verb: "guidance scan"},
-		"GET /api/export/rows":             {Verb: "export"},
+		"POST /api/obs/eval/run":                  {Verb: "eval run", Also: []string{"obs eval run"}},
+		"POST /api/obs/eval/datasets/from-traces": {Verb: "eval dataset create-from-traces", Also: []string{"obs eval dataset create-from-traces"}},
+		"GET /api/obs/admission/lint":             {Verb: "obs admission lint"},
+		"POST /api/obs/admission/simulate":        {Verb: "obs admission simulate"},
+		"POST /api/obs/admission/verify":          {Verb: "obs admission verify"},
+		"GET /api/report/share":                   {Verb: "report share"},
+		"GET /api/routing/model-value":            {Verb: "model-value"},
+		"POST /api/learn":                         {Verb: "learn"},
+		"POST /api/loc/reconcile":                 {Verb: "loc reconcile"},
+		"POST /api/projects/guidance/scan":        {Verb: "guidance scan"},
+		"GET /api/export/rows":                    {Verb: "export"},
 	} {
 		dashboardWebParity[pattern] = row
 	}
@@ -45,7 +52,13 @@ func init() {
 }
 
 func evalobsCLITwinRoutes(env cliTwinEnv) []dashapi.ExtraRoute {
+	evals := dashapi.Section("app-evals")
 	return []dashapi.ExtraRoute{
+		env.route("POST /api/obs/eval/run", "eval run", evals, env.evalRunHandler),
+		env.route("POST /api/obs/eval/datasets/from-traces", "eval dataset create-from-traces", evals, env.evalDatasetFromTracesHandler),
+		env.route("GET /api/obs/admission/lint", "obs admission lint", dashapi.SectionPolicies, env.admissionLintHandler),
+		env.route("POST /api/obs/admission/simulate", "obs admission simulate", dashapi.SectionPolicies, env.admissionSimulateHandler),
+		env.route("POST /api/obs/admission/verify", "obs admission verify", dashapi.SectionPolicies, env.admissionVerifyHandler),
 		env.route("GET /api/report/share", "report share", dashapi.Section("cost"), env.reportShareHandler),
 		env.route("GET /api/routing/model-value", "model-value", dashapi.Section("routing"), env.modelValueHandler),
 		env.route("POST /api/learn", "learn", dashapi.Section("patterns"), env.learnHandler),
@@ -68,6 +81,20 @@ func (env cliTwinEnv) configAndDB(w http.ResponseWriter) (cfgOK bool, db *sql.DB
 		return false, nil, cfg
 	}
 	return true, env.DB, c
+}
+
+// obsReady is configAndDB plus the eval plane's requireObsEnabled gate (409
+// while [observability] is off or compiled out).
+func (env cliTwinEnv) obsReady(w http.ResponseWriter) (bool, *sql.DB, config.Config) {
+	ok, db, cfg := env.configAndDB(w)
+	if !ok {
+		return false, nil, cfg
+	}
+	if err := requireObsEnabled(cfg); err != nil {
+		cliTwinJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "observability_off"})
+		return false, nil, cfg
+	}
+	return true, db, cfg
 }
 
 // costMode is the developer cost display, the seam the CLI resolves.
@@ -109,6 +136,191 @@ func queryInt(r *http.Request, name string, def int) (int, error) {
 		return 0, fmt.Errorf("%s must be a whole number", name)
 	}
 	return n, nil
+}
+
+// ---- eval run / create-from-traces -------------------------------------------
+
+// evalRunBody is `eval run <dataset> --scorer ... [--name] [--judge-*]`.
+type evalRunBody struct {
+	Dataset        string   `json:"dataset"`
+	Scorers        []string `json:"scorers"`
+	Name           string   `json:"name,omitempty"`
+	JudgePrompt    string   `json:"judge_prompt,omitempty"`
+	JudgeModel     string   `json:"judge_model,omitempty"`
+	JudgeThreshold float64  `json:"judge_threshold,omitempty"`
+}
+
+// evalRunHandler runs obsEvalRun in the request, as the verb runs it in its
+// process (the dataset is scored before the answer; an llm_judge scorer makes
+// one judge call per item).
+func (env cliTwinEnv) evalRunHandler(w http.ResponseWriter, r *http.Request) {
+	var body evalRunBody
+	if !cliTwinWrite(w, r, &body) {
+		return
+	}
+	body.Dataset = strings.TrimSpace(body.Dataset)
+	scorers := make([]string, 0, len(body.Scorers))
+	for _, s := range body.Scorers {
+		if s = strings.TrimSpace(s); s != "" {
+			scorers = append(scorers, s)
+		}
+	}
+	if body.Dataset == "" {
+		cliTwinError(w, http.StatusBadRequest, "dataset is required")
+		return
+	}
+	if len(scorers) == 0 {
+		cliTwinError(w, http.StatusBadRequest, fmt.Sprintf("at least one scorer is required (available: %s)", strings.Join(obsEvalScorerNames(), ", ")))
+		return
+	}
+	if body.JudgeThreshold < 0 || body.JudgeThreshold > 1 {
+		cliTwinError(w, http.StatusBadRequest, "judge_threshold must be between 0 and 1")
+		return
+	}
+	ok, db, cfg := env.obsReady(w)
+	if !ok {
+		return
+	}
+	sum, err := obsEvalRun(r.Context(), cfg, db, slog.Default(), body.Dataset, scorers, strings.TrimSpace(body.Name),
+		body.JudgePrompt, strings.TrimSpace(body.JudgeModel), body.JudgeThreshold)
+	if err != nil {
+		cliTwinError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cliTwinOK(w, map[string]any{
+		"run_id": sum.RunID, "dataset": body.Dataset, "total": sum.Total, "passed": sum.Passed,
+		"pass_rate": sum.PassRate, "mean_score": sum.MeanScore,
+	})
+}
+
+// evalFromTracesBody is `eval dataset create-from-traces <name> [--description] [--limit]`.
+type evalFromTracesBody struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Limit       int    `json:"limit,omitempty"`
+}
+
+func (env cliTwinEnv) evalDatasetFromTracesHandler(w http.ResponseWriter, r *http.Request) {
+	var body evalFromTracesBody
+	if !cliTwinWrite(w, r, &body) {
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		cliTwinError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+	limit := body.Limit
+	if limit == 0 {
+		limit = 200 // the verb's --limit default
+	}
+	if limit < 0 || limit > 10000 {
+		cliTwinError(w, http.StatusBadRequest, "limit must be between 1 and 10000")
+		return
+	}
+	ok, db, cfg := env.obsReady(w)
+	if !ok {
+		return
+	}
+	id, added, err := obsEvalCreateDatasetFromTraces(r.Context(), cfg, db, slog.Default(), name, body.Description, limit)
+	if err != nil {
+		cliTwinError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cliTwinOK(w, map[string]any{"id": id, "name": name, "added": added})
+}
+
+// ---- obs admission lint / simulate / verify ------------------------------------
+
+// admissionLintHandler is `obs admission lint`: the issues and whether any is
+// fatal (the verb then exits 1).
+func (env cliTwinEnv) admissionLintHandler(w http.ResponseWriter, _ *http.Request) {
+	cfg, err := env.config()
+	if err != nil {
+		cliTwinError(w, http.StatusInternalServerError, "load config: "+err.Error())
+		return
+	}
+	issues, fatal := obsAdmissionLintCLI(cfg)
+	if issues == nil {
+		issues = []string{}
+	}
+	cliTwinOK(w, map[string]any{"issues": issues, "fatal": fatal, "fatal_count": countFatal(issues)})
+}
+
+// admissionSimulateBody is `obs admission simulate [--limit N]`.
+type admissionSimulateBody struct {
+	Limit int `json:"limit,omitempty"`
+}
+
+// admissionSimulateHandler replays captured requests through the current
+// policy (records nothing; an NL criterion makes one judge call per sample,
+// hence a POST).
+func (env cliTwinEnv) admissionSimulateHandler(w http.ResponseWriter, r *http.Request) {
+	var body admissionSimulateBody
+	if !cliTwinWrite(w, r, &body) {
+		return
+	}
+	limit := body.Limit
+	if limit == 0 {
+		limit = 100 // the verb's --limit default
+	}
+	if limit < 0 || limit > 5000 {
+		cliTwinError(w, http.StatusBadRequest, "limit must be between 1 and 5000")
+		return
+	}
+	ok, db, cfg := env.obsReady(w)
+	if !ok {
+		return
+	}
+	res, err := obsAdmissionSimulateCLI(r.Context(), cfg, db, slog.Default(), limit)
+	if err != nil {
+		cliTwinError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cliTwinOK(w, map[string]any{
+		"disabled": res.Disabled, "replayed": res.Replayed, "policy_hash": res.PolicyHash,
+		"judge_calls": res.JudgeCalls, "would_block": res.WouldBlock,
+		"decisions": nonNilCounts(res.Decisions), "per_criterion": nonNilCounts(res.PerCriterion),
+	})
+}
+
+func nonNilCounts(m map[string]int) map[string]int {
+	if m == nil {
+		return map[string]int{}
+	}
+	return m
+}
+
+// admissionVerifyHandler is `obs admission verify`: lint, a judge ping and the
+// audit chain (records nothing; the judge ping is an outbound call, hence a
+// POST). overall is FAIL when any check failed (the verb then exits 1).
+func (env cliTwinEnv) admissionVerifyHandler(w http.ResponseWriter, r *http.Request) {
+	var body struct{}
+	if !cliTwinWrite(w, r, &body) {
+		return
+	}
+	ok, db, cfg := env.obsReady(w)
+	if !ok {
+		return
+	}
+	rows, fatalLint := runAdmissionVerify(r.Context(), cfg, db)
+	type row struct {
+		Check  string `json:"check"`
+		Status string `json:"status"`
+		Detail string `json:"detail"`
+	}
+	out := make([]row, 0, len(rows))
+	overall := "PASS"
+	for _, v := range rows {
+		out = append(out, row{v.Check, v.Status, v.Detail})
+		if v.Status == "FAIL" {
+			overall = "FAIL"
+		}
+	}
+	if fatalLint == nil {
+		fatalLint = []string{}
+	}
+	cliTwinOK(w, map[string]any{"checks": out, "fatal_lint": fatalLint, "overall": overall})
 }
 
 // ---- report share ---------------------------------------------------------------

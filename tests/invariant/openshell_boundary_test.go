@@ -94,6 +94,11 @@ var openShellLiteralFiles = []string{
 	// spelt exactly as mounted so TestEveryRouteHasAPooledRow matches it; it
 	// names routes, never the capability.
 	"internal/orgserver/pooledroutes/routes.go",
+	// The org console verbs' route table (lane L5, `observer org-console`):
+	// one row per console route, the OpenShell admin routes included, each
+	// spelt exactly as the server mounts it so TestOrgConsoleWebCLIParity
+	// matches it; it names routes, never the capability.
+	"cmd/observer/orgconsole_routes.go",
 	"internal/components/catalog_server.go",
 	// The grandfathered Reach set (plan 06 18.3.3): one key per catalog
 	// component id that existed at catalog version 4, the OpenShell rows
@@ -132,6 +137,9 @@ var openShellLiteralFiles = []string{
 	"cmd/observer-org/supportbundle.go",
 	"internal/orgserver/db/pgmigrations/gen/controlshadow/manifest.go",
 	"internal/orgserver/chat/admin_orgshell.go",
+	// The assistant's generated navigation table (make navigation): it copies
+	// the page labels people see in web2, never a capability decision.
+	"internal/orgserver/chat/navigation_gen.go",
 	// The org gateway's live-check probe (lane G5, G-L1 and G-L2): its own
 	// module against the tagged SDK, never linked into a product binary.
 	"scripts/sandbox/g-l2/",

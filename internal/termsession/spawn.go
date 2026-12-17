@@ -80,6 +80,11 @@ type Spec struct {
 	// ignored for SpecAgent; an empty label disables single-flight for that
 	// setup session.
 	SetupLabel string
+	// SetupExclusive makes a labelled setup session refuse a second Create of
+	// its label while it is live (ErrSetupOpen) instead of handing back its
+	// handle: for a command that must not be driven from two tabs at once, a
+	// hosted run's re-adoption. Ignored without a SetupLabel.
+	SetupExclusive bool
 	// ShellArgv is the complete, server-derived argv for a SpecShell session
 	// (the resolved $SHELL / /bin/bash / /bin/sh, with no arguments). Non-empty
 	// ONLY for SpecShell and NEVER client-supplied; ignored for every other
@@ -167,24 +172,34 @@ type Spec struct {
 	// [terminal.sandbox].allow_osc52_clipboard; false leaves the output
 	// byte for byte as the process wrote it.
 	StripOSC52 bool
-	// KillGrace is how long a Close waits after its SIGTERM before the
-	// SIGKILL backstop (unix). Zero means DefaultKillGrace. A hosted sandbox
-	// helper sets it to cover its own bounded teardown (pull, then the
-	// vendor delete), which a two-second backstop would cut short and leave
-	// the box billing (a Kata box takes seconds to delete). Server-derived.
+	// KillGrace is how long Kill waits between the graceful SIGTERM to the
+	// session's process group and the SIGKILL backstop. Zero is the default
+	// (DefaultKillGrace); a larger value is for a run whose launcher must
+	// finish work after the terminal closes (a hosted sandbox helper's
+	// teardown pulls the transcripts and the staged diff, then deletes its
+	// box, which is billed until then). Capped at MaxKillGrace. Server-derived
+	// from the sandbox driver, never a client value. UNIX ONLY: the Windows
+	// ConPTY backend ends its child at once.
 	KillGrace time.Duration
 }
 
-// DefaultKillGrace is the SIGTERM-to-SIGKILL backstop of a Close when the
-// Spec sets no KillGrace.
+// DefaultKillGrace is the SIGTERM-to-SIGKILL wait of a session whose Spec
+// sets no KillGrace.
 const DefaultKillGrace = 2 * time.Second
 
-// killGrace is the Spec's KillGrace or DefaultKillGrace.
+// MaxKillGrace bounds a Spec's KillGrace, so no session's group outlives
+// its terminal unbounded.
+const MaxKillGrace = 15 * time.Minute
+
+// killGrace is the SIGTERM-to-SIGKILL wait Kill uses for spec.
 func (s Spec) killGrace() time.Duration {
-	if s.KillGrace > 0 {
-		return s.KillGrace
+	switch {
+	case s.KillGrace <= 0:
+		return DefaultKillGrace
+	case s.KillGrace > MaxKillGrace:
+		return MaxKillGrace
 	}
-	return DefaultKillGrace
+	return s.KillGrace
 }
 
 // ArgvMode selects the launch argv SHAPE for a SpecAgent session. It is an

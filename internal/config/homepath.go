@@ -71,6 +71,7 @@ func expandHomePaths(cfg *Config) error {
 		{"proxy.client_token_file", &cfg.Proxy.ClientTokenFile},
 		{"update.state_dir", &cfg.Update.StateDir},
 		{"workspace.default_dir", &cfg.Workspace.DefaultDir},
+		{"protect.backup_dir", &cfg.Protect.BackupDir},
 	} {
 		v, err := expandHomeWith(*f.p, filepath.Separator, os.UserHomeDir)
 		if err != nil {

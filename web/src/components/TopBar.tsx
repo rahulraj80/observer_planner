@@ -17,7 +17,6 @@ import { exportTargetFor } from "@/lib/exportTarget";
 import { exportJSONText } from "@/lib/costExport";
 import { useFilters, windowParams } from "@/lib/filters";
 import { nodeTabCrumb } from "@/lib/pageTabRoutes";
-import { forkTabCrumb } from "@/lib/sandboxesTab";
 import { useApi, useApiActivity } from "@/lib/useApi";
 import { fmtDuration } from "@/lib/format";
 import { useTheme } from "@/lib/theme";
@@ -64,7 +63,7 @@ export function TopBar({
   const { pathname, search } = useLocation();
   // The open page tab is the breadcrumb's last segment (lib/pageTabRoutes.ts,
   // the table the command palette reads too); a default tab adds nothing.
-  const tabLabel = nodeTabCrumb(pathname, search) ?? forkTabCrumb(pathname, search);
+  const tabLabel = nodeTabCrumb(pathname, search);
   // The first segment is the page's Advanced sub-group; a page in the
   // sidebar's main list or bottom strip stands alone (lib/navLayout.ts).
   const group = navCrumb(NAV_GROUPS, pathname);
@@ -161,9 +160,10 @@ export function TopBar({
                   label cut the page's own name ("Overvi...", "Code s..." at
                   1,440 px, e2e finding n4; U-32 follow-up at 1,195 px). The
                   page name is the segment that must fit. The AI apps group's
-                  label is the plane crumb already, so it is not repeated; a page in
-                  the fork's main list or bottom strip has no group label. */}
-              {group.label && group.label !== PLANE_LABEL[plane] && (
+                  label is the plane crumb already, so it is not repeated; a page
+                  in the main list or bottom strip has no group (fork,
+                  lib/navLayout.ts). */}
+              {group.label !== "" && group.id !== "apps" && (
                 <>
                   <span className={BREADCRUMB_GROUP_CLASS} data-testid="crumb-group">
                     {group.label}

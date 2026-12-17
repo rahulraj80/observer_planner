@@ -18,10 +18,10 @@ func TestRowKeysMatchIDsAndVocabulary(t *testing.T) {
 		BackendModal: true, BackendVercelSandbox: true,
 		BackendMXCAppContainer: true, BackendWSLC: true, BackendHCS: true,
 		BackendOpenShell: true, BackendOpenShellOrg: true,
-		BackendSandHold:        true,
 		BackendDockerSandboxes: true,
 		BackendInstaBox:        true,
 		BackendDaytona:         true,
+		BackendSandHold:        true,
 	}
 	for key, c := range registry {
 		if key != c.ID {
@@ -416,10 +416,10 @@ func TestRefusalAuditIsGroundedPerRow(t *testing.T) {
 		{BackendOpenShellOrg, nil, "denials happen on the org's machine and are not carried to the node in v1 (g1-design.md section 6.4)"},
 		{BackendModal, nil, "the provider enforces egress"},
 		{BackendVercelSandbox, nil, "the provider enforces egress"},
-		{BackendSandHold, nil, "the node enforces egress; Observer's gateway never sees it"},
 		{BackendDockerSandboxes, nil, "the provider enforces egress"},
 		{BackendInstaBox, nil, "the provider's own open egress; internet tier only"},
 		{BackendDaytona, nil, "the provider enforces egress"},
+		{BackendSandHold, nil, "the node enforces egress; Observer's gateway never sees it"},
 		{BackendCodespaces, nil, "planned"},
 		{BackendCoder, nil, "planned"},
 		{BackendK8sAgentSandbox, nil, "planned"},
@@ -564,8 +564,8 @@ func TestSetupBetaRows(t *testing.T) {
 
 // TestSandHoldRow (SandHold notes 41 D2 and D3): the sandhold row is an
 // offered preview remote row, explicit-only, documented and fake-tested
-// only with its first live run owed (setup is the connect command, so the
-// setup column says why there is no plan), whose
+// only with its first live run owed (setup is the connect step, then the
+// hosted custody and consent steps), whose
 // static class is the weakest a node offers and is claimed, never more, and
 // whose key lives in its own keychain service.
 func TestSandHoldRow(t *testing.T) {
@@ -577,7 +577,7 @@ func TestSandHoldRow(t *testing.T) {
 	if c.Iso.Location != vocab.LocationRemote || c.Iso.Class != vocab.ClassProcess || c.Iso.ClassSource != vocab.SourceClaimed {
 		t.Errorf("iso %+v", c.Iso)
 	}
-	if len(c.Setup) != 0 || !strings.Contains(c.SetupUnavailable, "observer sandbox connect") {
+	if !slices.Equal(c.Setup, []string{"sandhold-connect", "hosted-custody", "hosted-consent"}) || c.SetupUnavailable != "" {
 		t.Errorf("setup %v / %q", c.Setup, c.SetupUnavailable)
 	}
 	if !slices.Equal(c.KeystoreServices, []string{"sbo-sandbox-sandhold-v1"}) {
@@ -596,5 +596,31 @@ func TestSandHoldRow(t *testing.T) {
 	}
 	if strings.Contains(c.Note, "refused by name") || !strings.Contains(c.Note, "the full live register is still owed") {
 		t.Errorf("note %q", c.Note)
+	}
+	if c.Term.Reattach != ReattachNone || c.LifetimeCapSeconds != 0 {
+		t.Errorf("term %+v lifetime %d: the node's /pty ends with its socket, and the keep-alive (not a hard cap) bounds a box", c.Term, c.LifetimeCapSeconds)
+	}
+}
+
+// TestAppBoxesRows: a row that holds an AI app's SDK sandbox boxes
+// (docs/sdk-sandbox.md) is an offered remote row the user names explicitly,
+// whose data leaving the machine is disclosed. Code leaves the machine for
+// such a box, so a local row never declares it, and today the SandHold row
+// is the only one.
+func TestAppBoxesRows(t *testing.T) {
+	t.Parallel()
+	var got []string
+	for _, id := range IDs() {
+		c, _ := Get(id)
+		if !c.AppBoxes {
+			continue
+		}
+		got = append(got, id)
+		if !c.Offered() || !c.ExplicitOnly || c.Iso.Location != vocab.LocationRemote || !slices.Contains(c.Discloses, DiscloseDataLeaves) {
+			t.Errorf("%s: an app-box row must be offered, explicit, remote and disclose data leaving: %+v", id, c)
+		}
+	}
+	if !slices.Equal(got, []string{BackendSandHold}) {
+		t.Errorf("app-box rows %v", got)
 	}
 }

@@ -75,6 +75,21 @@ type Config struct {
 	// ShellWrap is the opt-in [shell_wrap] "wrapped command" shell
 	// integration (backlog item 7); see ShellWrapConfig. Zero value = off.
 	ShellWrap ShellWrapConfig `toml:"shell_wrap"`
+	// Protect is how Observer looks after its own state and its host; see
+	// ProtectConfig. Default on.
+	Protect ProtectConfig `toml:"protect"`
+	// LLM configures the optional LLM analysis connections
+	// (docs/design/standup-briefing.md §3.2) — one endpoint you can point
+	// briefing narrative / Q&A / summaries at. LOCAL-ONLY. OPT-IN and never
+	// load-bearing: the zero value (no [llm] section) reproduces exactly the
+	// data-only briefing, and a configured remote connection still needs
+	// allow_remote=true before it can be selected. Secrets are env-ref or
+	// OS-keychain refs only — never written to config. See llm.go.
+	LLM LLMConfig `toml:"llm"`
+	// Licenses configures the license/plan inventory (docs/design/
+	// api-intelligence.md §5.2). LOCAL-ONLY, never distributed. OPT-IN:
+	// default empty → list-price everywhere. See licenses.go.
+	Licenses LicenseConfig `toml:"licenses"`
 	// Workspace is the [workspace] block: Observer's default workspace
 	// folder (see WorkspaceConfig). Zero value = the built-in
 	// <home>/observer-workspace.
@@ -129,14 +144,6 @@ type Config struct {
 	// When enabled with endpoint+credential, decision components emit
 	// system_agent OTLP runs through emit.Sink to the org gateway.
 	SelfObs SelfObsConfig `toml:"selfobs"`
-	// AggregateShare is the [aggregate_share] surface — the opt-in aggregate
-	// rail (docs/plans/g25-optin-aggregate-rail-design-2026-07-11.md). OPT-IN,
-	// default OFF in every path (zero value AND the loader's partial-merge
-	// default): it is the product's first first-party network call outside the
-	// Teams org-push, so the rail is inert unless the operator explicitly
-	// consents via `observer aggregate enable`. Deliberately TOP-LEVEL, not
-	// under [org_client], because it is org-independent (works for solo nodes).
-	AggregateShare AggregateShareConfig `toml:"aggregate_share"`
 	// Remote is the [remote] surface — remote dashboard access
 	// (docs/plans/remote-dashboard-access-plan-2026-07-12.md). LOCAL-ONLY,
 	// never distributed via [org_client.share] and never a server-forced
@@ -178,18 +185,6 @@ type Config struct {
 	// every compiled component active, exactly as before the block existed.
 	// See ComponentsConfig.
 	Components ComponentsConfig `toml:"components,omitempty"`
-	// LLM configures the optional LLM analysis connections
-	// (docs/design/standup-briefing.md §3.2) — one endpoint you can point
-	// briefing narrative / Q&A / summaries at. LOCAL-ONLY. OPT-IN and never
-	// load-bearing: the zero value (no [llm] section) reproduces exactly the
-	// data-only briefing, and a configured remote connection still needs
-	// allow_remote=true before it can be selected. Secrets are env-ref or
-	// OS-keychain refs only — never written to config. See llm.go.
-	LLM LLMConfig `toml:"llm"`
-	// Licenses configures the license/plan inventory (docs/design/
-	// api-intelligence.md §5.2). LOCAL-ONLY, never distributed. OPT-IN:
-	// default empty → list-price everywhere. See licenses.go.
-	Licenses LicenseConfig `toml:"licenses"`
 }
 
 // Device-session lifetime defaults for the [remote] block, in MINUTES. They are
@@ -355,44 +350,6 @@ type RemoteNotifyConfig struct {
 	Events []string `toml:"events"`
 }
 
-// DefaultAggregateEndpoint is the published default collector endpoint for
-// the opt-in aggregate rail (design §9.2). It is seeded by Default() so a
-// partial-merge install inherits it; a change to a non-approved host requires
-// [aggregate_share].allow_custom_endpoint AND invalidates the consent receipt.
-const DefaultAggregateEndpoint = "https://aggregate.superbased.app/v1/submit"
-
-// approvedAggregateHosts is the closed set of hosts the aggregate rail may
-// submit to without the self-host/testing escape (design §9.2, finding #21).
-var approvedAggregateHosts = map[string]bool{
-	"aggregate.superbased.app": true,
-}
-
-// AggregateShareConfig is the [aggregate_share] surface — the opt-in aggregate
-// rail (docs/plans/g25-optin-aggregate-rail-design-2026-07-11.md §9.2). It is
-// OPT-IN and default OFF in EVERY path: the zero value has Enabled=false, and
-// the loader's partial-merge default (Default()) also leaves Enabled=false —
-// only Endpoint is seeded to the published constant. Unlike CacheTrack/Predict
-// (default-ON), the whole rail stays inert until the operator consents via
-// `observer aggregate enable`. Deliberately TOP-LEVEL (not under [org_client])
-// because it is org-independent — it works for solo nodes and never touches
-// the Teams wire.
-type AggregateShareConfig struct {
-	// Enabled gates the whole rail. Default FALSE (zero value AND partial-
-	// merge). Even when true, the daemon submits only while a valid consent
-	// receipt exists (design §9.1/§9.3) — enabling in config alone never
-	// bypasses consent.
-	Enabled bool `toml:"enabled"`
-	// Endpoint is the collector URL the coarsened monthly aggregate would be
-	// POSTed to. Validated at load: HTTPS-only, no credentials/query, host on
-	// the approved list unless AllowCustomEndpoint. A change invalidates the
-	// consent receipt (re-consent required). Default DefaultAggregateEndpoint.
-	Endpoint string `toml:"endpoint"`
-	// AllowCustomEndpoint is the explicit self-host / testing escape (design
-	// §9.2): only with it true may Endpoint point at a non-approved host.
-	// Default false.
-	AllowCustomEndpoint bool `toml:"allow_custom_endpoint"`
-}
-
 // TerminalSandboxConfig is the [terminal.sandbox] block — B9 filesystem-
 // isolated terminals (docs/plans/b9-sandboxed-terminals-implementation-plan-2026-08-08.md
 // §5). Separate from [terminal.launch] (the consent-gated AUTHORIZATION
@@ -515,6 +472,11 @@ type TerminalSandboxConfig struct {
 	// allows no host at all (the model proxy still works). Never read from
 	// the file.
 	PinnedNoEgressHost string `toml:"-" json:"-"`
+	// PinnedEgressHosts is set only by the governance overlay when an org
+	// pin of egress_allow_hosts applied (whether or not it left a host): the
+	// list is then the organization's, not only this machine's. Never read
+	// from the file.
+	PinnedEgressHosts bool `toml:"-" json:"-"`
 	// ProviderDirect is the organization's direct model-provider egress
 	// posture for sandboxed internet runs (operator ruling DEC-9, gap review
 	// OBS-8a, node.governance key terminal.sandbox.provider_direct):
@@ -663,6 +625,19 @@ type TerminalSandboxConfig struct {
 	// "openshell" is in Backends.
 	OpenShell TerminalSandboxOpenShellConfig `toml:"openshell"`
 
+	// SandHold is [terminal.sandbox.sandhold], the SandHold hosted row
+	// (internal/config/sandbox_sandhold.go; beta, explicit-only). Read only
+	// while the terminals.sandbox.sandhold component is active AND
+	// "sandhold" is in Backends. Its node and key come from `observer
+	// sandbox connect`, never from this file.
+	SandHold TerminalSandboxSandHoldConfig `toml:"sandhold"`
+
+	// Apps is [terminal.sandbox.apps], the SDK sandbox facility
+	// (internal/config/sandbox_apps.go, docs/sdk-sandbox.md): the boxes an
+	// AI app asks for with a person-minted app token. Read only while the
+	// apps.sandbox component is active (off by default).
+	Apps TerminalSandboxAppsConfig `toml:"apps"`
+
 	// VM is [terminal.sandbox.vm], the Cloud Hypervisor microVM driver
 	// (sandbox plan v2 sections 10 and 10.1, lane SBX-P4; beta). Read only
 	// while the terminals.sandbox.vm component is active AND
@@ -722,6 +697,14 @@ type TerminalSandboxHostedConfig struct {
 	// DailyBoxMinutes caps the box-minutes per provider per UTC day; a
 	// launch over it refuses. Default 240, 5 to 10080.
 	DailyBoxMinutes int `toml:"daily_box_minutes"`
+	// LimitsSet records whether max_run_minutes and daily_box_minutes were
+	// actually set (a file, an env override or a verified governance pin),
+	// as opposed to their shipped defaults (hosted_limits_set.go). A
+	// kept-alive row (one whose box is extended while its run is active,
+	// the SandHold row) applies only the limits set here: the built-in
+	// defaults are sized for a box created with its whole timeout. Never
+	// read from or written to the file.
+	LimitsSet HostedLimitKeys `toml:"-" json:"-"`
 	// DBExport turns on the in-box database export at teardown (lane
 	// LEFT-SBX, opt-in by orchestrator ruling P-141): consistent copies of
 	// the tool's SQLite stores (conversation content, up to 1 GiB a run)
@@ -758,6 +741,17 @@ type TerminalSandboxHostedConfig struct {
 	// ride the run's relay home, where guard decides, and a dropped relay
 	// blocks a gate hook.
 	GuardHooks string `toml:"guard_hooks"`
+	// ModelRoute asks for a hosted run's model route (SandHold phase 3,
+	// docs/sandbox-sandhold-org.md "The AI gateway route"): "" (the
+	// default) takes the route the key custody gives (the capture relay, or
+	// a key in the box); "gateway" sends the agent's model calls to the
+	// organization's AI gateway with a key for that run only, which the
+	// sandbox service holds bound to the gateway host and the box sees only
+	// as a placeholder. Beta: taken only when asked for, only on a managed
+	// machine whose organization turned the route on, only on a row that
+	// can hold a bound key, and refused with the reason when any of that
+	// does not hold (never sent another way).
+	ModelRoute string `toml:"model_route"`
 	// CloneWhere is where a hosted row's "Clone a remote URL" source
 	// clones (decision SBXD-5): auto (the default) clones a repository
 	// that answers an anonymous listing in the box and any other on this
@@ -790,11 +784,6 @@ type TerminalSandboxHostedConfig struct {
 	E2B    TerminalSandboxHostedProviderConfig `toml:"e2b"`
 	Modal  TerminalSandboxHostedProviderConfig `toml:"modal"`
 	Vercel TerminalSandboxHostedProviderConfig `toml:"vercel"`
-	// SandHold is the SandHold row's table: its template (a template saved
-	// on the node, which may hold the agent tool) and box_binary only. Its
-	// node is the one `observer sandbox connect` signed in to (or
-	// SANDHOLD_URL), never a region or an endpoint here.
-	SandHold TerminalSandboxHostedProviderConfig `toml:"sandhold"`
 	// Docker is the Docker Sandboxes table (lane SBX-DOCKER).
 	Docker TerminalSandboxHostedProviderConfig `toml:"docker"`
 	// OpenShellOrg is the org-hosted OpenShell row's block (lane G4).
@@ -1570,6 +1559,21 @@ func Default() Config {
 		// a cheap header parse on the proxy path. Same partial-merge rule
 		// as CacheTrack — an install with no [predict] section keeps
 		// Enabled=true.
+		// Protect is default-ON under the same partial-merge rule as
+		// CacheTrack and Predict: a [protect] section that sets one key must
+		// not switch the others to their zero values.
+		Protect: ProtectConfig{
+			Monitor:                 true,
+			Backup:                  true,
+			LogRepeatsPerMinute:     30,
+			BackupEveryHours:        6,
+			BackupDatabaseEveryDays: 7,
+			Recover:                 true,
+			Arrest:                  true,
+			CPUPercentLimit:         100,
+			MemoryMBLimit:           2048,
+			DiskWriteMBPerHourLimit: 3072,
+		},
 		Predict: PredictConfig{
 			Enabled:                true,
 			YoungSessionMessages:   3,
@@ -1649,9 +1653,12 @@ func Default() Config {
 		// section gets this seed, so it applies on upgrade too; an explicit
 		// `tier = "off"` or `enabled = false` in the file still wins, and the
 		// OBSERVER_TELEMETRY=off kill switch stops everything. The daemon
-		// prints and logs a one-time notice before the first batch
-		// (cmd/observer showTelemetryNoticeOnce) and the dashboard shows a
-		// dismissible banner (/api/telemetry/notice).
+		// prints a one-time notice on a terminal (cmd/observer
+		// offerTelemetryNotice) and the dashboard and VS Code show it; it
+		// never holds the first batch back, and the default is the same
+		// signed in to SuperBased Cloud or not (fork delta, Rahul's
+		// 2026-12-14 and 2026-12-15 rulings; TestTelemetryDefaultIsBaseline-
+		// ToSuperBasedCloud pins it).
 		Telemetry: TelemetryConfig{
 			Tier:                 "baseline",
 			Endpoint:             DefaultTelemetryEndpoint,
@@ -1704,17 +1711,6 @@ func Default() Config {
 			IncludeSidechains:     false,
 			BackfillOnStart:       false,
 			RetentionDays:         0,
-		},
-		// AggregateShare (opt-in aggregate rail) is OFF by default in every
-		// path. Unlike CacheTrack/Predict, the partial-merge default keeps
-		// Enabled=false — only Endpoint is seeded so a consenting operator
-		// inherits the published collector without hand-typing it. The zero
-		// value (no [aggregate_share] section) is also OFF. LOCAL-ONLY,
-		// org-independent, never on the Teams wire.
-		AggregateShare: AggregateShareConfig{
-			Enabled:             false,
-			Endpoint:            DefaultAggregateEndpoint,
-			AllowCustomEndpoint: false,
 		},
 		// Remote (remote dashboard access) is OFF by default in every path:
 		// exposure is the first network-facing node surface, so the zero value
@@ -1837,7 +1833,14 @@ func Default() Config {
 				MXC:                    TerminalSandboxMXCConfig{StopGraceSeconds: 5, ProbeTimeoutSeconds: 30},
 				AppleContainer:         TerminalSandboxAppleContainerConfig{MemoryMiB: 4096, CPUs: 4},
 				Landlock:               TerminalSandboxLandlockConfig{MinABI: 9},
-				VM:                     TerminalSandboxVMConfig{VMM: "cloud-hypervisor", VCPUs: 2, MemoryMB: 4096, WorkspaceDelivery: "virtiofs"},
+				// [terminal.sandbox.sandhold]: a 15-minute box kept alive
+				// while the run is active, up to a day; never paused.
+				SandHold: TerminalSandboxSandHoldConfig{TimeoutSeconds: SandHoldDefaultTimeoutSeconds, MaxLifetimeSeconds: SandHoldDefaultMaxLifetimeSeconds},
+				Apps: TerminalSandboxAppsConfig{
+					TimeoutSeconds: AppsSandboxDefaultTimeoutSeconds, MaxLifetimeSeconds: AppsSandboxDefaultMaxLifetimeSeconds,
+					BoxesAtOnce: AppsSandboxDefaultBoxesAtOnce, RunsPerMinute: AppsSandboxDefaultRunsPerMinute, BoxMinutesPerDay: AppsSandboxDefaultBoxMinutesPerDay,
+				},
+				VM: TerminalSandboxVMConfig{VMM: "cloud-hypervisor", VCPUs: 2, MemoryMB: 4096, WorkspaceDelivery: "virtiofs"},
 				// [terminal.sandbox.setup]: elevated setup steps stay guide
 				// steps until the person turns the key on (P-250).
 				Setup: TerminalSandboxSetupConfig{AllowElevated: false},
@@ -2060,6 +2063,9 @@ func Default() Config {
 			AgentUpstreams:  map[string]string{OpenCodeZenLane: "https://opencode.ai/zen"},
 			ClientTokenFile: DefaultProxyClientTokenFile,
 			AppLanes:        ProxyAppLanesConfig{Budget: AppLaneBudgetEnforce, IncludeUsage: true},
+			// The keyless Zen pass-through, on as shipped (fork review
+			// ZEN-3 added the switch; the default is the operator's call).
+			ZenPassThrough: true,
 		},
 		Compression: CompressionConfig{
 			Shell: ShellConfig{
@@ -2340,6 +2346,7 @@ func LoadGovernance(opts LoadOptions) (Config, GovernanceOutcome, error) {
 	// snapshot); nothing that enforces reads it.
 	ownGuard := ownGuardSwitchesOf(cfg.Guard, metas, opts.Env)
 	cfg.TerminalLaunchSet = terminalLaunchKeysOf(metas, opts.Env)
+	cfg.Terminal.Sandbox.Hosted.LimitsSet = hostedLimitKeysOf(metas, opts.Env)
 
 	// Governance overlay — the LAST merge step (§1.3). Everything above is
 	// the ungoverned config; the overlay is applied to a COPY so a
@@ -2372,6 +2379,8 @@ func LoadGovernance(opts LoadOptions) (Config, GovernanceOutcome, error) {
 	gout.PinsInForce = pinned
 	applyGovernancePins(&governed, pinned, &gout)
 	governed.TerminalLaunchSet = governed.TerminalLaunchSet.withPinned(gout.Applied)
+	governed.Terminal.Sandbox.Hosted.LimitsSet = governed.Terminal.Sandbox.Hosted.LimitsSet.withPinned(gout.Applied).
+		withPinValues(cfg.Terminal.Sandbox.Hosted.LimitsSet, pinned, gout.Applied)
 	governed.Deferred = append(append([]string(nil), governed.Deferred...), deferUnsupported(&governed)...)
 	governed.Inert = append(append([]string(nil), governed.Inert...), setAsideInactiveSections(&governed)...)
 	if err := Validate(governed); err != nil {
@@ -2492,6 +2501,9 @@ func mergeTOMLFile(cfg *Config, path string) (toml.MetaData, error) {
 	if err != nil {
 		return toml.MetaData{}, fmt.Errorf("config.Load: parse %s: %w", path, err)
 	}
+	// A planner install's old SandHold table still counts
+	// (sandbox_sandhold_planner_legacy.go).
+	applyPlannerSandholdLegacy(cfg, body, meta)
 	return meta, nil
 }
 
@@ -2647,9 +2659,6 @@ func Validate(cfg Config) error {
 	if err := validateProcessObs(cfg.Observer.Process); err != nil {
 		return err
 	}
-	if err := validateAggregateShare(cfg.AggregateShare); err != nil {
-		return err
-	}
 	if err := validateTerminal(cfg.Terminal); err != nil {
 		return err
 	}
@@ -2779,8 +2788,18 @@ func validateCacheWarmAndBrowser(cfg Config) error {
 			return fmt.Errorf("config: cachewarm.keepwarm.mode %q not in {off, advise, enforce}", cfg.CacheWarm.Keepwarm.Mode)
 		}
 	}
-	if err := validateBrowser(cfg.Browser); err != nil {
-		return err
+	switch cfg.Browser.GranularityCeiling {
+	case "", "usage_only", "redacted", "full":
+	default:
+		return fmt.Errorf("config: browser.granularity_ceiling %q not in {usage_only, redacted, full}", cfg.Browser.GranularityCeiling)
+	}
+	if cfg.Browser.IngestTimeoutMS > maxBrowserIngestTimeoutMS {
+		// The end-to-end browser ingest (db.Open + store.Ingest, bounded by
+		// BrowserConfig.IngestTimeout()) must finish before the native host's
+		// 40s reply cap tears down the WSL bridge and kills the child
+		// mid-write. Reject a value that would break that guarantee rather
+		// than silently clamp, so the operator learns their setting is unsafe.
+		return fmt.Errorf("config: browser.ingest_timeout_ms %d exceeds the maximum %d (it must stay below the native-messaging host's 40000ms reply cap so a slow ingest is never killed mid-write)", cfg.Browser.IngestTimeoutMS, maxBrowserIngestTimeoutMS)
 	}
 	return nil
 }
@@ -3104,27 +3123,6 @@ func validateTerminalSandbox(c TerminalSandboxConfig) error {
 	return nil
 }
 
-// validateBrowser validates the [browser] block: granularity ceiling and
-// ingest timeout must be within bounds. The ingest timeout bound is
-// intentionally strict — it must stay below the native-messaging host's 40s
-// reply cap so a slow ingest is never killed mid-write.
-func validateBrowser(c BrowserConfig) error {
-	switch c.GranularityCeiling {
-	case "", "usage_only", "redacted", "full":
-	default:
-		return fmt.Errorf("config: browser.granularity_ceiling %q not in {usage_only, redacted, full}", c.GranularityCeiling)
-	}
-	if c.IngestTimeoutMS > maxBrowserIngestTimeoutMS {
-		// The end-to-end browser ingest (db.Open + store.Ingest, bounded by
-		// BrowserConfig.IngestTimeout()) must finish before the native host's
-		// 40s reply cap tears down the WSL bridge and kills the child
-		// mid-write. Reject a value that would break that guarantee rather
-		// than silently clamp, so the operator learns their setting is unsafe.
-		return fmt.Errorf("config: browser.ingest_timeout_ms %d exceeds the maximum %d (it must stay below the native-messaging host's 40000ms reply cap so a slow ingest is never killed mid-write)", c.IngestTimeoutMS, maxBrowserIngestTimeoutMS)
-	}
-	return nil
-}
-
 // sandboxChoice is one closed-choice [terminal.sandbox] key: its name under
 // terminal.sandbox, the value set, and the allowed values ("" is always
 // allowed: the default).
@@ -3372,19 +3370,17 @@ func validateTerminalSandboxHosted(c TerminalSandboxHostedConfig) error {
 	if err := validateHostedEnums(c); err != nil {
 		return err
 	}
-	if c.SandHold.Region != "" || c.SandHold.Endpoint != "" || c.SandHold.EndpointSPKISHA256 != "" {
-		return errors.New("config: terminal.sandbox.hosted.sandhold takes template and box_binary only: its node is the one `observer sandbox connect <node-url>` signed in to, or SANDHOLD_URL")
-	}
 	if err := validateHostedUploadIgnore(c.UploadIgnore); err != nil {
 		return err
 	}
 	return validateHostedProviders(c)
 }
 
-// validateHostedProviders checks each vendor block of
-// [terminal.sandbox.hosted]: region, template, box binary and endpoint.
+// validateHostedProviders checks each vendor table of
+// [terminal.sandbox.hosted]: its region, template, box binary, endpoint and
+// private-range rule.
 func validateHostedProviders(c TerminalSandboxHostedConfig) error {
-	for name, p := range map[string]TerminalSandboxHostedProviderConfig{"e2b": c.E2B, "modal": c.Modal, "vercel": c.Vercel, "docker": c.Docker, "instabox": c.InstaBox, "daytona": c.Daytona, "sandhold": c.SandHold} {
+	for name, p := range map[string]TerminalSandboxHostedProviderConfig{"e2b": c.E2B, "modal": c.Modal, "vercel": c.Vercel, "docker": c.Docker, "instabox": c.InstaBox, "daytona": c.Daytona} {
 		if r := p.Region; r != "" && !hostedRegionRE.MatchString(r) {
 			return fmt.Errorf("config: terminal.sandbox.hosted.%s.region %q must be a region name (letters, digits and dashes)", name, r)
 		}
@@ -3435,6 +3431,8 @@ func hostedEnumKeys(c TerminalSandboxHostedConfig) []struct {
 		{"memory_images", c.MemoryImages, []string{"avoid", "refuse"}},
 		{"diff_against", c.DiffAgainst, []string{"", HostedDiffAgainstBaseline, HostedDiffAgainstHead}},
 		{"guard_hooks", c.GuardHooks, []string{"", "auto", "on", "off"}},
+		// SandHold phase 3: "" takes the custody's route.
+		{"model_route", c.ModelRoute, []string{"", "gateway"}},
 		// SBXD-5: the clone location (internal/workspace CloneWhere's
 		// vocabulary); an older file that names none gets the default, auto.
 		{"clone_where", c.CloneWhere, []string{"auto", "box", "home"}},
@@ -3503,43 +3501,6 @@ var (
 // sandboxImageDigestRE mirrors internal/sandboxoci's digest rule (config
 // stays a leaf; the mirror is pinned by a test in cmd/observer).
 var sandboxImageDigestRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._/:-]*@sha256:[a-f0-9]{64}$`)
-
-// validateAggregateShare enforces the endpoint binding (design §9.2, finding
-// #21): the collector endpoint must be HTTPS, carry no credentials or query
-// string, and resolve to an approved host unless the explicit self-host /
-// testing escape (AllowCustomEndpoint) is set. Validation runs only when the
-// rail is enabled — a default-off install with an empty/custom endpoint never
-// fails to load. A change of endpoint invalidates the consent receipt
-// (enforced at the CheckConsent seam, not here).
-func validateAggregateShare(c AggregateShareConfig) error {
-	if !c.Enabled {
-		return nil
-	}
-	if strings.TrimSpace(c.Endpoint) == "" {
-		return errors.New("config: aggregate_share.endpoint is required when aggregate_share.enabled is true")
-	}
-	u, err := url.Parse(strings.TrimSpace(c.Endpoint))
-	if err != nil {
-		return fmt.Errorf("config: aggregate_share.endpoint %q is not a valid URL: %w", c.Endpoint, err)
-	}
-	if u.Scheme != "https" {
-		return fmt.Errorf("config: aggregate_share.endpoint must be https (got %q)", u.Scheme)
-	}
-	if u.User != nil {
-		return errors.New("config: aggregate_share.endpoint must not carry credentials")
-	}
-	if u.RawQuery != "" || u.Fragment != "" {
-		return errors.New("config: aggregate_share.endpoint must not carry a query string or fragment")
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "" {
-		return fmt.Errorf("config: aggregate_share.endpoint %q has no host", c.Endpoint)
-	}
-	if !approvedAggregateHosts[host] && !c.AllowCustomEndpoint {
-		return fmt.Errorf("config: aggregate_share.endpoint host %q is not approved; set aggregate_share.allow_custom_endpoint=true only for a self-host/testing collector", host)
-	}
-	return nil
-}
 
 // validateRemote checks the [remote] block (remote-dashboard-access plan §5).
 // Validation runs only when the rail is enabled — a default-off install never

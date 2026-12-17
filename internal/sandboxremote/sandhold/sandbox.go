@@ -39,20 +39,41 @@ type Sandbox struct {
 	// NetworkNote, on a create's answer only, says the sandbox did not get
 	// the network asked for (contract sandbox-create-open-not-granted).
 	NetworkNote *NetworkNote `json:"networkNote,omitempty"`
+	// On a create's answer: the template it started from (the node calls
+	// a saved setup a profile), the size it was given and whether it came
+	// warm from the node's pool.
+	Profile string `json:"profile,omitempty"`
+	Size    *Size  `json:"size,omitempty"`
+	Start   string `json:"start,omitempty"`
+	// Credentials, on a create's answer, are the credentials the sandbox
+	// got, bound to hosts: each one's name, hosts and the placeholder the
+	// box sees in its place (contract sandbox-create-secrets; a create-time
+	// credential is answered the same way, never with its value).
+	Credentials []SandboxCredential `json:"credentials,omitempty"`
+	// Allow is the network allow list the sandbox got (a create's answer).
+	Allow []string `json:"allow,omitempty"`
 	// On a create's answer from a node with profiles (2026-12-01): the
-	// profile it started from, the packages installed before hand-over,
-	// the size it was given and whether it came warm from the node's pool.
-	Profile  string       `json:"profile,omitempty"`
-	Packages []string     `json:"packages,omitempty"`
-	Size     *ProfileSize `json:"size,omitempty"`
-	Start    string       `json:"start,omitempty"`
-	Workdir  string       `json:"workdir,omitempty"`
-	// On a create's answer with secrets (2026-12-02): the allow list the
-	// sandbox got, the hosts its bound secrets added to it, and warnings
-	// for plain secrets whose values it sees.
-	Allow            []string            `json:"allow,omitempty"`
+	// packages installed before hand-over and the folder commands start
+	// in. With secrets (2026-12-02): the hosts each bound secret added to
+	// Allow, and warnings for plain secrets whose values the box sees.
+	Packages         []string            `json:"packages,omitempty"`
+	Workdir          string              `json:"workdir,omitempty"`
 	AllowFromSecrets map[string][]string `json:"allowFromSecrets,omitempty"`
 	Warnings         []string            `json:"warnings,omitempty"`
+}
+
+// SandboxCredential is one bound credential as the node reports it.
+type SandboxCredential struct {
+	Name        string   `json:"name"`
+	Hosts       []string `json:"hosts"`
+	Placeholder string   `json:"placeholder"`
+}
+
+// Size is a sandbox's size in the node's words ("1", "1Gi").
+type Size struct {
+	CPU    string `json:"cpu,omitempty"`
+	Memory string `json:"memory,omitempty"`
+	Disk   string `json:"disk,omitempty"`
 }
 
 // NetworkNote is the node's coded word that a create got a different
@@ -75,8 +96,20 @@ func (s *Sandbox) clean() {
 	for _, p := range []*string{&s.ID, &s.State, &s.Image, &s.Owner, &s.Isolation, &s.IsolationMeans, &s.Network, &s.RunsOn, &s.Engine, &s.Target, &s.Profile, &s.Start, &s.Workdir} {
 		*p = PlainLine(*p)
 	}
-	for i := range s.Packages {
-		s.Packages[i] = PlainLine(s.Packages[i])
+	for _, l := range [][]string{s.Packages, s.Warnings} {
+		for i := range l {
+			l[i] = PlainLine(l[i])
+		}
+	}
+	if len(s.AllowFromSecrets) > 0 {
+		fs := make(map[string][]string, len(s.AllowFromSecrets))
+		for k, hosts := range s.AllowFromSecrets {
+			for i := range hosts {
+				hosts[i] = PlainLine(hosts[i])
+			}
+			fs[PlainLine(k)] = hosts
+		}
+		s.AllowFromSecrets = fs
 	}
 	if z := s.Size; z != nil {
 		z.CPU, z.Memory, z.Disk = PlainLine(z.CPU), PlainLine(z.Memory), PlainLine(z.Disk)
@@ -92,6 +125,16 @@ func (s *Sandbox) clean() {
 		for _, p := range []*string{&n.Code, &n.Asked, &n.Got, &n.Why, &n.Fix} {
 			*p = PlainLine(*p)
 		}
+	}
+	for i := range s.Credentials {
+		c := &s.Credentials[i]
+		c.Name, c.Placeholder = PlainLine(c.Name), PlainLine(c.Placeholder)
+		for j := range c.Hosts {
+			c.Hosts[j] = PlainLine(c.Hosts[j])
+		}
+	}
+	for i := range s.Allow {
+		s.Allow[i] = PlainLine(s.Allow[i])
 	}
 }
 
@@ -155,8 +198,8 @@ func (n NetworkNote) Words() string {
 }
 
 // CreateRequest is what POST /v1/sandboxes is sent. Template names a
-// saved setup, a profile (sent as "template", the name every node knows);
-// what the request itself says wins field by field (note 43).
+// saved setup on the node; what the request itself says wins field by
+// field (note 43).
 type CreateRequest struct {
 	Template       string            `json:"template,omitempty"`
 	Image          string            `json:"image,omitempty"`
@@ -172,6 +215,16 @@ type CreateRequest struct {
 	// (container, user-kernel, microvm) the node must meet.
 	Placement *CreatePlacement `json:"placement,omitempty"`
 	Network   *CreateNetwork   `json:"network,omitempty"`
+	// Credentials are create-time credentials bound to hosts: the node
+	// sets each one's environment variable to a placeholder in the box and
+	// puts the value in only on HTTPS requests to its hosts, in headers,
+	// query, path AND the body (JSON, form and text bodies up to 1 MiB;
+	// control/internal/egressgw/swap.go at 579aec2bc9). So a placeholder an
+	// agent prints into its conversation comes back as the real value in
+	// its next request to that host (SANDHOLD-GW-4: the AI gateway redacts
+	// the caller's own key from what it receives). Never answered back
+	// (credentials.go).
+	Credentials []CreateCredential `json:"credentials,omitempty"`
 }
 
 // CreatePlacement is a create's placement member.
@@ -187,6 +240,10 @@ type CreatePlacement struct {
 type CreateNetwork struct {
 	Allow []string `json:"allow,omitempty"`
 	Open  bool     `json:"open,omitempty"`
+	// Strict asks the node to refuse a create whose network it cannot give
+	// as asked (409 with a code; contract sandbox-create-open-strict)
+	// rather than give another one.
+	Strict bool `json:"strict,omitempty"`
 }
 
 // sandboxIDPattern is the shape of a sandbox id before it becomes part of an
@@ -266,4 +323,25 @@ func (c *Client) DeleteSandbox(ctx context.Context, id string) error {
 		return err
 	}
 	return c.Do(ctx, http.MethodDelete, p, nil, nil)
+}
+
+// SetTimeout gives a sandbox a new lifetime: it ends seconds from now
+// (POST /v1/sandboxes/{id}/timeout, contract sandbox-timeout). The node's
+// own maximum still applies; a refusal is the node's own words.
+func (c *Client) SetTimeout(ctx context.Context, id string, seconds int) (time.Time, error) {
+	p, err := sandboxPath(id)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if seconds <= 0 {
+		return time.Time{}, fmt.Errorf("sandhold: a lifetime of %d seconds", seconds)
+	}
+	var out struct {
+		ID        string    `json:"id"`
+		ExpiresAt time.Time `json:"expiresAt"`
+	}
+	if err := c.Do(ctx, http.MethodPost, p+"/timeout", map[string]int{"seconds": seconds}, &out); err != nil {
+		return time.Time{}, err
+	}
+	return out.ExpiresAt, nil
 }

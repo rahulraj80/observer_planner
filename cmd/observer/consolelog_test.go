@@ -71,6 +71,11 @@ func TestNewLoggerFollowsTheSplit(t *testing.T) {
 	var file bytes.Buffer
 	prev := processLogSink.Swap(&logSink{file: &file, path: "daemon.log"})
 	t.Cleanup(func() { processLogSink.Store(prev) })
+	// The cap on repeating lines is process-wide and a test that ran the
+	// start command leaves it installed; this line has by then been logged
+	// more often than the cap allows in a minute.
+	prevBudget := processLogBudget.Swap(nil)
+	t.Cleanup(func() { processLogBudget.Store(prevBudget) })
 	newLogger("info").Info("guard layer active", "mode", "observe")
 	if !strings.Contains(file.String(), "guard layer active") {
 		t.Fatalf("newLogger did not write to the split log: %q", file.String())

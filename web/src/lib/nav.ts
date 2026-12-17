@@ -2,6 +2,7 @@ import {
   Newspaper,
   Grid3x3,
   Braces,
+  ClipboardCheck,
   BookOpen,
   BadgeCheck,
   Activity,
@@ -158,6 +159,9 @@ export const NAV_GROUPS: NavGroup[] = [
       { id: "remote", label: "Remote", path: "/remote", icon: SatelliteDish },
       { id: "messages", label: "Messages", path: "/messages", icon: Mail },
       { id: "requests", label: "Requests", path: "/requests", icon: Inbox },
+      // Approvals (approvals plan 4.1): what Observer holds for the person
+      // to decide; on the floor, never hidden, always in the bottom strip.
+      { id: "approvals", label: "Approvals", path: "/approvals", icon: ClipboardCheck },
       { id: "licenses", label: "Licenses", path: "/licenses", icon: BadgeCheck },
       { id: "settings", label: "Settings", path: "/settings", icon: Settings },
     ],

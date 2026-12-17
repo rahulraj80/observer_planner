@@ -66,6 +66,7 @@ type hookSecurity struct {
 	// says the daemon's quick-scan service is not serving
 	// (File.QuickScanAvailable false): the hook does not ask it there.
 	mu     sync.Mutex
+	noted  map[string]bool
 	noScan map[string]bool
 	// budget records, per project, the quick-scan budget its current,
 	// verified posture file signs ([security.scanning] quick_scan_budget_s
@@ -89,6 +90,10 @@ func (s *hookSecurity) quickScanBudget(root string) time.Duration {
 func (s *hookSecurity) noteQuickScan(root string, r secposture.Reading) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.noted == nil {
+		s.noted = map[string]bool{}
+	}
+	s.noted[root] = true
 	if r.File == nil || r.State.Posture == policy.SecurityPostureUnknown {
 		delete(s.noScan, root)
 		delete(s.budget, root)
@@ -102,6 +107,28 @@ func (s *hookSecurity) noteQuickScan(root string, r secposture.Reading) {
 		s.budget = map[string]time.Duration{}
 	}
 	s.budget[root] = secposture.EffectiveQuickScanBudget(r)
+}
+
+// ensureQuickScanNote ensures the quick-scan availability and budget for root
+// (including a cross-repo or linked-worktree checkout that Sidecar did not
+// read directly) have been loaded/ensured once in this hook invocation.
+func (s *hookSecurity) ensureQuickScanNote(ctx context.Context, root string) {
+	if root == "" {
+		return
+	}
+	s.mu.Lock()
+	already := s.noted[root]
+	s.mu.Unlock()
+	if already {
+		return
+	}
+	proj := hookRootOf(root)
+	if proj == "" {
+		proj = root
+	}
+	r := s.loadOrEnsurePosture(ctx, proj, time.Now())
+	_ = secposture.Accept(s.layout, proj, r)
+	s.noteQuickScan(root, r)
 }
 
 // quickScanOff reports whether the last reading for root said the service
@@ -217,6 +244,28 @@ const hookFloorReadLimit = hookSecurityReadLimit
 // seam for tests that make it overrun).
 var hookSecurityPostureRead = secposture.Load
 
+// loadOrEnsurePosture reads root's signed posture; if the file is missing or
+// expired while the daemon is active, it asks the daemon over secipc to sign
+// it immediately (bounded by secipc.EnsureBudget) and re-reads once. Any
+// failure stays fail-closed on the original unknown reading (PR14).
+func (s *hookSecurity) loadOrEnsurePosture(ctx context.Context, root string, now time.Time) secposture.Reading {
+	r := hookSecurityPostureRead(s.layout, root, s.module, now, secposture.Versions{})
+	if root == "" || s.module != secposture.ModuleActive || s.daemonStopped {
+		return r
+	}
+	if r.Input.Read != secposture.ReadMissing && r.State.Reason != secposture.ReasonExpired {
+		return r
+	}
+	ep, err := secipc.Endpoint(s.layout.Dir)
+	if err != nil {
+		return r
+	}
+	if !secipc.AskEnsurePosture(ctx, ep, root, secipc.EnsureBudget) {
+		return r
+	}
+	return hookSecurityPostureRead(s.layout, root, s.module, time.Now(), secposture.Versions{})
+}
+
 // floorAfterOverrun is the commit gate floor for root when the Sidecar read
 // failed or overran (audit SEC-P4 F2): the floor is read straight from the
 // project's signed posture file, in a bounded read of its own; a verified
@@ -263,14 +312,14 @@ var errNoProjectRoot = errors.New("security: no project root")
 // securityHostProviders returns the host-path providers for configPath.
 func securityHostProviders(configPath string) hookctx.HostProviders {
 	return hookctx.HostProviders{
-		Sidecar: func(_ context.Context, req hookctx.Request) (hookctx.Security, error) {
+		Sidecar: func(ctx context.Context, req hookctx.Request) (hookctx.Security, error) {
 			s := currentHookSecurity(configPath)
 			if req.ProjectRoot == "" {
 				// No project to name (the invocation's first Fill, or an
 				// event with no resolved root): read nothing.
 				return s.unknownFacts(secposture.ReasonNoProjectRoot), nil
 			}
-			r := hookSecurityPostureRead(s.layout, req.ProjectRoot, s.module, time.Now(), secposture.Versions{})
+			r := s.loadOrEnsurePosture(ctx, req.ProjectRoot, time.Now())
 			_ = secposture.Accept(s.layout, req.ProjectRoot, r)
 			s.noteQuickScan(req.ProjectRoot, r)
 			return hookDropStalePushDefault(s.withHeldFloor(secposture.FactsUnder(r, s.packs), r), r, req.ProjectRoot), nil
@@ -290,6 +339,7 @@ func securityHostProviders(configPath string) hookctx.HostProviders {
 			if s.module != secposture.ModuleActive {
 				return hookctx.QuickScanResult{}, errModuleOff
 			}
+			s.ensureQuickScanNote(ctx, req.ProjectRoot)
 			if s.quickScanOff(req.ProjectRoot) {
 				return hookctx.QuickScanResult{}, errQuickScanOff
 			}
@@ -530,9 +580,9 @@ const maxRaiseDirs = 16
 // commit (an opaque plan reports none: no trailer for a line the hook
 // cannot place).
 func (p securityQuickScanPlan) commits() bool {
-	if p.otherCheckout {
-		// A commit in another checkout of the project is scanned there, but
-		// its trailer is not this root's to hold (as when the plan was
+	if p.otherCheckout || p.elsewhere() {
+		// A commit in another checkout or another repository is scanned there,
+		// but its trailer is not this root's to hold (as when the plan was
 		// opaque for it).
 		return false
 	}
@@ -554,7 +604,7 @@ func (p securityQuickScanPlan) elsewhere() bool { return p.unplaced || len(p.oth
 // never clear the project's dirty state (which the main checkout's commits
 // read).
 func (p securityQuickScanPlan) captureDirty(layout secposture.Layout, root string) {
-	if len(p.reqs) == 0 || p.otherCheckout {
+	if len(p.reqs) == 0 || p.otherCheckout || p.elsewhere() {
 		return
 	}
 	seen, err := secposture.ReadDirty(layout, secposture.ProjectRootHash(root))
@@ -655,8 +705,55 @@ func securityQuickScanPlanFor(pe *policy.Event, root string, aliases func(string
 	opaque := func(reason string) securityQuickScanPlan {
 		return securityQuickScanPlan{opaque: true, otherCheckout: other, otherRepos: others, unplaced: unplaced, opaqueReason: reason}
 	}
-	if unplaced || len(others) > 0 || len(gating) > maxQuickScanWrites {
+	if unplaced || len(gating) > maxQuickScanWrites || len(others) > 1 || (len(others) == 1 && placed.inRoot) {
 		return opaque(policy.QuickScanReasonUnplaced)
+	}
+	applyAddStaging := func(f policy.GitWrite, extraAll, extraUntracked bool, extraPaths []string) policy.GitWrite {
+		if f.Form != policy.GitWriteCommit || f.Push {
+			return f
+		}
+		if extraAll {
+			f.All = true
+		}
+		if extraUntracked {
+			f.Untracked = true
+		}
+		if len(extraPaths) > 0 && !f.All && len(f.Pathspecs) == 0 {
+			f.AddPaths = append([]string(nil), extraPaths...)
+		}
+		return f
+	}
+	if len(others) == 1 {
+		// Every gating write on this shell line targets a single checkout of
+		// one other repository on the host (`cd /other && git commit`,
+		// `git -C /other commit`, `cd /other && git add ... && git commit`).
+		// Scan that checkout only when the shell line contains no file-mutating
+		// non-git commands or unmodelled index rewrites (QuickScanLineStaging);
+		// otherwise stay opaque (PR14 fail-closed).
+		otherCheckout := placed.otherRepoCheckout
+		if otherCheckout == "" || pe.Kind != policy.KindShellExec || hookctx.Process().RunProjectRoot() != "" || securityRelayedCopy() || securityLeavesCheckout(pe, root, otherCheckout) {
+			return opaque(policy.QuickScanReasonUnplaced)
+		}
+		if co, ok := git.FindCheckoutRoot(otherCheckout); !ok || !hookSamePath(co, otherCheckout) {
+			return opaque(policy.QuickScanReasonUnplaced)
+		}
+		allowDir := func(d string) bool {
+			return securityFormInRoot(policy.GitWrite{Dir: d}, pe, otherCheckout).Dir == ""
+		}
+		extraAll, extraUntracked, extraPaths, safe := policy.QuickScanLineStaging(mctx, allowDir)
+		if !safe {
+			return opaque(policy.QuickScanReasonUnplaced)
+		}
+		plan := securityQuickScanPlan{otherRepos: others}
+		for _, w := range gating {
+			f := securityFormInRoot(w, pe, otherCheckout)
+			if f.Dir != "" {
+				return opaque(policy.QuickScanReasonUnplaced)
+			}
+			f = applyAddStaging(f, extraAll, extraUntracked, extraPaths)
+			plan.reqs = append(plan.reqs, &hookctx.QuickScanRequest{ProjectRoot: otherCheckout, Form: f, OnlyWhen: securityNeedsCheckoutScan})
+		}
+		return plan
 	}
 	if !other {
 		if securityLeavesRoot(pe, root) {
@@ -669,9 +766,17 @@ func securityQuickScanPlanFor(pe *policy.Event, root string, aliases func(string
 		if !ok {
 			return opaque(policy.QuickScanReasonUnplaced)
 		}
+		allowDir := func(d string) bool {
+			return securityFormInRoot(policy.GitWrite{Dir: d}, pe, scanRoot).Dir == ""
+		}
+		extraAll, extraUntracked, extraPaths, safe := policy.QuickScanLineStaging(mctx, allowDir)
 		plan := securityQuickScanPlan{}
 		for _, w := range gating {
-			plan.reqs = append(plan.reqs, &hookctx.QuickScanRequest{ProjectRoot: scanRoot, Form: securityFormInRoot(w, pe, scanRoot), OnlyWhen: securityNeedsQuickScan})
+			f := securityFormInRoot(w, pe, scanRoot)
+			if safe {
+				f = applyAddStaging(f, extraAll, extraUntracked, extraPaths)
+			}
+			plan.reqs = append(plan.reqs, &hookctx.QuickScanRequest{ProjectRoot: scanRoot, Form: f, OnlyWhen: securityNeedsQuickScan})
 		}
 		return plan
 	}
@@ -697,9 +802,17 @@ func securityQuickScanPlanFor(pe *policy.Event, root string, aliases func(string
 	if checkout == "" || securityRelayedCopy() || securityLeavesCheckout(pe, root, checkout) {
 		return opaque(policy.QuickScanReasonUnplaced)
 	}
+	allowDir := func(d string) bool {
+		return securityFormInRoot(policy.GitWrite{Dir: d}, pe, checkout).Dir == ""
+	}
+	extraAll, extraUntracked, extraPaths, safe := policy.QuickScanLineStaging(mctx, allowDir)
 	plan := securityQuickScanPlan{otherCheckout: true}
 	for _, w := range gating {
-		plan.reqs = append(plan.reqs, &hookctx.QuickScanRequest{ProjectRoot: checkout, Form: securityFormInRoot(w, pe, checkout), OnlyWhen: securityNeedsCheckoutScan})
+		f := securityFormInRoot(w, pe, checkout)
+		if safe {
+			f = applyAddStaging(f, extraAll, extraUntracked, extraPaths)
+		}
+		plan.reqs = append(plan.reqs, &hookctx.QuickScanRequest{ProjectRoot: checkout, Form: f, OnlyWhen: securityNeedsCheckoutScan})
 	}
 	return plan
 }
@@ -1062,6 +1175,9 @@ type securityPlacement struct {
 	checkout string
 	// inRoot: at least one gating write was placed in root's own project.
 	inRoot bool
+	// otherRepoCheckout is the single checkout of the single other repository
+	// every gating write was placed in ("" when not a single other checkout).
+	otherRepoCheckout string
 }
 
 // securityPlaceWrites places every gating write of an event (see
@@ -1073,12 +1189,18 @@ func securityPlaceWrites(pe *policy.Event, root string, aliases func(string) (ma
 	}
 	others, unplaced, otherCheckout := []string(nil), false, false
 	checkouts := map[string]bool{}
+	otherCheckouts := map[string]bool{}
 	defer func() {
 		out.others, out.unplaced, out.otherCheckout = others, unplaced, otherCheckout
 		out.inRoot = len(checkouts) > 0
 		if !unplaced && len(others) == 0 && len(checkouts) == 1 {
 			for c := range checkouts {
 				out.checkout = c
+			}
+		}
+		if !unplaced && !out.inRoot && len(others) == 1 && len(otherCheckouts) == 1 {
+			for c := range otherCheckouts {
+				out.otherRepoCheckout = c
 			}
 		}
 	}()
@@ -1136,6 +1258,7 @@ func securityPlaceWrites(pe *policy.Event, root string, aliases func(string) (ma
 				checkouts[filepath.Clean(co)] = true
 				continue
 			}
+			otherCheckouts[filepath.Clean(hookCheckoutOf(dir))] = true
 			key := filepath.Clean(proj)
 			if seen[key] {
 				continue
@@ -1233,9 +1356,10 @@ func securityMergeElsewhere(sec policy.Security, hs *hookSecurity, plan security
 	}
 	now := time.Now()
 	for _, repo := range plan.otherRepos {
-		r := secposture.Load(hs.layout, repo, hs.module, now, secposture.Versions{})
+		r := hs.loadOrEnsurePosture(context.Background(), repo, now)
 		_ = secposture.Accept(hs.layout, repo, r)
-		f := secposture.FactsUnder(r, hs.packs)
+		hs.noteQuickScan(repo, r)
+		f := hs.withHeldFloor(secposture.FactsUnder(r, hs.packs), r)
 		if f.Posture == policy.SecurityPostureClean {
 			// The line may change files there before it commits, and the
 			// hook raised only the event's own project's counter: a clean

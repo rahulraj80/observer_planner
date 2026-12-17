@@ -3,6 +3,7 @@ package secassess
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -12,14 +13,20 @@ import (
 // box_report.go is what the daemon makes of what a box returned: the judgement of
 // a static scan (BoxJudgeScan: the "never clean" rule), the daemon's own per-run
 // canary (BoxCanaryFor), and the two files the run row, the report dialog, the
-// Import click and the export menu already read, written by the daemon and never
-// by the box: report.md (BoxReportMarkdown) and findings.sarif (BoxSARIF).
+// Import click and the export menu already read, written by the daemon and never by
+// the box: report.md (BoxReportMarkdown) and findings.sarif (BoxSARIF).
 //
 // Nothing a box said reaches either file unprocessed. A finding is a rule id, a
 // level, a place and a sentence from the rule pack's own template; every text is
-// cleaned and capped here, the place is checked against the daemon's own copy of
+// cleaned and redacted here, the place is checked against the daemon's own copy of
 // the files before it gets here (secassesssvc), and a tool's raw output is never
-// copied.
+// copied. No finding is ever dropped for being one too many: the report and the
+// SARIF carry every finding that counts, and a text that had to be cut for its
+// length says so.
+
+// boxNoCap is the cleaning bound of a text Observer prints whole (a place, a rule
+// id): large enough that it never cuts a text that passed the ingest bounds.
+const boxNoCap = 1 << 20
 
 // BoxStatus is what a step's result is, in closed words.
 type BoxStatus string
@@ -35,11 +42,11 @@ const (
 	// BoxStatusUnknown: the step ran but its result cannot be counted (a self-test
 	// did not come back, the output was missing or short).
 	BoxStatusUnknown BoxStatus = "unknown"
-	// BoxStatusNotRun: the step did not run (no program, no profile, an earlier
-	// failure, the run was stopped first).
+	// BoxStatusNotRun: the step did not run (no program, an earlier failure, the
+	// run was stopped first).
 	BoxStatusNotRun BoxStatus = "not_run"
-	// BoxStatusObserved: a step that ran the project's code reports what it
-	// observed: evidence from code that could have lied.
+	// BoxStatusObserved: a step that ran the project's code reports what it observed:
+	// evidence from code that could have lied. It is not a result and clears nothing.
 	BoxStatusObserved BoxStatus = "observed"
 )
 
@@ -67,6 +74,10 @@ type BoxFinding struct {
 	Line    int      `json:"line"`
 	EndLine int      `json:"end_line,omitempty"`
 	CWE     []string `json:"cwe,omitempty"`
+	// SuspiciousPath says the file name held a hidden or direction-changing character
+	// (a control, a zero-width or bidirectional one) and Path is the name spelled out
+	// (<U+202E>). Only Observer sets it; a box cannot.
+	SuspiciousPath bool `json:"suspicious_path,omitempty"`
 }
 
 // BoxStepResult is one step's result as the daemon judged it.
@@ -83,24 +94,41 @@ type BoxStepResult struct {
 	// EngineCanary and DaemonCanary are the two self-tests of a static scan.
 	EngineCanary BoxCanary `json:"engine_canary,omitempty"`
 	DaemonCanary BoxCanary `json:"daemon_canary,omitempty"`
-	// Findings are the findings kept. Ignored counts findings the box reported
-	// that were not used because a self-test did not pass; Dropped counts the
-	// ones refused (by closed reason) because they cited a place the uploaded
-	// files do not have.
+	// Findings are the findings kept: every one that counts, never a subset.
+	// Ignored counts findings the box reported that were not used because a
+	// self-test did not pass; Dropped counts the ones refused (by closed reason)
+	// because they were malformed or cited a place the uploaded files do not have.
 	Findings []BoxFinding   `json:"findings,omitempty"`
 	Ignored  int            `json:"ignored,omitempty"`
 	Dropped  map[string]int `json:"dropped,omitempty"`
-	// Files is how many files the step read (0 when the engine did not say).
-	Files int `json:"files,omitempty"`
+	// CutMessages counts kept findings whose message was longer than the bound
+	// Observer keeps for a text that came from a box and was cut to it.
+	CutMessages int `json:"cut_messages,omitempty"`
+	// SuspiciousPaths counts the kept findings (the review step: comments) about a file
+	// whose name was spelled out. They are kept and counted like any other; the count
+	// is not a drop.
+	SuspiciousPaths int `json:"suspicious_paths,omitempty"`
+	// Files is how many files the step read (0 when the engine did not say);
+	// FilesGiven is how many it was given and Skipped how many it did not read, by
+	// closed reason (BoxSkip*). When the step read fewer than it was given, its status
+	// says so beside it ("no findings reported in 9 of 12 files").
+	Files      int            `json:"files,omitempty"`
+	FilesGiven int            `json:"files_given,omitempty"`
+	Skipped    map[string]int `json:"skipped,omitempty"`
+	// Copied is how many of the project's files the plan copied into the box (0 when the
+	// step does not say). It is a fact apart from the program's own count: a file in a
+	// language the rules do not cover is copied and never looked at, so Files can be far
+	// fewer than Copied. The code-rules step's status says both (BoxStatusWordsCopied).
+	Copied int `json:"copied,omitempty"`
 	// Seconds is the step's time.
 	Seconds int `json:"seconds,omitempty"`
+	// Notes are plain sentences Observer's own code wrote about how the step ran.
+	Notes []string `json:"notes,omitempty"`
 	// Exit is the exit status a step that ran a command reports (tests, the app).
 	Exit    int  `json:"exit,omitempty"`
 	HasExit bool `json:"has_exit,omitempty"`
 	// Evidence are the lines of an observed step: cleaned, redacted, capped.
 	Evidence []string `json:"evidence,omitempty"`
-	// Notes are plain sentences Observer's own code wrote about how the step ran.
-	Notes []string `json:"notes,omitempty"`
 	// Review is the model's review (the review step only). Its comments are never in
 	// Findings: a model's opinion is not a scanner's finding.
 	Review *BoxReviewResult `json:"review,omitempty"`
@@ -119,18 +147,18 @@ type BoxJudgeIn struct {
 	EngineReason  string
 	// EngineCanary: the driver's own self-test came back flagged.
 	EngineCanary bool
-	// DaemonCanary: the daemon's per-run sample, planted after the upload, came
-	// back flagged.
+	// DaemonCanary: the daemon's per-run sample, planted after the upload, came back
+	// flagged.
 	DaemonCanary bool
 	// Findings is how many findings the box reported (before the canary's own is
 	// taken out).
 	Findings int
 }
 
-// BoxJudgeScan is the "never clean" rule. A static scan counts only when the
-// engine ran to completion and BOTH self-tests came back flagged; anything else
-// is unknown or not run, whatever the engine said, and its findings are not used.
-// A scan that counts and reports nothing is none_reported.
+// BoxJudgeScan is the "never clean" rule. A static scan counts only when the engine
+// ran to completion and BOTH self-tests came back flagged; anything else is unknown
+// or not run, whatever the engine said, and its findings are not used. A scan that
+// counts and reports nothing is none_reported.
 func BoxJudgeScan(in BoxJudgeIn) (BoxStatus, string) {
 	switch {
 	case !in.Ran:
@@ -148,20 +176,34 @@ func BoxJudgeScan(in BoxJudgeIn) (BoxStatus, string) {
 	case in.Findings > 0:
 		return BoxStatusFound, ""
 	case in.EngineOutcome == "findings" && in.EngineReason == BoxReasonPartial:
-		// The engine reports findings because of the daemon's own sample, which
-		// sits in every dependency or infrastructure scan: with that finding taken
-		// out nothing is left, and the engine itself said part of the project was
-		// not matched in full. That is not a clean result.
+		// The engine reports findings because of the daemon's own sample: with that
+		// finding taken out nothing is left, and the engine itself said part of the
+		// project was not matched in full. That is not a clean result.
 		return BoxStatusUnknown, BoxReasonPartial
 	}
 	return BoxStatusNoneReported, ""
 }
 
 // BoxReasonPartial is the engine's closed reason for a run that matched only part
-// of the project (a dependency file it could not read, an ecosystem it held no
-// data for): findings in the part it did match still count, a missing finding in
-// the rest does not mean none.
+// of the project: findings in the part it did match still count, a missing finding
+// in the rest does not mean none.
 const BoxReasonPartial = "partial_coverage"
+
+// BoxReasonOutputCap is the engine's closed reason for a run stopped because the program
+// printed more than its output bound (32 MiB). It mirrors opengrep.ReasonOutputCap: this
+// package may not import the driver, so a test in cmd/observer holds the two together and
+// the number the words name. The run lists none of its findings.
+const BoxReasonOutputCap = "output_cap"
+
+// The closed words a box run ends for besides finishing: StopCancelled and
+// StopDaemonStopped (the LLM red team's words) are shared, these are the box's own.
+const (
+	// BoxStopBoxFailed: the box could not be made or used.
+	BoxStopBoxFailed = "box_failed"
+	// BoxStopPostureRefused: the box got more network or less isolation than asked
+	// and was deleted before any file went in.
+	BoxStopPostureRefused = "posture_refused"
+)
 
 func orWordBox(v, alt string) string {
 	if v == "" {
@@ -182,8 +224,8 @@ type BoxCanarySpec struct {
 	RuleIDs []string
 }
 
-// BoxCanaryFor returns the sample of a step for a nonce (lowercase hex). The
-// second result is false for a step with no per-run sample.
+// BoxCanaryFor returns the sample of a step for a nonce (lowercase hex). The second
+// result is false for a step with no per-run sample in a box.
 func BoxCanaryFor(step BoxStep, nonce string) (BoxCanarySpec, bool) {
 	if len(nonce) < 12 || strings.Trim(nonce, "0123456789abcdef") != "" {
 		return BoxCanarySpec{}, false
@@ -213,13 +255,23 @@ func BoxCanaryFor(step BoxStep, nonce string) (BoxCanarySpec, bool) {
 // ("*" matches any rule).
 func (c BoxCanarySpec) Flagged(fs []BoxFinding) bool {
 	for _, f := range fs {
-		if f.Path != c.File {
-			continue
+		if c.Hit(f.Path, f.RuleID) {
+			return true
 		}
-		for _, id := range c.RuleIDs {
-			if id == "*" || id == f.RuleID {
-				return true
-			}
+	}
+	return false
+}
+
+// Hit says one finding, given by its place and its rule id, is the sample coming back: a
+// finding in the sample's file from one of its rules ("*" matches any rule). It is the one
+// test Flagged and a caller that holds another finding type share.
+func (c BoxCanarySpec) Hit(path, ruleID string) bool {
+	if path != c.File {
+		return false
+	}
+	for _, id := range c.RuleIDs {
+		if id == "*" || id == ruleID {
+			return true
 		}
 	}
 	return false
@@ -240,60 +292,96 @@ func (c BoxCanarySpec) Strip(fs []BoxFinding) ([]BoxFinding, int) {
 	return out, n
 }
 
-// BoxWitness is the part of SandHold's own report of a box the run keeps (the
-// independent witness: what the node saw from outside the box). Counts and closed
-// words only.
+// BoxPostureRecord is what a box was read back as, kept in the run record and shown
+// in the report: the words the row reported for the network and the isolation, and
+// whether the rule accepted them. It is the daemon's own reading of the row, never
+// the box's.
+type BoxPostureRecord struct {
+	// Box is which box this reads: "scan" (and "" in a record made before the other
+	// boxes existed), "run", "fetch" or "review".
+	Box string `json:"box,omitempty"`
+	// Network and Isolation are the row's words ("" when it said nothing).
+	Network   string `json:"network,omitempty"`
+	Isolation string `json:"isolation,omitempty"`
+	// Hosts are the hosts a limited network reached, when the row said.
+	Hosts []string `json:"hosts,omitempty"`
+	// Accepted says BoxJudgePosture accepted the box; Code and Reason are the refusal
+	// otherwise.
+	Accepted bool   `json:"accepted"`
+	Code     string `json:"code,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+	// Described is how the row said the box runs (control characters removed).
+	Described string `json:"described,omitempty"`
+}
+
+// BoxWitness is the part of the sandbox's own report of a box that a run keeps: what
+// the provider saw from outside the box, which a project's code that ran in it cannot
+// edit. Closed words and counts only; the box's own text never enters it.
 type BoxWitness struct {
-	// Box is "scan", "run" or "fetch".
+	// Box is "scan", "run", "fetch" or "review".
 	Box string `json:"box"`
-	// Isolation and Network are the node's words for what it applied.
+	// Isolation and Network are the provider's words for what it applied.
 	Isolation string `json:"isolation,omitempty"`
 	Network   string `json:"network,omitempty"`
-	// Refused is how many network connections the node refused; OOM says a
-	// process was stopped for memory; Read says the report was read.
-	Refused int `json:"refused,omitempty"`
-	// Swapped is how many requests the node's egress gateway put a bound secret's real
-	// value in for its placeholder: the node's own count, from outside the box, that the
-	// review box's key was swapped in on the wire and never held by the box.
+	// Refused is how many network connections the provider refused; Swapped is how many
+	// requests its egress gateway put a bound secret's real value in for its placeholder
+	// (the provider's own count, from outside the box, that the review box's key was
+	// swapped in on the wire and never held by the box); OOM says a process was stopped
+	// for memory; Read says the report was read.
+	Refused int  `json:"refused,omitempty"`
 	Swapped int  `json:"swapped,omitempty"`
 	OOM     bool `json:"oom,omitempty"`
 	Read    bool `json:"read"`
-	// Described is how the node said the box runs.
-	Described string `json:"described,omitempty"`
 }
 
 // BoxDoc is what a report is rendered from.
 type BoxDoc struct {
 	RunID   string
 	Project string
-	// Source is "folder" or "repository"; Repo and Commit name a repository source.
-	Source string
-	Repo   string
-	Commit string
-	// Subdir is the folder inside the project the run used as its root ("" for the whole project).
+	// Provider is the label of the sandbox row the box ran on (the party the files
+	// were sent to).
+	Provider string
+	// Subdir is the folder inside the project the run used as its root ("" for the
+	// whole project).
 	Subdir string
 	// Files, Bytes and Excluded describe the upload.
 	Files    int
 	Bytes    int64
 	Excluded int
-	Sealed   bool
 	Steps    []BoxStepResult
-	Witness  []BoxWitness
+	Posture  *BoxPostureRecord
+	// MoreBoxes are the readings of the run, fetch and review boxes (Posture is the
+	// scan box's).
+	MoreBoxes []BoxPostureRecord
+	// Witness is the sandbox's own report of each box, read before the box was deleted
+	// (none for a run on a row that cannot give one, or an interrupted run).
+	Witness []BoxWitness
+	// Source is "folder" or "repository"; Repo and Commit name a repository source.
+	Source string
+	Repo   string
+	Commit string
+	// ShowUSD says the developer's cost display showed dollars when the run was
+	// launched: the model review's cost sentence carries a dollar figure only then,
+	// and never under the token display.
+	ShowUSD bool
+	// ExtraHosts are the extra hosts this run's boxes were allowed to reach
+	// (box_hosts.go); ExtraHostsOff says the person switched them off (for this run or
+	// in Settings).
+	ExtraHosts    []BoxExtraHost
+	ExtraHostsOff bool
 	// Started and Ended bound the run; StopWhy is "" for a run that finished,
-	// "cancelled", "daemon_stopped" or "box_failed".
+	// "cancelled", "daemon_stopped", "box_failed" or "posture_refused".
 	Started, Ended time.Time
 	StopWhy        string
 	Interrupted    bool
-	// BoxesDeleted says every box the run made is confirmed gone.
+	// BoxesDeleted says every box the run made is confirmed gone; BoxLeftover says a
+	// box could not be confirmed deleted and is in the leftover list.
 	BoxesDeleted bool
-	// ShowUSD says the developer's cost display showed dollars when the run was
-	// launched (T-204): the model review's cost sentence carries a dollar figure only
-	// then, and never under the token display.
-	ShowUSD bool
-	// ExtraHosts are the extra hosts this run's boxes were allowed to reach (box_hosts.go);
-	// ExtraHostsOff says the person switched them off (for this run or in Settings).
-	ExtraHosts    []BoxExtraHost
-	ExtraHostsOff bool
+	BoxLeftover  bool
+	// Unscanned is the files of a fetched repository the unpack did not write (nil, or
+	// no file, for a run with none): the assessment is incomplete, and the report names
+	// each file spelled out.
+	Unscanned *BoxUnscanned
 }
 
 // BoxReasonWords is the sentence of a closed reason code.
@@ -321,6 +409,8 @@ func BoxReasonWords(code string) string {
 		return "the program's own self-test for an ecosystem in the project did not come back flagged, so its result is not counted"
 	case "output_missing":
 		return "the box returned no readable output"
+	case BoxReasonOutputCap:
+		return "the program printed more than 32 MiB, so none of its findings are listed here"
 	case "timeout", "budget_exceeded":
 		return "it did not finish in time"
 	case "cancelled":
@@ -331,26 +421,28 @@ func BoxReasonWords(code string) string {
 		return "the box could not be made or used"
 	case "upload_failed":
 		return "the files could not be put in the box"
+	case "scope_changed":
+		return "the project's files changed after the plan was shown, so nothing was copied: plan again to see what would be copied"
 	case "not_selected":
 		return "it was not selected"
-	case BoxRefusalStepUnavailable:
-		return "it does not apply to this source"
-	case BoxReasonNotInBox:
-		return "it did not run in a box in the version that made this run"
+	case "scan_incomplete":
+		return "part of the files could not be read in full, so the result is not counted"
 	case "fetch_failed":
 		return "the repository could not be fetched at that commit"
 	case "no_findings_file":
 		return "the box returned no findings file"
 	case "app_not_ready":
 		return "the app did not start listening on its port in time, so it was not scanned"
-	case "scan_incomplete":
-		return "part of the files could not be read in full, so the result is not counted"
 	case BoxRefusalHostOff:
 		return "it needs a host beyond the strict list (Go modules come from proxy.golang.org and sum.golang.org), and extra hosts were switched off, so the module host was not allowed"
 	case BoxRefusalHostMissing:
 		return "it needs a host the sandbox profile does not reach (Go modules come from proxy.golang.org and sum.golang.org)"
 	case BoxReasonHostNotAllowed:
 		return "this Go project's tests fetch modules from proxy.golang.org and sum.golang.org, and this run's box was not allowed to reach them, so the tests were not run"
+	case "posture_refused":
+		return "the box got more network or less isolation than asked, so it was deleted before any file went in"
+	case BoxRefusalPostureNetwork, BoxRefusalPostureHosts, BoxRefusalPostureIso, BoxRefusalPostureUnknown:
+		return "the box was refused when its network and isolation were read back, so it was deleted before any file went in"
 	}
 	if w, ok := boxReviewReasonWords(code); ok {
 		return w
@@ -358,51 +450,54 @@ func BoxReasonWords(code string) string {
 	return strings.ReplaceAll(code, "_", " ")
 }
 
-// boxReviewReasonWords is the sentence of a closed reason code of the model review
-// step; the second result is false for a code that is not one of its own.
-func boxReviewReasonWords(code string) (string, bool) {
+// BoxReasonAdvice is the one short sentence of what to do about a step that stopped for a
+// reason a smaller folder cures ("" for every other reason). It is its own sentence, never
+// part of BoxReasonWords, so a surface prints the reason and the advice apart and puts the
+// "Plan another run" button beside the advice.
+func BoxReasonAdvice(code string) string {
 	switch code {
-	case "key_absent":
-		return "the review box has no key variable, so its profile does not link the model's secret", true
-	case "key_not_placeholder":
-		return "the review box held a real key, not the node's placeholder, so nothing was sent", true
-	case "model_unreachable":
-		return "the model's host could not be reached from the review box", true
-	case "model_key_refused":
-		return "the model's host refused the key", true
-	case "model_rate_limited":
-		return "the model's host asked for fewer requests", true
-	case "model_bad_request":
-		return "the model's host did not accept the request (check the model id)", true
-	case "model_unavailable":
-		return "the model's host had an error", true
-	case "model_unreadable":
-		return "the model's answer could not be read", true
-	case "model_refused":
-		return "the model declined to answer", true
-	case "review_no_model":
-		return "the review had no model it could use", true
-	case "model_empty_answer":
-		return "the model answered with nothing to keep", true
-	case "review_no_files":
-		return "no file qualified for the review", true
-	case BoxRefusalReviewProfile:
-		return "the review profile is missing on the node", true
+	case BoxReasonOutputCap, "timeout", "budget_exceeded":
+		return "Plan a run on a smaller folder."
 	}
-	return "", false
+	return ""
 }
 
-// BoxStatusWords is the sentence of a status.
+// BoxStatusAdvice is BoxReasonAdvice for a step known by its status: only a step with no
+// answer (unknown, or not run) is given advice, never one that reported a result.
+func BoxStatusAdvice(status BoxStatus, reason string) string {
+	if status != BoxStatusUnknown && status != BoxStatusNotRun {
+		return ""
+	}
+	return BoxReasonAdvice(reason)
+}
+
+// BoxIsolationWords is the words of an isolation tier as the run row and the setting say
+// it ("Hardware virtual machine" for "hw_vm"). A value that is not one of the three tiers
+// is returned as the row said it.
+func BoxIsolationWords(tier string) string {
+	switch tier {
+	case "container":
+		return "Container"
+	case "userspace_kernel":
+		return "User-space kernel"
+	case "hw_vm":
+		return "Hardware virtual machine"
+	}
+	return tier
+}
+
+// BoxStatusWords is the sentence of a status, with how many files the step read of
+// the files it was given when that is fewer (BoxStatusWordsCover) and how many files
+// were copied for it (BoxStatusWordsCopied).
 func BoxStatusWords(r BoxStepResult) string {
 	if r.Review != nil {
-		return BoxStatusWordsCount(r.Status, r.Reason, len(r.Review.Comments))
+		return BoxStatusWordsCopied(r.Status, r.Reason, len(r.Review.Comments), 0, 0, 0)
 	}
-	return BoxStatusWordsCount(r.Status, r.Reason, len(r.Findings))
+	return BoxStatusWordsCopied(r.Status, r.Reason, len(r.Findings), r.Files, r.FilesGiven, r.Copied)
 }
 
 // BoxStatusWordsCount is BoxStatusWords for a step known by its status, reason and
-// how many findings it kept (the run record keeps the count, not the findings); for
-// the review step the count is its model comments.
+// how many findings it kept (the run record keeps the count, not the findings).
 func BoxStatusWordsCount(status BoxStatus, reason string, findings int) string {
 	switch status {
 	case BoxStatusFound:
@@ -421,18 +516,78 @@ func BoxStatusWordsCount(status BoxStatus, reason string, findings int) string {
 	return string(status)
 }
 
-// BoxScanLimits are the sentences every report carries about what a static scan
-// does not show.
-var BoxScanLimits = []string{
-	"No findings reported is not the same as no weakness: a scan finds what its rules and data describe, in the files it was given.",
-	"The scanners read the files and never ran them. Anything the project's code does only when it runs is not covered by them.",
-	"Every finding is a flag with low confidence. None of them closes, approves or blocks anything by itself.",
+// BoxScanLimits are the sentences a report and a plan of the default steps carry about
+// what a static scan does not show; BoxLimitsFor is the same list for the steps a run has.
+var BoxScanLimits = BoxLimitsFor(nil)
+
+// boxOptionalSteps are the steps a run may leave out, with the words the "not part of
+// this run" sentence names each by, in the order it names them.
+var boxOptionalSteps = []struct {
+	id    BoxStep
+	words string
+}{
+	{BoxSCA, "dependencies"},
+	{"iac", "infrastructure code"},
+	{"tests", "tests"},
+	{"dast", "a scan of the running app"},
+	{"review", "a model review"},
 }
 
-// BoxObservedLimits are the sentences about code that ran.
-var BoxObservedLimits = []string{
-	"Tests and an app scan run the project's own code in a box. That code can print what it likes, so what it printed is evidence of what it printed and nothing more.",
+// BoxLimitsFor returns the sentences a report or a plan carries about what a static scan
+// does not show, for the steps the run has: the sentence about what is not part of the
+// run names only the steps it does not have, and is left out when it has them all.
+func BoxLimitsFor(steps []BoxStep) []string {
+	var left []string
+	for _, o := range boxOptionalSteps {
+		if !slices.Contains(steps, o.id) {
+			left = append(left, o.words)
+		}
+	}
+	out := []string{
+		"No findings reported is not the same as no weakness: a scan finds what its rules and data describe, in the files it was given.",
+		"The scanner read the files and never ran them. Anything the project's code does only when it runs is not covered.",
+	}
+	if len(left) > 0 {
+		verb := " are not part of this run."
+		if len(left) == 1 {
+			verb = " is not part of this run."
+		}
+		said := strings.Join(left, ", ")
+		if n := len(left); n > 1 {
+			said = strings.Join(left[:n-1], ", ") + " and " + left[n-1]
+		}
+		out = append(out, strings.ToUpper(said[:1])+said[1:]+verb)
+	}
+	// A run that ran the project's code or asked a model says what that is worth, here
+	// where the reader starts.
+	if slices.Contains(steps, BoxTests) || slices.Contains(steps, BoxDAST) {
+		out = append(out, BoxObservedLimits...)
+	}
+	if slices.Contains(steps, BoxReview) {
+		out = append(out, BoxReviewLimits...)
+	}
+	return append(out,
+		BoxLimitHistory,
+		BoxLimitLeftOut,
+		BoxLimitNoRules,
+		"Every finding is a flag with low confidence. None of them closes, approves or blocks anything by itself.",
+	)
 }
+
+// The sentences of BoxScanLimits about what the copy never held or the rules never looked at. They are named so a test can pin
+// them; the report (report.md) and the plan dialog's list of what a run does not show carry the same words.
+const (
+	// BoxLimitHistory: the scan reads the files as they are now, never the git history.
+	BoxLimitHistory = "Git history is not scanned. Only the files as they are now were copied and read, so a secret or a flaw that sits only in an earlier commit is not looked for."
+	// BoxLimitLeftOut: a file the upload plan left out is not read by the code rules in the box. The
+	// secrets step does read the secrets-shaped files on this machine, so the sentence says that too
+	// rather than claim that nothing left out was read.
+	BoxLimitLeftOut = "Files left out of the copy are not scanned in the box: files the project's ignore rules name, links, files over the size limit and files that look like they hold secrets. The secrets step reads the secrets-shaped files on this machine, but not the others, and it skips a file over its own size limit and says how many."
+	// BoxLimitNoRules: the code rules cover some languages, and a copied file in any other is
+	// never looked at. The code-rules step's status says how many files the program read and how
+	// many were copied, and this sentence says what the difference can be.
+	BoxLimitNoRules = "Files in a language the rules do not cover are copied but not looked at."
+)
 
 func boxStepTitle(s BoxStep) string {
 	if r, ok := BoxStepByID(string(s)); ok {
@@ -443,17 +598,17 @@ func boxStepTitle(s BoxStep) string {
 
 // boxCell keeps a table cell on one line.
 func boxCell(s string) string {
-	return strings.NewReplacer("|", "/", "\n", " ", "\r", " ").Replace(CleanText(s, 200))
+	return strings.NewReplacer("|", "/", "\n", " ", "\r", " ").Replace(CleanText(s, 400))
 }
 
-// boxFence cleans one line of box text for a code fence: no backtick, no control
-// character, capped.
+// boxFence cleans one text for a code span: no backtick, no control character, never
+// cut (a place is printed whole).
 func boxFence(s string) string {
-	return strings.ReplaceAll(CleanText(s, 200), "`", "'")
+	return strings.ReplaceAll(CleanText(s, boxNoCap), "`", "'")
 }
 
-// BoxReportMarkdown renders report.md. redact, when set, is run over every line
-// of text that came from a box.
+// BoxReportMarkdown renders report.md. redact, when set, is run over every line of
+// text that came from a box.
 func BoxReportMarkdown(d BoxDoc, redact func(string) string) string {
 	if redact == nil {
 		redact = func(s string) string { return s }
@@ -461,37 +616,45 @@ func BoxReportMarkdown(d BoxDoc, redact func(string) string) string {
 	var b strings.Builder
 	boxWriteHead(&b, d)
 	boxWriteSteps(&b, d)
+	boxWriteUnscanned(&b, d)
+	// The limits come before the findings: a report can list thousands of findings, and the
+	// words that say what a scan does not show belong where the reader starts.
+	boxWriteLimits(&b, d)
 	boxWriteFindings(&b, d, redact)
 	boxWriteNotes(&b, d)
-	observed := boxWriteObserved(&b, d, redact)
+	boxWriteObserved(&b, d, redact)
 	boxWriteReview(&b, d, redact)
-	boxWriteWitness(&b, d)
-	b.WriteString("\n## What this does not show\n\n")
-	for _, l := range BoxScanLimits {
-		b.WriteString("- " + l + "\n")
-	}
-	if observed {
-		for _, l := range BoxObservedLimits {
-			b.WriteString("- " + l + "\n")
-		}
-	}
-	if boxReviewOf(d) != nil {
-		for _, l := range BoxReviewLimits {
-			b.WriteString("- " + l + "\n")
-		}
-	}
+	boxWritePosture(&b, d)
 	return b.String()
 }
 
+// boxDocSteps are the steps a doc holds a result for.
+func boxDocSteps(d BoxDoc) []BoxStep {
+	out := make([]BoxStep, 0, len(d.Steps))
+	for _, r := range d.Steps {
+		out = append(out, r.Step)
+	}
+	return out
+}
+
+// boxWriteLimits writes what a static scan does not show.
+func boxWriteLimits(b *strings.Builder, d BoxDoc) {
+	b.WriteString("## What this does not show\n\n")
+	for _, l := range BoxLimitsFor(boxDocSteps(d)) {
+		b.WriteString("- " + l + "\n")
+	}
+	b.WriteString("\n")
+}
+
 // boxWriteHead writes the title, the run line, the did-not-finish warning and the
-// paragraph that says what the run was.
+// paragraph that says what the run was and where the files went.
 func boxWriteHead(b *strings.Builder, d BoxDoc) {
 	name := d.Project
 	if name == "" {
 		name = "this project"
 	}
 	fmt.Fprintf(b, "# Box assessment: %s\n\n", boxCell(name))
-	fmt.Fprintf(b, "Run `%s`", d.RunID)
+	fmt.Fprintf(b, "Run `%s`", boxFence(d.RunID))
 	if !d.Started.IsZero() {
 		fmt.Fprintf(b, ", started %s", d.Started.UTC().Format("2006-01-02 15:04 UTC"))
 	}
@@ -499,50 +662,48 @@ func boxWriteHead(b *strings.Builder, d BoxDoc) {
 	if d.Interrupted || (d.StopWhy != "" && d.StopWhy != "finished") {
 		b.WriteString("**This run did not finish: " + BoxReasonWords(d.StopWhy) + ". The results below are partial; a step that did not run says so.**\n\n")
 	}
+	if d.Unscanned.Any() {
+		b.WriteString("**" + BoxUnscannedWords(*d.Unscanned) + " They are listed below.**\n\n")
+	}
 	b.WriteString("## What this is\n\n")
-	if d.Source == "repository" {
-		fmt.Fprintf(b, "Observer fetched `%s` at commit `%s` in a SandHold box that reaches only the git hosts, brought the files back, deleted that box, copied them into a second box with no network and ran its own scanners there.", boxCell(d.Repo), boxCell(d.Commit))
-	} else {
-		if d.Files == 0 {
-			// Nothing went into a scan or run box: the steps that ran, ran on this machine (and the model review's selection, if any, is described in its own section).
-			if n := boxScannedFiles(d); n > 0 {
-				fmt.Fprintf(b, "Observer ran its own detectors over %d of this project's files on this machine; no file was copied into a scan or run box.", n)
-			} else {
-				b.WriteString("Observer ran its own detectors over this project's files on this machine; no file was copied into a scan or run box.")
-			}
-		} else {
-			fmt.Fprintf(b, "Observer copied %d files (%s) of this project into a SandHold box and ran its own scanners there.", d.Files, boxBytes(d.Bytes))
-		}
-		if d.Subdir != "" {
-			fmt.Fprintf(b, " The run used the folder `%s` inside the project as its root: only its files were scanned, copied and reviewed, and every path below is relative to it.", boxFence(d.Subdir))
-		}
-		if d.Excluded > 0 {
-			fmt.Fprintf(b, " %d files stayed home (no .git, no credential-shaped files, no links).", d.Excluded)
-		}
+	to := "a box on the remote sandbox you chose"
+	if d.Provider != "" {
+		to = "a box on " + boxCell(d.Provider)
 	}
-	iso := "Vault"
-	if d.Sealed {
-		iso = "Sealed"
+	switch {
+	case d.Source == "repository":
+		fmt.Fprintf(b, "Observer had %s that reaches only the git hosts fetch `%s` at commit `%s`, brought the files back to this machine and deleted that box.", to, boxCell(d.Repo), boxCell(d.Commit))
+		if d.Files > 0 {
+			fmt.Fprintf(b, " It then copied them (%d files, %s) into a box with no network, whose network and isolation it read back before any file went in, and ran its own scanner there.", d.Files, boxBytes(d.Bytes))
+		}
+	case d.Files == 0:
+		b.WriteString("Observer ran its own detectors over this project's files on this machine; no file was copied into a box.")
+	default:
+		fmt.Fprintf(b, "Observer copied %d files (%s) of this project into %s, a box whose network and isolation it read back before any file went in, and ran its own scanner there.", d.Files, boxBytes(d.Bytes), to)
 	}
-	scanBoxes := d.Files > 0 || d.Source == "repository"
+	if d.Subdir != "" {
+		fmt.Fprintf(b, " The run used the folder `%s` inside the project as its root: only its files were scanned and copied, and every path below is relative to it.", boxFence(d.Subdir))
+	}
+	if d.Excluded > 0 {
+		fmt.Fprintf(b, " %d files stayed home (no .git, no credential-shaped files, no links).", d.Excluded)
+	}
+	if boxDocRan(d, BoxInRunBox) {
+		b.WriteString(" The project's own code ran in a separate run box for the tests or the app scan; what it printed is evidence, not a result.")
+	}
 	if r := boxReviewOf(d); r != nil {
 		host := boxCell(orWordBox(r.Host, "the model's host"))
-		lead := " The boxes are " + iso + " boxes; no agent ran. The scan and run boxes got no model key, sign-in file or cloud credential. A separate review box"
-		if !scanBoxes {
-			lead = " No agent ran, and no scan or run box was made. The review box is a " + iso + " box; it"
+		lead := " No agent ran. The scan and run boxes got no model key, sign-in file or cloud credential. A separate review box"
+		if d.Files == 0 && d.Source != "repository" && !boxDocRan(d, BoxInRunBox) {
+			lead = " No agent ran, and no scan or run box was made. The review box"
 		}
 		if r.KeyIsPlaceholder {
-			fmt.Fprintf(b, "%s got one model key as a placeholder only: the node put the real key in for requests to %s and nowhere else, so the box never held it.\n\n", lead, host)
+			fmt.Fprintf(b, "%s got one model key as a placeholder only: the sandbox put the real key in for requests to %s and nowhere else, so the box never held it.\n\n", lead, host)
 		} else {
 			fmt.Fprintf(b, "%s was made for the model review; no request left it with a key.\n\n", lead)
 		}
 		return
 	}
-	if !scanBoxes {
-		b.WriteString(" No agent ran, and no model key, sign-in file or cloud credential went anywhere.\n\n")
-		return
-	}
-	fmt.Fprintf(b, " The box is a %s box; no agent ran and no model key, sign-in file or cloud credential went into it.\n\n", iso)
+	b.WriteString(" No agent ran, and no model key, sign-in file or cloud credential went anywhere.\n\n")
 }
 
 // boxWriteSteps writes the table of each step and its result.
@@ -559,12 +720,16 @@ func boxWriteSteps(b *strings.Builder, d BoxDoc) {
 			}
 			eng += ")"
 		}
-		fmt.Fprintf(b, "| %s%s | %s | %s |\n", boxCell(boxStepTitle(r.Step)), eng, where, boxCell(BoxStatusWords(r)))
+		result := BoxStatusWords(r)
+		if adv := BoxStatusAdvice(r.Status, r.Reason); adv != "" {
+			result += ". " + adv
+		}
+		fmt.Fprintf(b, "| %s%s | %s | %s |\n", boxCell(boxStepTitle(r.Step)), eng, where, boxCell(result))
 	}
 	b.WriteString("\n")
 }
 
-// boxWriteFindings writes the findings of the steps that count.
+// boxWriteFindings writes every finding of the steps that count: none is left out.
 func boxWriteFindings(b *strings.Builder, d BoxDoc, redact func(string) string) {
 	found := false
 	for _, r := range d.Steps {
@@ -577,28 +742,35 @@ func boxWriteFindings(b *strings.Builder, d BoxDoc, redact func(string) string) 
 		}
 		fmt.Fprintf(b, "### %s\n\n", boxCell(boxStepTitle(r.Step)))
 		for _, f := range r.Findings {
-			loc := f.Path
+			// The place is never passed through boxFence/CleanText: they delete format
+			// characters and would show another name. It is printed spelled out.
+			shown, susp := BoxEscapePath(f.Path)
+			loc := shown
 			if f.Line > 0 {
 				loc += ":" + strconv.Itoa(f.Line)
 			}
 			msg := ""
 			if f.Message != "" {
-				msg = " " + boxCell(redact(f.Message))
+				msg = " " + strings.NewReplacer("\n", " ", "\r", " ").Replace(CleanText(redact(f.Message), boxNoCap))
 			}
-			fmt.Fprintf(b, "- `%s` at `%s` (%s).%s\n", boxFence(f.RuleID), boxFence(loc), boxCell(f.Level), msg)
+			flag := ""
+			if susp || f.SuspiciousPath {
+				flag = " (suspicious file name)"
+			}
+			fmt.Fprintf(b, "- `%s` at `%s` (%s).%s%s\n", boxFence(f.RuleID), loc, boxCell(f.Level), msg, flag)
 		}
 		b.WriteString("\n")
 	}
 }
 
-// boxWriteNotes writes what was not used and each step's own notes.
+// boxWriteNotes writes what was not used, what was cut and each step's own notes.
 func boxWriteNotes(b *strings.Builder, d BoxDoc) {
 	for _, r := range d.Steps {
 		n := r.Ignored
 		for _, c := range r.Dropped {
 			n += c
 		}
-		if n == 0 && len(r.Notes) == 0 {
+		if n == 0 && len(r.Notes) == 0 && r.CutMessages == 0 {
 			continue
 		}
 		if n > 0 {
@@ -607,9 +779,12 @@ func boxWriteNotes(b *strings.Builder, d BoxDoc) {
 				b.WriteString(" (a self-test did not come back flagged)")
 			}
 			if len(r.Dropped) > 0 {
-				b.WriteString(" (they cited places the uploaded files do not have)")
+				b.WriteString(" (" + boxDroppedWords(r.Dropped) + ")")
 			}
 			b.WriteString(".\n")
+		}
+		if r.CutMessages > 0 {
+			fmt.Fprintf(b, "- %s: %d finding messages were longer than the %d characters Observer keeps of a text from a box and were cut; the findings themselves are all listed.\n", boxCell(boxStepTitle(r.Step)), r.CutMessages, BoxMaxMessage)
 		}
 		for _, note := range r.Notes {
 			fmt.Fprintf(b, "- %s: %s\n", boxCell(boxStepTitle(r.Step)), boxCell(note))
@@ -617,173 +792,75 @@ func boxWriteNotes(b *strings.Builder, d BoxDoc) {
 	}
 }
 
-// boxWriteObserved writes the steps that ran the project's code, as evidence, and
-// says whether there were any.
-func boxWriteObserved(b *strings.Builder, d BoxDoc, redact func(string) string) bool {
-	observed := false
-	for _, r := range d.Steps {
-		if r.Status != BoxStatusObserved {
-			continue
-		}
-		if !observed {
-			b.WriteString("\n## Observed in the box (evidence from code that could have lied)\n\n")
-			for _, l := range BoxObservedLimits {
-				b.WriteString(l + "\n\n")
-			}
-			observed = true
-		}
-		fmt.Fprintf(b, "### %s\n\n", boxCell(boxStepTitle(r.Step)))
-		if r.HasExit {
-			fmt.Fprintf(b, "Exit status %d after %d s.\n\n", r.Exit, r.Seconds)
-		}
-		if len(r.Findings) > 0 {
-			for _, f := range r.Findings {
-				fmt.Fprintf(b, "- `%s` (%s) %s\n", boxFence(f.RuleID), boxCell(f.Level), boxCell(redact(f.Message)))
-			}
-			b.WriteString("\n")
-		}
-		if len(r.Evidence) > 0 {
-			b.WriteString("```text\n")
-			for _, l := range r.Evidence {
-				b.WriteString(boxFence(redact(l)) + "\n")
-			}
-			b.WriteString("```\n\n")
+func boxDroppedWords(m map[string]int) string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		switch k {
+		case "malformed":
+			parts = append(parts, strconv.Itoa(m[k])+" had no usable rule id or place")
+		case "reference_missing":
+			parts = append(parts, strconv.Itoa(m[k])+" cited places the uploaded files do not have")
+		default:
+			parts = append(parts, strconv.Itoa(m[k])+" "+boxCell(k))
 		}
 	}
-	return observed
+	return strings.Join(parts, ", ")
 }
 
-// boxReviewOf returns the model review of a document: the review step's result, when
-// the step carries one.
-func boxReviewOf(d BoxDoc) *BoxReviewResult {
-	for _, r := range d.Steps {
-		if r.Step == BoxReview && r.Review != nil {
-			return r.Review
-		}
-	}
-	return nil
-}
-
-// boxWriteReview writes the model-generated review, apart from everything above it:
-// its own heading says a model wrote it, its comments are not findings, and what it
-// cost is said as it is.
-func boxWriteReview(b *strings.Builder, d BoxDoc, redact func(string) string) {
-	var step *BoxStepResult
-	for i := range d.Steps {
-		if d.Steps[i].Step == BoxReview {
-			step = &d.Steps[i]
-		}
-	}
-	if step == nil {
-		return
-	}
-	b.WriteString("\n## Model-generated review (not a scanner result)\n\n")
-	r := step.Review
-	if r == nil {
-		b.WriteString("The review did not run: " + boxCell(BoxStatusWords(*step)) + ".\n")
-		return
-	}
-	prov := boxCell(orWordBox(r.Provider, "a provider"))
-	fmt.Fprintf(b, "A model wrote this section: `%s` through %s (%s). It is the model's opinion of the files it was shown, kept apart from the scanners' findings above, and it is not part of findings.sarif.\n\n", boxFence(r.Model), prov, boxCell(r.Host))
-	if step.Status != BoxStatusReviewed {
-		b.WriteString("The review gave no answer to keep: " + boxCell(BoxStatusWords(*step)) + ".\n\n")
-		// Why the host refused, in its own words (made on this machine from the body the box
-		// wrote to a file; the key and the placeholder are replaced).
-		if w := BoxReviewHostWords(r.HTTP, r.HostMessage); w != "" {
-			b.WriteString(boxCell(redact(w)) + " (an excerpt, cut to " + strconv.Itoa(BoxHostMessageMax) + " characters, with anything key-shaped replaced.)\n\n")
-		}
-	} else {
-		if r.Summary != "" {
-			b.WriteString("**Summary (written by the model):** " + boxCell(redact(r.Summary)) + "\n\n")
-		}
-		if len(r.Comments) == 0 {
-			b.WriteString("The model made no comment that cites a place in the files it was shown.\n\n")
-		}
-		cs := append([]BoxReviewComment(nil), r.Comments...)
-		sort.SliceStable(cs, func(i, j int) bool { return boxSeverityRank(cs[i].Severity) < boxSeverityRank(cs[j].Severity) })
-		for _, c := range cs {
-			fmt.Fprintf(b, "- `%s:%d` (%s, the model's rating) %s\n", boxFence(c.Path), c.Line, boxCell(c.Severity), boxCell(redact(c.Text)))
-		}
-		if len(cs) > 0 {
-			b.WriteString("\n")
-		}
-		n := 0
-		for _, c := range r.Dropped {
-			n += c
-		}
-		if n > 0 {
-			fmt.Fprintf(b, "%d model comments were dropped because they cited a file or line the model was not shown, or were too many.\n\n", n)
-		}
-		if r.Truncated {
-			b.WriteString("The model's reply was cut at the length limit.\n\n")
-		}
-	}
-	fmt.Fprintf(b, "Files the model saw: %d (%s of text, checked for secrets before sending).", len(r.Seen), boxBytes(r.Bytes))
-	if r.Redacted > 0 {
-		fmt.Fprintf(b, " %d of them had a secret-shaped value replaced first.", r.Redacted)
-	}
-	if len(r.Skipped) > 0 {
-		var parts []string
-		for k, v := range r.Skipped {
-			parts = append(parts, fmt.Sprintf("%d %s", v, boxSkipWords(k)))
-		}
-		sort.Strings(parts)
-		b.WriteString(" Left out: " + boxCell(strings.Join(parts, "; ")) + ".")
-	}
-	b.WriteString("\n\n")
-	for i, s := range r.Seen {
-		if i == 40 {
-			fmt.Fprintf(b, "- and %d more\n", len(r.Seen)-40)
-			break
-		}
-		fmt.Fprintf(b, "- `%s`\n", boxFence(s.Path))
-	}
-	if len(r.Seen) > 0 {
-		b.WriteString("\n")
-	}
-	b.WriteString("Cost: " + boxCell(BoxReviewCostWords(prov, r.Cost, d.ShowUSD)) + "\n")
-}
-
-// boxWriteWitness writes the node's own word on each box, and that every box was
-// deleted.
-func boxWriteWitness(b *strings.Builder, d BoxDoc) {
-	if len(d.Witness) > 0 {
+// boxWritePosture writes where the box ran as the daemon read it back, and that the
+// box was deleted (or that it was not confirmed).
+func boxWritePosture(b *strings.Builder, d BoxDoc) {
+	if p := d.Posture; p != nil || len(d.MoreBoxes) > 0 || len(d.Witness) > 0 {
 		b.WriteString("\n## Where it ran\n\n")
-		for _, w := range d.Witness {
-			line := "- The " + boxCell(w.Box) + " box"
-			if w.Described != "" {
-				line += ": " + boxCell(w.Described)
+		if p != nil {
+			b.WriteString(boxPostureSentence(*p) + "\n")
+			if p.Described != "" {
+				b.WriteString("- The sandbox describes the box as: " + boxCell(p.Described) + ".\n")
 			}
-			if w.Read {
-				line += ". The node's own report says isolation " + orWordBox(boxCell(w.Isolation), "not stated") + ", network " + orWordBox(boxCell(w.Network), "not stated") + ", " + strconv.Itoa(w.Refused) + " refused connections"
-				if w.Swapped > 0 {
-					line += ", and the node's gateway swapped the model key's placeholder for the real key on " + strconv.Itoa(w.Swapped) + " request" + map[bool]string{true: "s", false: ""}[w.Swapped != 1] + " (the box never held it)"
-				}
-				if w.OOM {
-					line += ", and a process stopped for memory"
-				}
-			} else {
-				line += ". The node's own report could not be read"
-			}
-			b.WriteString(line + ".\n")
 		}
-		b.WriteString(BoxReportHostsLine(d.ExtraHosts, d.ExtraHostsOff) + "\n")
+		for _, m := range d.MoreBoxes {
+			b.WriteString(boxPostureSentence(m) + "\n")
+			if m.Described != "" {
+				b.WriteString("- The sandbox describes the " + boxCell(orWordBox(m.Box, "scan")) + " box as: " + boxCell(m.Described) + ".\n")
+			}
+		}
+		for _, w := range d.Witness {
+			b.WriteString(boxWitnessSentence(w) + "\n")
+		}
+		if len(d.MoreBoxes) > 0 {
+			b.WriteString(BoxReportHostsLine(d.ExtraHosts, d.ExtraHostsOff) + "\n")
+		}
 	}
-	if d.BoxesDeleted {
+	switch {
+	case d.BoxLeftover:
+		b.WriteString("\n**A box this run made was not reported deleted by the sandbox. It is in the leftover list (Terminals > Settings > Hosted sandboxes) and ends at its own timeout at the latest.**\n")
+	case d.BoxesDeleted:
 		b.WriteString("\nEvery box this run made was deleted when it ended.\n")
 	}
 }
 
-// BoxReportHostsLine is the report's line on the extra hosts: which ones the boxes
-// were allowed to reach and why, or that they were switched off.
-func BoxReportHostsLine(hosts []BoxExtraHost, off bool) string {
-	switch {
-	case len(hosts) > 0:
-		return "- Extra hosts beyond the strict list that this run allowed: " + boxCell(boxHostsWhy(hosts)) + ". You can switch them off for a run, or in Settings (Code security)."
-	case off:
-		return "- Extra hosts were switched off for this run: every box reached only its strict list."
+// boxWitnessSentence is the report's line of what the sandbox's own report of one box
+// said: the provider's word from outside the box, set beside the daemon's own read-back
+// above it. A report that could not be read says so; the line never reads as a clearance.
+func boxWitnessSentence(w BoxWitness) string {
+	line := "- The sandbox's own report of the " + boxCell(orWordBox(w.Box, "scan")) + " box"
+	if !w.Read {
+		return line + " could not be read."
 	}
-	return "- No extra hosts: every box reached only its strict list."
+	line += " says isolation " + orWordBox(boxCell(w.Isolation), "not stated") + ", network " + orWordBox(boxCell(w.Network), "not stated") +
+		", " + boxCount(w.Refused, "refused connection")
+	if w.Swapped > 0 {
+		line += ", and the sandbox's gateway put the real model key in for its placeholder on " + boxCount(w.Swapped, "request") + " (the box never held it)"
+	}
+	if w.OOM {
+		line += ", and a process in it was stopped for memory"
+	}
+	return line + "."
 }
 
 func boxBytes(n int64) string {
@@ -807,8 +884,24 @@ type boxSarifLog struct {
 }
 
 type boxSarifRun struct {
-	Tool    boxSarifTool     `json:"tool"`
-	Results []boxSarifResult `json:"results"`
+	Tool boxSarifTool `json:"tool"`
+	// Invocations is written only for an assessment that is incomplete (BoxUnscanned),
+	// so a run with none is byte for byte what it was.
+	Invocations []boxSarifInvocation `json:"invocations,omitempty"`
+	Results     []boxSarifResult     `json:"results"`
+}
+
+// boxSarifInvocation is the one invocation a run carries when files of the repository
+// were not scanned: executionSuccessful is written even when false (a consumer that
+// never reads report.md reads it here).
+type boxSarifInvocation struct {
+	ExecutionSuccessful bool                   `json:"executionSuccessful"`
+	Notifications       []boxSarifNotification `json:"toolExecutionNotifications,omitempty"`
+}
+
+type boxSarifNotification struct {
+	Level   string       `json:"level"`
+	Message boxSarifText `json:"message"`
 }
 
 type boxSarifTool struct {
@@ -816,10 +909,9 @@ type boxSarifTool struct {
 }
 
 type boxSarifDriver struct {
-	Name           string         `json:"name"`
-	SemanticVer    string         `json:"semanticVersion,omitempty"`
-	InformationURI string         `json:"informationUri,omitempty"`
-	Rules          []boxSarifRule `json:"rules,omitempty"`
+	Name        string         `json:"name"`
+	SemanticVer string         `json:"semanticVersion,omitempty"`
+	Rules       []boxSarifRule `json:"rules,omitempty"`
 }
 
 type boxSarifRule struct {
@@ -856,18 +948,30 @@ type boxSarifRegion struct {
 	EndLine   int `json:"endLine,omitempty"`
 }
 
-// BoxSARIF renders findings.sarif from the findings the steps kept: one run per
-// step that has any, in step order. A step's findings are used only when its
-// status is found (the caller keeps no finding of any other). The document goes
-// through PrepareSARIF at import like every other kind's file.
-func BoxSARIF(steps []BoxStepResult) ([]byte, int) {
+// BoxSARIF renders findings.sarif from the findings the steps kept: one run per step
+// that has any, in step order, every finding of it. A step's findings are used only
+// when its status is found (the caller keeps no finding of any other). The document
+// goes through PrepareSARIF at import like every other kind's file. The second
+// result is how many results it holds; the third how many findings it could not
+// write (a finding with no rule id or no place; cleaning already refuses those, so
+// a non-zero count means a caller bug, and it is reported, never skipped silently).
+//
+// When files of the repository were not scanned (unscanned, nil for a run with none)
+// every run says so itself: invocations[0].executionSuccessful is false and one
+// warning in toolExecutionNotifications gives the count, the reason and the names (up
+// to BoxUnscannedKeep, spelled out), because a SARIF consumer never reads report.md.
+// The findings are not touched. An incomplete run that kept no finding still writes
+// the file, as one run with an empty results array and the same invocation, because a
+// consumer that finds no file reads "nothing found"; a complete run that kept none
+// writes no file, as it always did.
+func BoxSARIF(steps []BoxStepResult, unscanned *BoxUnscanned) (data []byte, total, unwritable int) {
 	log := boxSarifLog{Version: "2.1.0", Schema: "https://json.schemastore.org/sarif-2.1.0.json"}
-	total := 0
+	incomplete := boxSarifIncomplete(unscanned)
 	for _, s := range steps {
 		if s.Status != BoxStatusFound || len(s.Findings) == 0 {
 			continue
 		}
-		run := boxSarifRun{Tool: boxSarifTool{Driver: boxSarifDriver{Name: orWordBox(s.Engine, string(s.Step)), SemanticVer: s.Version}}}
+		run := boxSarifRun{Tool: boxSarifTool{Driver: boxSarifDriver{Name: orWordBox(s.Engine, string(s.Step)), SemanticVer: s.Version}}, Invocations: incomplete}
 		seen := map[string]bool{}
 		fs := append([]BoxFinding(nil), s.Findings...)
 		sort.SliceStable(fs, func(i, j int) bool {
@@ -878,6 +982,7 @@ func BoxSARIF(steps []BoxStepResult) ([]byte, int) {
 		})
 		for _, f := range fs {
 			if f.Path == "" || f.RuleID == "" {
+				unwritable++
 				continue
 			}
 			if !seen[f.RuleID] {
@@ -896,8 +1001,8 @@ func BoxSARIF(steps []BoxStepResult) ([]byte, int) {
 				}
 			}
 			run.Results = append(run.Results, boxSarifResult{
-				RuleID: f.RuleID, Level: orWordBox(f.Level, "warning"), Message: boxSarifText{Text: CleanText(orWordBox(f.Message, f.RuleID), 300)},
-				Locations: []boxSarifLocWrap{{Physical: boxSarifPhysical{Artifact: boxSarifArtifact{URI: f.Path}, Region: reg}}},
+				RuleID: f.RuleID, Level: orWordBox(f.Level, "warning"), Message: boxSarifText{Text: CleanText(orWordBox(f.Message, f.RuleID), boxNoCap)},
+				Locations: []boxSarifLocWrap{{Physical: boxSarifPhysical{Artifact: boxSarifArtifact{URI: boxFencePath(f.Path)}, Region: reg}}},
 			})
 			total++
 		}
@@ -906,14 +1011,21 @@ func BoxSARIF(steps []BoxStepResult) ([]byte, int) {
 		}
 	}
 	if total == 0 {
-		return nil, 0
+		if !unscanned.Any() {
+			return nil, 0, unwritable
+		}
+		log.Runs = []boxSarifRun{{Tool: boxSarifTool{Driver: boxSarifDriver{Name: boxSarifOwnTool}}, Invocations: incomplete, Results: []boxSarifResult{}}}
 	}
-	data, err := json.Marshal(log)
+	out, err := json.Marshal(log)
 	if err != nil {
-		return nil, 0
+		return nil, 0, unwritable + total
 	}
-	return data, total
+	return out, total, unwritable
 }
+
+// boxSarifOwnTool names the one run of an incomplete assessment that kept no finding: no
+// scanner is the author of a file that holds no result.
+const boxSarifOwnTool = "observer-assessment"
 
 func cweTags(ids []string) []string {
 	out := make([]string, 0, len(ids))
@@ -921,17 +1033,4 @@ func cweTags(ids []string) []string {
 		out = append(out, "external/cwe/"+strings.ToLower(id))
 	}
 	return out
-}
-
-// boxScannedFiles is the most files any scanning step read (the review's files are its
-// own count): the true number of files a run's steps looked at, also when none was
-// copied into a box.
-func boxScannedFiles(d BoxDoc) int {
-	n := 0
-	for _, r := range d.Steps {
-		if r.Step != BoxReview {
-			n = max(n, r.Files)
-		}
-	}
-	return n
 }

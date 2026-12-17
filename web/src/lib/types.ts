@@ -315,7 +315,7 @@ export type ProjectRow = {
   // on the project was ever stamped. synthetic_cloud marks a
   // "cloud:<remote>" project (a remote-only session's home); cloud_twin_of
   // is the local project it now groups under, cloud_twins the reverse.
-  execution_mix?: Partial<Record<"local" | "vendor_cloud" | "customer_worker" | "unknown", number>>;
+  execution_mix?: Partial<Record<"local" | "vendor_cloud" | "customer_worker" | "hosted_sandbox" | "unknown", number>>;
   synthetic_cloud?: boolean;
   cloud_twin_of?: number;
   cloud_twins?: number[];
@@ -351,7 +351,7 @@ export type CloudLaneLedgerFigure = {
 };
 
 export type CloudLaneBucket = {
-  location: "local" | "vendor_cloud" | "customer_worker" | "unknown";
+  location: "local" | "vendor_cloud" | "customer_worker" | "hosted_sandbox" | "unknown";
   sessions: number;
   sessions_with_tokens: number;
   tokens?: CloudLaneTokens;
@@ -1169,7 +1169,7 @@ export type SessionRow = {
   // fabricated.
   tool_version?: string;
   // Where the session's agent ran (node migration 240, cloud-agents arc):
-  // local | vendor_cloud | customer_worker. omitempty: ABSENT MEANS UNKNOWN,
+  // local | vendor_cloud | customer_worker | hosted_sandbox. omitempty: ABSENT MEANS UNKNOWN,
   // never "local". Render through ExecutionLocationBadge.
   execution_location?: string;
   // The vendor's second native session id (cse_..., a run id), used to join
@@ -4850,12 +4850,6 @@ export type SandboxBackendAvail = {
   label: string;
   class: string;
   location: string;
-  /**
-   * The isolations the row's node offers this machine, weakest first (the
-   * SandHold row while connected); class is then only the floor Observer
-   * counts the row as, and a run gets the tier its profile asks for.
-   */
-  tiers?: { tier: string; title: string; class?: string; default?: boolean }[];
   maturity: string;
   phase?: string;
   available: boolean;
@@ -4948,6 +4942,22 @@ export type SandboxBackendAvail = {
   // disclosures are what the user is told before first use, each with the
   // daemon's own sentence for the row's gateway mode. Shown as served.
   disclosures?: { id: string; text: string }[];
+  // tiers are the isolations the row's node offers this machine, weakest
+  // first, for a remote node that offers several (SandHold): the New
+  // Terminal dialog lets a launch ask for one by its class. Absent for
+  // every other row and for a node this machine is not connected to.
+  tiers?: SandboxBackendTier[];
+};
+
+/** SandboxBackendTier is one isolation a row's node offers (SandboxBackendAvail.tiers). */
+export type SandboxBackendTier = {
+  tier: string;
+  title: string;
+  /** Observer's isolation class for the tier; absent when the node's words name no known one. */
+  class?: string;
+  networks?: string[];
+  targets?: string[];
+  default?: boolean;
 };
 
 // LaunchIsolation is a sandboxed run's isolation evidence on a live
@@ -4979,6 +4989,11 @@ export type LaunchIsolation = {
   // class and egress_tier of such a run are the row's floor and the
   // launch's tier, not what the box got.
   node?: { isolation?: string; network?: string; runs_on?: string; pending?: boolean };
+  // returns_run is the sandbox run's own id when the run's changes come back
+  // only at its end, as a saved diff (a run in a remote box): the terminal's
+  // strip says so, offers to finish the run, then shows that diff
+  // (components/SandboxRunReturn.tsx).
+  returns_run?: string;
 };
 
 // SSHProfileInfo is one row of GET /api/terminal/ssh — an operator-authored

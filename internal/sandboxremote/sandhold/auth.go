@@ -136,6 +136,9 @@ func (d dpopAuth) Authorize(ctx context.Context, method, target string, h http.H
 	return nil
 }
 
+// String names the credential without a token.
+func (d dpopAuth) String() string { return "sandhold org token" }
+
 // authorize puts the client's credential in h: Auth when set, else Key as
 // X-API-Key, else nothing (the sign-in endpoints).
 func (c *Client) authorize(ctx context.Context, method, target string, h http.Header) error {

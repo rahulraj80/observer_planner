@@ -14,18 +14,17 @@ import (
 	"testing"
 )
 
-// TestGuideIsFresh fails when the served guide (T23b) is older than its
-// sources: web/public/guide/guide.stamp, written by guide-site/build.py,
-// holds the SHA-256 of the builder, guide-site/dashboard.md, the docs it
-// follows (README.md, ADDING_BRIEFING_PLANNER.md), every screenshot and every
-// output; each must still match, and the embedded build (dist/guide) must
-// carry the same files (make web-build).
+// TestGuideIsFresh fails when the served guide (T23) is older than its
+// sources: web/public/guide/guide.stamp, written by docs/guide-site/build.py,
+// holds the SHA-256 of the builder, docs/guide-site/dashboard.md, the user guide
+// it follows, every screenshot and every output; each must still match, and
+// the embedded build (dist/guide) must carry the same files (make web-build).
 func TestGuideIsFresh(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "..")
 	pub := filepath.Join(root, "web", "public", "guide")
 	f, err := os.Open(filepath.Join(pub, "guide.stamp"))
 	if err != nil {
-		t.Fatalf("no guide stamp (run python3 guide-site/build.py): %v", err)
+		t.Fatalf("no guide stamp (run python3 docs/guide-site/build.py): %v", err)
 	}
 	defer f.Close()
 	listed := map[string]bool{}
@@ -43,11 +42,11 @@ func TestGuideIsFresh(t *testing.T) {
 		listed[filepath.ToSlash(p)] = true
 		b, err := os.ReadFile(filepath.Join(root, p))
 		if err != nil {
-			t.Errorf("%s: %v (run python3 guide-site/build.py)", p, err)
+			t.Errorf("%s: %v (run python3 docs/guide-site/build.py)", p, err)
 			continue
 		}
 		if h := sha256.Sum256(b); hex.EncodeToString(h[:]) != sum {
-			t.Errorf("%s changed after the guide was built: run python3 guide-site/build.py, then make web-build", p)
+			t.Errorf("%s changed after the guide was built: run python3 docs/guide-site/build.py, then make web-build", p)
 		}
 	}
 	if len(listed) < 5 {
@@ -56,7 +55,7 @@ func TestGuideIsFresh(t *testing.T) {
 	shots, _ := os.ReadDir(filepath.Join(pub, "img"))
 	for _, e := range shots {
 		if p := "web/public/guide/img/" + e.Name(); !listed[p] {
-			t.Errorf("%s is not in the guide (run python3 guide-site/build.py)", p)
+			t.Errorf("%s is not in the guide (run python3 docs/guide-site/build.py)", p)
 		}
 	}
 	// The embed serves what the build made from public/guide.

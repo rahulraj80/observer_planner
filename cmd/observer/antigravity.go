@@ -44,7 +44,7 @@ func newAntigravityCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:     "antigravity-cli [-- agy-args...]",
-		Aliases: []string{"antigravity", "agy"},
+		Aliases: launcherAliases("antigravity-cli"),
 		Short:   "Launch Antigravity CLI (agy); with --continue-from, seed a handover via agy -i",
 		Long: "Wraps Google's Antigravity CLI (`agy`). In API-key mode\n" +
 			"(settings.json modelProvider \"gemini\") it sets GOOGLE_GEMINI_BASE_URL\n" +

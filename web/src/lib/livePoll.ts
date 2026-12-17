@@ -1,7 +1,7 @@
-// livePoll - keep a card that reads the SandHold node (Terminals > Sandboxes:
-// Apps, Profiles) current while it is on screen. The cards used to read once,
-// when they mounted, so an app that asked for a token after that never showed
-// up until the page was reloaded.
+// livePoll - keep a card that reads the SandHold node (the SandHold card's
+// Profiles section) current while it is on screen. The cards used to read
+// once, when they mounted, so a change made elsewhere never showed up until
+// the page was reloaded.
 //
 // The rule is the one the other live cards follow (useApi's refreshMs, the
 // plan box): read again every few seconds while the card is mounted and the

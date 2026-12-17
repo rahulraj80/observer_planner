@@ -12,7 +12,10 @@ import (
 // `sandbox profiles rm` refuses before it contacts the node, and names
 // --yes (org-path finding, 2026-12-02).
 func TestProfilesRmAsksFirst(t *testing.T) {
-	cmd := newProfilesRmCmd(&profilesCLIFlags{})
+	cmd := newProfilesRmCmd(func(string) (sandholdCLIConn, error) {
+		t.Fatal("rm contacted the node before it was confirmed")
+		return sandholdCLIConn{}, nil
+	})
 	cmd.SetArgs([]string{"w4-shielded"})
 	cmd.SetIn(strings.NewReader(""))
 	var out bytes.Buffer

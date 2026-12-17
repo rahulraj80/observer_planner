@@ -281,9 +281,9 @@ executable or read a secret off disk.
 
 ## Local-first guarantees
 
-- **The extension sends no usage data to us.** The extension currently
-  sends no usage or crash data to SuperBased, and your content never
-  leaves without your consent. The `observer` it runs sends
+- **The extension sends no usage data of its own.** It sends no usage
+  analytics, crash reports or session-id beacons to SuperBased, and your
+  content never leaves without your consent. The `observer` it runs sends
   content-free usage telemetry by default (counts, sizes and timings;
   never text, code or file paths) to cloud.superbased.app about every 15
   minutes, so you can see and compare your linked machines there, and `observer telemetry consent off` turns it off;

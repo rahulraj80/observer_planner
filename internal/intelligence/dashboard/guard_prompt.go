@@ -529,6 +529,9 @@ func (s *Server) handleGuardPromptClear(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
 		return
 	}
+	if !s.requirePersonDecision(w, r, "clear a prompt reconsider grant") {
+		return
+	}
 	var req struct {
 		Fingerprint string `json:"fingerprint"`
 		All         bool   `json:"all"`
@@ -576,6 +579,9 @@ func (s *Server) handleGuardPromptClear(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleGuardPromptAllowDelete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
 		http.Error(w, "DELETE only", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.requirePersonDecision(w, r, "remove a prompt guard exception") {
 		return
 	}
 	idStr := strings.TrimPrefix(r.URL.Path, "/api/guard/prompt/allow/")

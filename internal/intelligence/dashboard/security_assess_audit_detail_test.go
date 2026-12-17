@@ -250,6 +250,34 @@ func TestSecurityAssessAuditSettingsCoverConfig(t *testing.T) {
 			}
 		})
 	}
+	// The four box assessment keys are carried by the box job's own launch line
+	// (securityAssessBoxLaunchDetail), for the same reason.
+	for _, row := range securityAssessBoxAuditSettings {
+		inCarried[row.Key] = true
+		t.Run("box line "+row.Key, func(t *testing.T) {
+			a := config.DefaultSecurityAssessmentsConfig()
+			run := secassesssvc.Run{ID: "0123456789abcdef", Kind: string(secassess.BoxAssessment)}
+			base := securityAssessBoxLaunchDetail(run, a)
+			if !strings.Contains(base, " "+row.Key+"="+securityAssessAuditWord(row.Get(a))) {
+				t.Fatalf("the box line does not carry %s: %s", row.Key, base)
+			}
+			switch row.Key {
+			case "box_enabled":
+				a.BoxEnabled = !a.BoxEnabled
+			case "box_min_isolation":
+				a.BoxMinIsolation = "container"
+			case "box_steps":
+				a.BoxSteps = []string{"sast"}
+			case "box_scan_minutes":
+				a.BoxScanMinutes = 45
+			default:
+				t.Fatalf("no variation for %s", row.Key)
+			}
+			if line := securityAssessBoxLaunchDetail(run, a); line == base {
+				t.Errorf("changing %s did not change the line", row.Key)
+			}
+		})
+	}
 	for _, c := range carried {
 		inCarried[c.tag] = true
 		t.Run("carried "+c.tag, func(t *testing.T) {

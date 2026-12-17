@@ -12,310 +12,579 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// sandbox.go: sandboxes for your app (the SDK sandbox facility; the shared
-// cases are sdk/contract/sandbox-cases.json).
+// sandbox.go: sandboxes for your AI apps (component apps.sandbox, beta, off
+// by default on the node; the shared cases are sdk/contract/sandbox-cases.json).
 //
 // Run code your app or its model wrote in a sandbox, not on your machine:
 //
 //	sb := superbased.NewSandboxClient(superbased.SandboxOptions{})
-//	box, err := sb.Create(ctx, superbased.CreateOptions{Profile: "py-data"})
+//	box, err := sb.Create(ctx, superbased.SandboxCreateOptions{Profile: "py-data"})
 //	_, err = box.WriteFiles(ctx, []superbased.SandboxFile{{Path: "main.py", Text: "print(6*7)"}})
-//	r, err := box.Run(ctx, superbased.Argv("python3", "main.py"), superbased.RunOptions{})
-//	err = box.RunStream(ctx, superbased.Code("print(1)", ""), superbased.RunOptions{}, func(ev superbased.RunEvent) {})
+//	r, err := box.Run(ctx, superbased.Argv("python3", "main.py"), superbased.SandboxRunOptions{})
+//	r, err = box.RunStream(ctx, superbased.Code("print(1)", ""), superbased.SandboxRunOptions{}, func(ev superbased.SandboxRunEvent) {})
 //	f, err := box.ReadFile(ctx, "out.txt", 0)
+//	info, err := box.Extend(ctx, superbased.SandboxExtendOptions{TTLSeconds: 900})
 //	_, err = box.Stop(ctx)
-//	one, err := sb.RunCode(ctx, "print(42)", superbased.RunCodeOptions{})
+//	one, err := sb.RunCode(ctx, "print(42)", superbased.SandboxRunCodeOptions{})
 //
-// Backend-neutral: a box is an id, a profile a name kept on the backend,
+// Backend-neutral: a box is an id, a profile a name kept on the node,
 // isolation process, container, userspace_kernel or hw_vm, and the network
-// none (the default) or internet. The machine's node runs it on the SandHold
-// node it is connected to; the SandHold key never reaches the app.
+// none (the default) or internet. The node picks the sandbox backend.
 //
-// Auth: locally, a node-issued app token (sbat1_..., scope sdk:sandbox):
-// ask for one with RequestAppToken, have a person approve it on the Observer
-// dashboard (Terminals > Sandboxes > Apps), then pass it as AppToken or set
-// SUPERBASED_APP_TOKEN. Online (Target "online"), the organization's
-// /v1/sdk/sandbox with an SDK key holding sdk:sandbox.
+// Auth: an app token (sbat1_..., scope sdk:sandbox) a person minted for this
+// one app with `observer apps sandbox token mint <name>` or on the dashboard;
+// an app never asks for one. Pass it as SandboxOptions.AppToken or set
+// SUPERBASED_APP_TOKEN. The node must be this machine (127.0.0.1, ::1 or
+// localhost), so the token never leaves it; it is only ever sent in the
+// Authorization header and never appears in an error message.
 
 // Sandbox wire constants.
 const (
-	SandboxAPIVersion   = 1
-	AppTokenEnv         = "SUPERBASED_APP_TOKEN"
-	SandboxLocalPrefix  = "/api/sdk/sandbox"
-	SandboxOnlinePrefix = "/v1/sdk/sandbox"
-	AppTokenPath        = "/api/sdk/app-token"
-	SandboxScope        = "sdk:sandbox"
-	defaultSandboxNode  = "http://127.0.0.1:8081"
+	// SandboxAPIVersion is the sandbox API version this SDK speaks.
+	SandboxAPIVersion = 1
+	// SandboxAppTokenEnv is the environment variable the app token is read from.
+	SandboxAppTokenEnv = "SUPERBASED_APP_TOKEN" //nolint:gosec // a variable name, not a credential
+	// SandboxNodeEnv is the environment variable the node address is read from.
+	SandboxNodeEnv = "SUPERBASED_NODE_URL"
+	// SandboxPrefix is the path prefix of the node's sandbox routes.
+	SandboxPrefix = "/api/sdk/sandbox"
+	// SandboxScope is the scope an app token needs.
+	SandboxScope = "sdk:sandbox"
+	// DefaultSandboxNode is the node address used when none is given.
+	DefaultSandboxNode = "http://127.0.0.1:8081"
 )
 
-// SandboxError is a refused or failed sandbox call. Status is 0 for a
-// stream's error event or a transport failure.
+// Sandbox error codes the SDK raises itself (the node's own codes, such as
+// sandbox_off or quota_exceeded, come through as the node sent them).
+const (
+	// SandboxErrNoAppToken: no token was given and SUPERBASED_APP_TOKEN is empty.
+	SandboxErrNoAppToken = "no_app_token"
+	// SandboxErrNodeNotLoopback: the node address is not this machine.
+	SandboxErrNodeNotLoopback = "node_not_loopback"
+	// SandboxErrNodeUnreachable: the node did not answer.
+	SandboxErrNodeUnreachable = "node_unreachable"
+	// SandboxErrUnsupported: the node has no sandbox routes.
+	SandboxErrUnsupported = "sandbox_unsupported"
+	// SandboxErrTimeout: the SDK's own timeout, or the caller's context
+	// deadline, passed before the node answered.
+	SandboxErrTimeout = "timeout"
+)
+
+// The SDK's own timeouts sit above the node's, so the node, not the SDK,
+// decides when a create or a run has taken too long.
+const (
+	// SandboxCreateTimeout bounds a create and a one-shot run's create: the
+	// node gives a create up to 5 minutes.
+	SandboxCreateTimeout = 6 * time.Minute
+	// SandboxRunMargin is added to a run's wall_ms for the SDK's timeout.
+	SandboxRunMargin = 60 * time.Second
+	// SandboxDefaultWall is the wall time assumed when a run names none
+	// (the node's ceiling).
+	SandboxDefaultWall = 600 * time.Second
+)
+
+// SandboxError is a refused or failed sandbox call. Status is the HTTP
+// status, or 0 when the SDK refused the call itself, the node did not answer
+// or a stream's error event ended the run. Message never holds the app token.
 type SandboxError struct {
-	Code    string
-	Status  int
+	// Code is the node's error code or one of the SandboxErr* codes.
+	Code string
+	// Status is the HTTP status, 0 when there was none.
+	Status int
+	// Message is the human-readable reason.
 	Message string
+	err     error
 }
 
+// Error answers the message.
 func (e *SandboxError) Error() string { return e.Message }
+
+// Unwrap answers the underlying error (a context error, for one), if any.
+func (e *SandboxError) Unwrap() error { return e.err }
 
 // SandboxOptions says where sandbox calls go. Empty fields come from the
 // environment.
 type SandboxOptions struct {
-	Target   string // "local" (default) or "online"
-	NodeURL  string // SUPERBASED_NODE_URL, else http://127.0.0.1:8081
-	AppToken string // SUPERBASED_APP_TOKEN
-	OrgURL   string // online: SUPERBASED_ORG_URL
-	APIKey   string // online: SUPERBASED_API_KEY
-	// Timeout bounds calls that are not runs (default 2 minutes).
+	// NodeURL is this machine's Observer node: SUPERBASED_NODE_URL, else
+	// http://127.0.0.1:8081. It must be 127.0.0.1, ::1 or localhost.
+	NodeURL string
+	// AppToken is the app token: SUPERBASED_APP_TOKEN when empty.
+	AppToken string
+	// Timeout bounds calls that are not runs or creates (default 2
+	// minutes). A create waits at least SandboxCreateTimeout, a run its
+	// wall_ms plus SandboxRunMargin.
 	Timeout time.Duration
-	HTTP    *http.Client
 }
 
-// CreateOptions is what a box is asked for; zero fields are not sent.
-type CreateOptions struct {
-	Profile      string
+// String answers the options with the token hidden.
+func (o SandboxOptions) String() string {
+	tok := "unset"
+	if o.AppToken != "" {
+		tok = "set"
+	}
+	return fmt.Sprintf("SandboxOptions{NodeURL:%q AppToken:%s Timeout:%s}", o.NodeURL, tok, o.Timeout)
+}
+
+// GoString answers the options with the token hidden.
+func (o SandboxOptions) GoString() string { return o.String() }
+
+// SandboxCreateOptions is what a box is asked for; zero fields are not sent.
+type SandboxCreateOptions struct {
+	// Profile is a profile name kept on the node.
+	Profile string
+	// MinIsolation is the least isolation the box may have: process,
+	// container, userspace_kernel or hw_vm.
 	MinIsolation string
-	Network      string // "none" (default) or "internet"
-	TTLSeconds   int
-	RunID        string
+	// Network is "none" (the node's default) or "internet".
+	Network string
+	// TTLSeconds is how long the box lives (0: the node's default).
+	TTLSeconds int
+	// RunID ties the box to a run of the app.
+	RunID string
 }
 
-// BoxInfo is a box as the node created it.
-type BoxInfo struct {
-	ID        string `json:"id"`
-	Profile   string `json:"profile"`
+// SandboxExtendOptions is how a box's life is extended; zero fields are not sent.
+type SandboxExtendOptions struct {
+	// TTLSeconds is the new life from now (0: the node's default).
+	TTLSeconds int
+}
+
+// SandboxBoxInfo is a box as the node describes it. A field the node did not send
+// is "".
+type SandboxBoxInfo struct {
+	// ID is the box's id.
+	ID string `json:"id"`
+	// Profile is the profile the box was made from.
+	Profile string `json:"profile"`
+	// Isolation is the isolation the box got.
 	Isolation string `json:"isolation"`
-	Network   string `json:"network"`
+	// Network is the box's network: none or internet.
+	Network string `json:"network"`
+	// ExpiresAt is when the box ends (RFC 3339).
 	ExpiresAt string `json:"expires_at"`
-	RunID     string `json:"run_id"`
-	Backend   string `json:"backend"`
+	// MaxExpiresAt is the latest an extend can push ExpiresAt to (RFC 3339).
+	MaxExpiresAt string `json:"max_expires_at"`
+	// RunID is the run the box belongs to.
+	RunID string `json:"run_id"`
+	// Backend is the sandbox backend the node picked.
+	Backend string `json:"backend"`
+}
+
+// SandboxQuota is an app's quota.
+type SandboxQuota struct {
+	// BoxesAtOnce is how many boxes the app may hold open.
+	BoxesAtOnce int64 `json:"boxes_at_once"`
+	// RunsPerMinute is how many runs the app may start a minute.
+	RunsPerMinute int64 `json:"runs_per_minute"`
+	// BoxMinutesPerDay is how many box minutes the app may use a day.
+	BoxMinutesPerDay int64 `json:"box_minutes_per_day"`
+}
+
+// SandboxLifetime is how long the app's boxes may live.
+type SandboxLifetime struct {
+	// DefaultSeconds is a new box's life when none is asked for.
+	DefaultSeconds int64 `json:"default_seconds"`
+	// MaxSeconds is the longest a box may live from its start.
+	MaxSeconds int64 `json:"max_seconds"`
+}
+
+// SandboxStatus is where the app stands on the node.
+type SandboxStatus struct {
+	// AppID is the app's id on the node.
+	AppID string `json:"app_id"`
+	// Name is the app's name.
+	Name string `json:"name"`
+	// Status is the app token's status (active, revoked, ...).
+	Status string `json:"status"`
+	// Backend is the sandbox backend the node would use.
+	Backend string `json:"backend"`
+	// ProfilesAllowed are the profiles the app may ask for.
+	ProfilesAllowed []string `json:"profiles_allowed"`
+	// Quota is the app's quota.
+	Quota SandboxQuota `json:"quota"`
+	// Lifetime is how long the app's boxes may live.
+	Lifetime SandboxLifetime `json:"lifetime"`
+	// APIVersion is the node's sandbox API version.
+	APIVersion int `json:"api_version"`
 }
 
 // SandboxFile is one file to write: Text, or Bytes when set.
 type SandboxFile struct {
-	Path  string
-	Text  string
+	// Path is relative to the box's workspace.
+	Path string
+	// Text is the content when Bytes is nil (sent as content).
+	Text string
+	// Bytes is the content when set (sent as content_b64).
 	Bytes []byte
-	Mode  int
+	// Mode is the file mode (0: the node's default).
+	Mode int
 }
 
-// SandboxCommand is argv or code in a runtime; build it with Argv or Code.
+// SandboxCommand is argv or code in a runtime; build it with SandboxArgv or
+// SandboxCode.
 type SandboxCommand struct {
 	argv    []string
 	code    string
 	runtime string
 }
 
-// Argv is a command to run.
-func Argv(argv ...string) SandboxCommand { return SandboxCommand{argv: argv} }
+// SandboxArgv is a command to run.
+func SandboxArgv(argv ...string) SandboxCommand {
+	if argv == nil {
+		argv = []string{}
+	}
+	return SandboxCommand{argv: argv}
+}
 
-// Code is code to run in a runtime (python, node, bash, sh; "" is python).
-func Code(code, runtime string) SandboxCommand { return SandboxCommand{code: code, runtime: runtime} }
+// SandboxCode is code to run in a runtime (python, node, bash, sh; "" is the
+// node's default, python).
+func SandboxCode(code, runtime string) SandboxCommand {
+	return SandboxCommand{code: code, runtime: runtime}
+}
 
 // SandboxLimits are the limits an app may lower (0 is not sent).
 type SandboxLimits struct {
-	WallMS      int64
+	// WallMS is the run's wall-clock limit in milliseconds.
+	WallMS int64
+	// OutputBytes is the most output the run keeps.
 	OutputBytes int64
 }
 
-// RunOptions is how a run goes.
-type RunOptions struct {
+// SandboxRunOptions is how a run goes.
+type SandboxRunOptions struct {
+	// Limits lowers the run's limits.
 	Limits SandboxLimits
+	// Env is extra environment for the command (sent only when set).
+	Env map[string]string
 }
 
-// RunResult is what a run ended with.
-type RunResult struct {
-	ExitCode        int              `json:"exit_code"`
-	Outcome         string           `json:"outcome"`
-	Stdout          string           `json:"stdout"`
-	Stderr          string           `json:"stderr"`
-	StdoutTruncated bool             `json:"stdout_truncated"`
-	StderrTruncated bool             `json:"stderr_truncated"`
-	Granted         map[string]int64 `json:"granted"`
-	Used            map[string]int64 `json:"used"`
-	ExecID          string           `json:"exec_id"`
-	Detail          string           `json:"detail"`
+// SandboxRunResult is what a run ended with.
+type SandboxRunResult struct {
+	// ExitCode is the command's exit code, -1 when no exit status was read
+	// (the run never started, or its answer was cut off).
+	ExitCode int `json:"exit_code"`
+	// Outcome is ok, error, timeout or another node outcome.
+	Outcome string `json:"outcome"`
+	// Stdout is the run's standard output.
+	Stdout string `json:"stdout"`
+	// Stderr is the run's standard error.
+	Stderr string `json:"stderr"`
+	// StdoutTruncated says the node cut Stdout at its limit.
+	StdoutTruncated bool `json:"stdout_truncated"`
+	// StderrTruncated says the node cut Stderr at its limit.
+	StderrTruncated bool `json:"stderr_truncated"`
+	// Granted are the limits the run got (wall_ms, output_bytes, ...).
+	Granted map[string]int64 `json:"granted"`
+	// Used is what the run used of them.
+	Used map[string]int64 `json:"used"`
+	// ExecID is the run's id on the node.
+	ExecID string `json:"exec_id"`
+	// Detail is the node's note on the outcome, if any.
+	Detail string `json:"detail"`
 }
 
-// RunEvent is one event of a streamed run (Type stdout, stderr or exit).
-type RunEvent struct {
-	Type   string
-	Data   string
-	Result *RunResult
+// UnmarshalJSON reads a result; a missing exit_code is -1, never 0.
+func (r *SandboxRunResult) UnmarshalJSON(b []byte) error {
+	type plain SandboxRunResult
+	p := plain{ExitCode: -1}
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	*r = SandboxRunResult(p)
+	return nil
 }
 
-// FileContent is what a file read gives back.
-type FileContent struct {
-	Data      []byte
-	Truncated bool
+// noExit is the result of a run whose exit status was never read.
+func noExit() SandboxRunResult {
+	return SandboxRunResult{ExitCode: -1, Granted: map[string]int64{}, Used: map[string]int64{}}
 }
 
-// AppTokenRequest is a pending app token, shown once.
-type AppTokenRequest struct {
-	AppID  string `json:"app_id"`
-	Token  string `json:"token"`
-	Status string `json:"status"`
+// SandboxRunEvent is one event of a streamed run: Type stdout or stderr with Data,
+// or exit with Result.
+type SandboxRunEvent struct {
+	// Type is stdout, stderr or exit.
+	Type string
+	// Data is the output chunk ("" for exit).
+	Data string
+	// Result is the run's result (exit only).
+	Result *SandboxRunResult
 }
 
-// RunCodeOptions are the one-shot run's options.
-type RunCodeOptions struct {
-	CreateOptions
+// SandboxFileContent is what a file read gives back.
+type SandboxFileContent struct {
+	// Path is the file's path as the node read it.
+	Path string
+	// Data is the whole file (a file over the asked maximum is refused
+	// with code too_large, never cut).
+	Data []byte
+	// Size is the file's byte length.
+	Size int64
+}
+
+// SandboxRunCodeOptions are the one-shot run's options.
+type SandboxRunCodeOptions struct {
+	SandboxCreateOptions
+	// Runtime is the code's runtime ("": python).
 	Runtime string
-	Files   []SandboxFile
-	Limits  SandboxLimits
+	// Files are written into the box before the code runs.
+	Files []SandboxFile
+	// Limits lowers the run's limits.
+	Limits SandboxLimits
+	// Env is extra environment for the code (sent only when set).
+	Env map[string]string
 }
 
-// SandboxClient talks to one target.
+// SandboxClient talks to this machine's Observer node.
 type SandboxClient struct{ o SandboxOptions }
 
-// NewSandboxClient builds a client.
+// NewSandboxClient builds a client. Nothing is checked or sent until a call.
 func NewSandboxClient(o SandboxOptions) *SandboxClient { return &SandboxClient{o: o} }
 
-func envTrim(k string) string { return strings.TrimSpace(os.Getenv(k)) }
+// String answers the client with the token hidden.
+func (c *SandboxClient) String() string { return "SandboxClient{" + c.o.String() + "}" }
 
-func (c *SandboxClient) node() string {
-	n := c.o.NodeURL
-	if n == "" {
-		n = envTrim("SUPERBASED_NODE_URL")
-	}
-	if n == "" {
-		n = defaultSandboxNode
-	}
-	return strings.TrimRight(n, "/")
+// GoString answers the client with the token hidden.
+func (c *SandboxClient) GoString() string { return c.String() }
+
+// sandboxTarget is one call's resolved node and token.
+type sandboxTarget struct {
+	base string // scheme://host[/path], no trailing slash
+	addr string // scheme://host, for messages
+	tok  string
 }
 
-func (c *SandboxClient) where() (base, prefix, auth string, err error) {
-	if c.o.Target == "online" {
-		org, key := c.o.OrgURL, c.o.APIKey
-		if org == "" {
-			org = envTrim("SUPERBASED_ORG_URL")
-		}
-		if key == "" {
-			key = envTrim("SUPERBASED_API_KEY")
-		}
-		if org == "" || key == "" {
-			return "", "", "", &SandboxError{Code: "no_target", Message: "Online sandboxes need SUPERBASED_ORG_URL and an SDK key with the sdk:sandbox scope."}
-		}
-		return strings.TrimRight(org, "/"), SandboxOnlinePrefix, key, nil
+// sandboxLoopbackHosts are the only node hosts a call goes to.
+var sandboxLoopbackHosts = map[string]bool{"127.0.0.1": true, "::1": true, "localhost": true}
+
+// sandboxNode checks a node address: http or https on 127.0.0.1, ::1 or
+// localhost. It answers the base URL and the address for messages.
+func sandboxNode(raw string) (base, addr string, ok bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", "", false
 	}
-	tok := c.o.AppToken
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", "", false
+	}
+	if !sandboxLoopbackHosts[strings.ToLower(u.Hostname())] {
+		return "", "", false
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return "", "", false
+		}
+	}
+	addr = scheme + "://" + u.Host
+	return addr + strings.TrimRight(u.EscapedPath(), "/"), addr, true
+}
+
+// SandboxNodeIsLoopback reports whether a node address is one a sandbox call
+// may go to: http or https on 127.0.0.1, ::1 or localhost.
+func SandboxNodeIsLoopback(nodeURL string) bool {
+	_, _, ok := sandboxNode(nodeURL)
+	return ok
+}
+
+func (c *SandboxClient) target() (sandboxTarget, error) {
+	tok := strings.TrimSpace(c.o.AppToken)
 	if tok == "" {
-		tok = envTrim(AppTokenEnv)
+		tok = strings.TrimSpace(os.Getenv(SandboxAppTokenEnv))
 	}
-	return c.node(), SandboxLocalPrefix, tok, nil
+	if tok == "" {
+		return sandboxTarget{}, &SandboxError{Code: SandboxErrNoAppToken, Message: "No app token: a person mints one for this app with `observer apps sandbox token mint <name>` (or on the dashboard), and the app reads it from " + SandboxAppTokenEnv + "."}
+	}
+	n := strings.TrimSpace(c.o.NodeURL)
+	if n == "" {
+		n = strings.TrimSpace(os.Getenv(SandboxNodeEnv))
+	}
+	if n == "" {
+		n = DefaultSandboxNode
+	}
+	base, addr, ok := sandboxNode(n)
+	if !ok {
+		return sandboxTarget{}, &SandboxError{Code: SandboxErrNodeNotLoopback, Message: "The sandbox node must be this machine (http or https on 127.0.0.1, ::1 or localhost), so the app token never leaves it; " + scrubToken(n, tok) + " is not."}
+	}
+	return sandboxTarget{base: base, addr: addr, tok: tok}, nil
 }
 
-func (c *SandboxClient) httpClient() *http.Client {
-	h := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	if c.o.HTTP != nil {
-		cp := *c.o.HTTP
-		cp.CheckRedirect = h.CheckRedirect
-		h = &cp
+// scrubToken hides the token in a text bound for an error message.
+func scrubToken(s, tok string) string {
+	if tok == "" {
+		return s
 	}
-	return h
+	return strings.ReplaceAll(s, tok, "[app token]")
 }
 
-func sandboxAnswerError(status int, raw []byte) *SandboxError {
+func sandboxHTTP(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Transport:     transportFor(true),
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+func sandboxAnswerError(t sandboxTarget, status int, raw []byte) *SandboxError {
 	var env struct {
 		Error   *string `json:"error"`
 		Message string  `json:"message"`
 	}
 	if json.Unmarshal(raw, &env) == nil && env.Error != nil {
-		return &SandboxError{Code: *env.Error, Status: status, Message: env.Message}
+		return &SandboxError{Code: *env.Error, Status: status, Message: scrubToken(env.Message, t.tok)}
+	}
+	if status == http.StatusNotFound {
+		return &SandboxError{Code: SandboxErrUnsupported, Status: status, Message: "The node at " + t.addr + " has no sandbox routes: an older Observer or a build without the apps.sandbox component."}
 	}
 	msg := strings.TrimSpace(string(raw))
 	if len(msg) > 500 {
 		msg = msg[:500]
 	}
-	return &SandboxError{Code: fmt.Sprintf("http_%d", status), Status: status, Message: msg}
+	return &SandboxError{Code: fmt.Sprintf("http_%d", status), Status: status, Message: scrubToken(msg, t.tok)}
 }
 
-// send does one request; a 2xx answer's response is returned open.
-func (c *SandboxClient) send(ctx context.Context, method, path string, body any, auth bool, base string, bounded bool) (*http.Response, context.CancelFunc, error) {
-	b, _, tok, err := c.where()
-	if err != nil && auth {
-		return nil, nil, err
+// timeoutErr is the SDK's own timeout firing on a call to t.
+func timeoutErr(t sandboxTarget, d time.Duration, err error) *SandboxError {
+	return &SandboxError{Code: SandboxErrTimeout, Message: fmt.Sprintf("The Observer node at %s did not finish the call within the SDK's %s timeout.", t.addr, d), err: err}
+}
+
+// classify turns a transport error into a SandboxError: the caller's own
+// deadline passed (timeout), cancelled by the caller, the SDK's own
+// timeout, or the node not answering (unreach) or cutting the answer off.
+// A caller's error unwraps to its context error.
+func classify(ctx, cctx context.Context, t sandboxTarget, d time.Duration, err error, unreach bool) *SandboxError {
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return &SandboxError{Code: SandboxErrTimeout, Message: "The sandbox call ran past its context's deadline before the Observer node at " + t.addr + " finished it.", err: ctx.Err()}
+	case ctx.Err() != nil:
+		return &SandboxError{Code: "canceled", Message: "The sandbox call was cancelled.", err: ctx.Err()}
+	case errors.Is(cctx.Err(), context.DeadlineExceeded):
+		return timeoutErr(t, d, err)
+	case unreach:
+		return &SandboxError{Code: SandboxErrNodeUnreachable, Message: "The Observer node at " + t.addr + " did not answer. Start Observer with `observer start`.", err: err}
 	}
-	if base == "" {
-		base = b
+	return &SandboxError{Code: "transport", Message: "The answer of the node at " + t.addr + " was cut off.", err: err}
+}
+
+// callTimeout is a call's own timeout (calls that are neither a create nor
+// a run).
+func (c *SandboxClient) callTimeout() time.Duration {
+	if c.o.Timeout > 0 {
+		return c.o.Timeout
 	}
-	cancel := context.CancelFunc(func() {})
-	if bounded {
-		t := c.o.Timeout
-		if t <= 0 {
-			t = 2 * time.Minute
-		}
-		ctx, cancel = context.WithTimeout(ctx, t)
+	return 2 * time.Minute
+}
+
+// createTimeout bounds a create: SandboxCreateTimeout, or the caller's
+// Timeout when longer.
+func (c *SandboxClient) createTimeout() time.Duration {
+	return max(SandboxCreateTimeout, c.o.Timeout)
+}
+
+// runTimeout bounds a run of wall limit l.
+func runTimeout(l SandboxLimits) time.Duration {
+	wall := SandboxDefaultWall
+	if l.WallMS > 0 {
+		wall = time.Duration(l.WallMS) * time.Millisecond
+	}
+	return wall + SandboxRunMargin
+}
+
+// sent is a 2xx answer, open, with what classifies a later read error.
+type sent struct {
+	resp    *http.Response
+	t       sandboxTarget
+	ctx     context.Context
+	cctx    context.Context
+	timeout time.Duration
+	cancel  context.CancelFunc
+}
+
+// send does one request bounded by timeout; a 2xx answer is returned open.
+func (c *SandboxClient) send(ctx context.Context, method, path string, body any, timeout time.Duration, stream bool) (*sent, error) {
+	t, err := c.target()
+	if err != nil {
+		return nil, err
 	}
 	var rd io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			cancel()
-			return nil, nil, err
+			return nil, &SandboxError{Code: "bad_request", Message: "The call's body could not be encoded: " + err.Error(), err: err}
 		}
 		rd = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, base+path, rd)
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	req, err := http.NewRequestWithContext(cctx, method, t.base+path, rd)
 	if err != nil {
 		cancel()
-		return nil, nil, err
+		return nil, &SandboxError{Code: "bad_request", Message: "The call could not be built: " + scrubToken(err.Error(), t.tok), err: err}
 	}
-	req.Header.Set("Accept", "application/json")
+	if stream {
+		req.Header.Set("Accept", "application/x-ndjson, application/json")
+	} else {
+		req.Header.Set("Accept", "application/json")
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if auth {
-		if tok == "" {
-			cancel()
-			return nil, nil, &SandboxError{Code: "unauthorized", Message: "This call needs an app token: ask for one with RequestAppToken and set " + AppTokenEnv + " once a person approved it."}
-		}
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	resp, err := c.httpClient().Do(req)
+	req.Header.Set("Authorization", "Bearer "+t.tok)
+	resp, err := sandboxHTTP(0).Do(req)
 	if err != nil {
+		se := classify(ctx, cctx, t, timeout, err, true)
 		cancel()
-		return nil, nil, &SandboxError{Code: "transport", Message: "The sandbox call did not get an answer: " + err.Error()}
+		return nil, se
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		cancel()
-		return nil, nil, sandboxAnswerError(resp.StatusCode, raw)
+		return nil, sandboxAnswerError(t, resp.StatusCode, raw)
 	}
-	return resp, cancel, nil
+	return &sent{resp: resp, t: t, ctx: ctx, cctx: cctx, timeout: timeout, cancel: cancel}, nil
 }
 
-func (c *SandboxClient) json(ctx context.Context, method, path string, body any, out any, bounded bool) error {
-	resp, cancel, err := c.send(ctx, method, path, body, true, "", bounded)
+// close closes the answer and its timeout.
+func (a *sent) close() {
+	_ = a.resp.Body.Close()
+	a.cancel()
+}
+
+func (c *SandboxClient) call(ctx context.Context, method, path string, body any, out any, timeout time.Duration) error {
+	a, err := c.send(ctx, method, path, body, timeout, false)
 	if err != nil {
 		return err
 	}
-	defer cancel()
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	defer a.close()
+	raw, err := io.ReadAll(io.LimitReader(a.resp.Body, 64<<20))
 	if err != nil {
-		return &SandboxError{Code: "transport", Message: "The sandbox answer was cut off: " + err.Error()}
+		return classify(a.ctx, a.cctx, a.t, a.timeout, err, false)
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
-		return &SandboxError{Code: "bad_answer", Status: resp.StatusCode, Message: "The sandbox answer is not JSON."}
+		return &SandboxError{Code: "bad_answer", Status: a.resp.StatusCode, Message: "The answer of the node at " + a.t.addr + " is not the sandbox JSON.", err: err}
 	}
 	return nil
 }
 
-func (c *SandboxClient) p(path string) string {
-	_, prefix, _, _ := c.where()
-	if prefix == "" {
-		prefix = SandboxLocalPrefix
+// envWire checks env lightly (a name is not empty and holds no '=' or NUL)
+// and answers it for the body, nil when empty.
+func envWire(env map[string]string) (map[string]string, error) {
+	if len(env) == 0 {
+		return nil, nil
 	}
-	return prefix + path
+	for k, v := range env {
+		if k == "" || strings.ContainsAny(k, "=\x00") || strings.ContainsRune(v, 0) {
+			return nil, &SandboxError{Code: "bad_request", Message: fmt.Sprintf("The environment name %q is not one a command can take.", k)}
+		}
+	}
+	return env, nil
 }
 
-func createWire(o CreateOptions) map[string]any {
+func createWire(o SandboxCreateOptions) map[string]any {
 	m := map[string]any{}
 	if o.Profile != "" {
 		m["profile"] = o.Profile
@@ -366,7 +635,7 @@ func limitsWire(l SandboxLimits) map[string]any {
 	return m
 }
 
-func normalRun(r *RunResult) {
+func normalRun(r *SandboxRunResult) {
 	if r.Granted == nil {
 		r.Granted = map[string]int64{}
 	}
@@ -375,50 +644,40 @@ func normalRun(r *RunResult) {
 	}
 }
 
-// RequestAppToken asks the machine for an app token (shown once; a person
-// approves it on the dashboard).
-func (c *SandboxClient) RequestAppToken(ctx context.Context, name string) (AppTokenRequest, error) {
-	var out AppTokenRequest
-	resp, cancel, err := c.send(ctx, http.MethodPost, AppTokenPath, map[string]any{"name": name, "scopes": []string{SandboxScope}}, false, c.node(), true)
-	if err != nil {
-		return out, err
-	}
-	defer cancel()
-	defer resp.Body.Close()
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return out, &SandboxError{Code: "bad_answer", Status: resp.StatusCode, Message: "The sandbox answer is not JSON."}
-	}
-	return out, nil
-}
-
-// Status answers where this app stands (its status, quota and usage).
-func (c *SandboxClient) Status(ctx context.Context) (map[string]any, error) {
-	out := map[string]any{}
-	err := c.json(ctx, http.MethodGet, c.p("/status"), nil, &out, true)
+// Status answers where this app stands on the node: its status, quota and
+// box lifetime.
+func (c *SandboxClient) Status(ctx context.Context) (SandboxStatus, error) {
+	var out SandboxStatus
+	err := c.call(ctx, http.MethodGet, SandboxPrefix+"/status", nil, &out, c.callTimeout())
 	return out, err
 }
 
-// Create creates a box.
-func (c *SandboxClient) Create(ctx context.Context, o CreateOptions) (*Box, error) {
+// Create creates a box. It waits at least SandboxCreateTimeout, since the
+// node gives a create up to 5 minutes.
+func (c *SandboxClient) Create(ctx context.Context, o SandboxCreateOptions) (*SandboxBox, error) {
 	var out struct {
-		Box BoxInfo `json:"box"`
+		Box SandboxBoxInfo `json:"box"`
 	}
-	if err := c.json(ctx, http.MethodPost, c.p("/boxes"), createWire(o), &out, true); err != nil {
+	if err := c.call(ctx, http.MethodPost, SandboxPrefix+"/boxes", createWire(o), &out, c.createTimeout()); err != nil {
 		return nil, err
 	}
-	return &Box{c: c, Info: out.Box}, nil
+	return &SandboxBox{c: c, Info: out.Box}, nil
 }
 
-// Box is a handle on a box created earlier.
-func (c *SandboxClient) Box(id string) *Box { return &Box{c: c, Info: BoxInfo{ID: id}} }
+// Box is a handle on a box created earlier; nothing is sent.
+func (c *SandboxClient) Box(id string) *SandboxBox {
+	return &SandboxBox{c: c, Info: SandboxBoxInfo{ID: id}}
+}
 
 // RunCode runs one piece of code in a one-shot box (created, used and
-// deleted by the node).
-func (c *SandboxClient) RunCode(ctx context.Context, code string, o RunCodeOptions) (RunResult, error) {
-	body := createWire(o.CreateOptions)
-	body["code"] = code
+// deleted by the node). On an error the result's ExitCode is -1.
+func (c *SandboxClient) RunCode(ctx context.Context, code string, o SandboxRunCodeOptions) (SandboxRunResult, error) {
+	body := map[string]any{"code": code}
 	if o.Runtime != "" {
 		body["runtime"] = o.Runtime
+	}
+	for k, v := range createWire(o.SandboxCreateOptions) {
+		body[k] = v
 	}
 	if len(o.Files) > 0 {
 		body["files"] = filesWire(o.Files)
@@ -426,56 +685,89 @@ func (c *SandboxClient) RunCode(ctx context.Context, code string, o RunCodeOptio
 	if l := limitsWire(o.Limits); l != nil {
 		body["limits"] = l
 	}
-	var out struct {
-		Result RunResult `json:"result"`
+	env, err := envWire(o.Env)
+	if err != nil {
+		return noExit(), err
 	}
-	err := c.json(ctx, http.MethodPost, c.p("/run"), body, &out, false)
+	if env != nil {
+		body["env"] = env
+	}
+	var out struct {
+		Result SandboxRunResult `json:"result"`
+	}
+	out.Result.ExitCode = -1
+	if err := c.call(ctx, http.MethodPost, SandboxPrefix+"/run", body, &out, c.createTimeout()+runTimeout(o.Limits)); err != nil {
+		return noExit(), err
+	}
 	normalRun(&out.Result)
-	return out.Result, err
+	return out.Result, nil
 }
 
-// Box is one sandbox: write files, run, read files, stop.
-type Box struct {
-	c    *SandboxClient
-	Info BoxInfo
+// SandboxBox is one sandbox: write files, run, read files, extend, stop. A
+// SandboxBox is not safe for concurrent Extend calls (Extend updates Info).
+type SandboxBox struct {
+	c *SandboxClient
+	// Info is the box as the node last described it.
+	Info SandboxBoxInfo
 }
 
 // ID is the box's id.
-func (b *Box) ID() string { return b.Info.ID }
+func (b *SandboxBox) ID() string { return b.Info.ID }
 
-func (b *Box) path(rest string) string { return b.c.p("/boxes/" + url.PathEscape(b.Info.ID) + rest) }
+func (b *SandboxBox) path(rest string) string {
+	return SandboxPrefix + "/boxes/" + url.PathEscape(b.Info.ID) + rest
+}
 
 // WriteFiles writes files into the box's workspace; answers how many.
-func (b *Box) WriteFiles(ctx context.Context, files []SandboxFile) (int, error) {
+func (b *SandboxBox) WriteFiles(ctx context.Context, files []SandboxFile) (int, error) {
 	var out struct {
 		Written int `json:"written"`
 	}
-	err := b.c.json(ctx, http.MethodPut, b.path("/files"), map[string]any{"files": filesWire(files)}, &out, true)
+	err := b.c.call(ctx, http.MethodPut, b.path("/files"), map[string]any{"files": filesWire(files)}, &out, b.c.callTimeout())
 	return out.Written, err
 }
 
-// ReadFile reads a file out of the box (at most max bytes; 0 is the node's
-// default).
-func (b *Box) ReadFile(ctx context.Context, path string, max int) (FileContent, error) {
+// ReadFile reads a whole file out of the box. max (0: the node's default,
+// 4 MiB, also its ceiling) bounds it: a larger file is refused with code
+// too_large and status 413, never cut.
+func (b *SandboxBox) ReadFile(ctx context.Context, path string, max int) (SandboxFileContent, error) {
 	q := url.Values{"path": {path}}
 	if max > 0 {
-		q.Set("max", fmt.Sprint(max))
+		q.Set("max", strconv.Itoa(max))
 	}
 	var out struct {
+		Path       string `json:"path"`
 		ContentB64 string `json:"content_b64"`
-		Truncated  bool   `json:"truncated"`
+		Size       int64  `json:"size"`
 	}
-	if err := b.c.json(ctx, http.MethodGet, b.path("/files?"+q.Encode()), nil, &out, true); err != nil {
-		return FileContent{}, err
+	if err := b.c.call(ctx, http.MethodGet, b.path("/files?"+q.Encode()), nil, &out, b.c.callTimeout()); err != nil {
+		return SandboxFileContent{}, err
 	}
 	data, err := base64.StdEncoding.DecodeString(out.ContentB64)
 	if err != nil {
-		return FileContent{}, &SandboxError{Code: "bad_answer", Message: "The file's content is not base64."}
+		return SandboxFileContent{}, &SandboxError{Code: "bad_answer", Message: "The file's content is not base64.", err: err}
 	}
-	return FileContent{Data: data, Truncated: out.Truncated}, nil
+	return SandboxFileContent{Path: out.Path, Data: data, Size: out.Size}, nil
 }
 
-func execBody(cmd SandboxCommand, o RunOptions, stream bool) map[string]any {
+// Extend extends the box's life and answers the box as the node now
+// describes it (ExpiresAt moved, at most to MaxExpiresAt). Info is updated.
+func (b *SandboxBox) Extend(ctx context.Context, o SandboxExtendOptions) (SandboxBoxInfo, error) {
+	body := map[string]any{}
+	if o.TTLSeconds != 0 {
+		body["ttl_seconds"] = o.TTLSeconds
+	}
+	var out struct {
+		Box SandboxBoxInfo `json:"box"`
+	}
+	if err := b.c.call(ctx, http.MethodPost, b.path("/extend"), body, &out, b.c.callTimeout()); err != nil {
+		return SandboxBoxInfo{}, err
+	}
+	b.Info = out.Box
+	return out.Box, nil
+}
+
+func execBody(cmd SandboxCommand, o SandboxRunOptions, stream bool) (map[string]any, error) {
 	m := map[string]any{}
 	if cmd.argv != nil {
 		m["argv"] = cmd.argv
@@ -485,36 +777,58 @@ func execBody(cmd SandboxCommand, o RunOptions, stream bool) map[string]any {
 			m["runtime"] = cmd.runtime
 		}
 	}
+	env, err := envWire(o.Env)
+	if err != nil {
+		return nil, err
+	}
+	if env != nil {
+		m["env"] = env
+	}
 	if stream {
 		m["stream"] = true
 	}
 	if l := limitsWire(o.Limits); l != nil {
 		m["limits"] = l
 	}
-	return m
+	return m, nil
 }
 
-// Run runs a command or code and answers the whole result.
-func (b *Box) Run(ctx context.Context, cmd SandboxCommand, o RunOptions) (RunResult, error) {
-	var out struct {
-		Result RunResult `json:"result"`
-	}
-	err := b.c.json(ctx, http.MethodPost, b.path("/exec"), execBody(cmd, o, false), &out, false)
-	normalRun(&out.Result)
-	return out.Result, err
-}
-
-// RunStream runs a command or code, calling fn with each event as it comes,
-// and answers the result (stdout and stderr filled from the events).
-func (b *Box) RunStream(ctx context.Context, cmd SandboxCommand, o RunOptions, fn func(RunEvent)) (RunResult, error) {
-	resp, cancel, err := b.c.send(ctx, http.MethodPost, b.path("/exec"), execBody(cmd, o, true), true, "", false)
+// Run runs a command or code and answers the whole result. It waits the
+// run's wall_ms (600000 when not given) plus SandboxRunMargin. On an error
+// the result's ExitCode is -1.
+func (b *SandboxBox) Run(ctx context.Context, cmd SandboxCommand, o SandboxRunOptions) (SandboxRunResult, error) {
+	body, err := execBody(cmd, o, false)
 	if err != nil {
-		return RunResult{}, err
+		return noExit(), err
 	}
-	defer cancel()
-	defer resp.Body.Close()
+	var out struct {
+		Result SandboxRunResult `json:"result"`
+	}
+	out.Result.ExitCode = -1
+	if err := b.c.call(ctx, http.MethodPost, b.path("/exec"), body, &out, runTimeout(o.Limits)); err != nil {
+		return noExit(), err
+	}
+	normalRun(&out.Result)
+	return out.Result, nil
+}
+
+// RunStream runs a command or code, calling fn (when not nil) with each
+// event as it comes, and answers the result (stdout and stderr filled from
+// the events). An error event answers a SandboxError with status 0; a
+// stream that ends without its exit answers code stream_ended. On an error
+// the result's ExitCode is -1.
+func (b *SandboxBox) RunStream(ctx context.Context, cmd SandboxCommand, o SandboxRunOptions, fn func(SandboxRunEvent)) (SandboxRunResult, error) {
+	body, err := execBody(cmd, o, true)
+	if err != nil {
+		return noExit(), err
+	}
+	a, err := b.c.send(ctx, http.MethodPost, b.path("/exec"), body, runTimeout(o.Limits), true)
+	if err != nil {
+		return noExit(), err
+	}
+	defer a.close()
 	var out, errb strings.Builder
-	sc := bufio.NewScanner(resp.Body)
+	sc := bufio.NewScanner(a.resp.Body)
 	sc.Buffer(make([]byte, 64<<10), 16<<20)
 	for sc.Scan() {
 		line := bytes.TrimSpace(sc.Bytes())
@@ -522,14 +836,14 @@ func (b *Box) RunStream(ctx context.Context, cmd SandboxCommand, o RunOptions, f
 			continue
 		}
 		var ev struct {
-			Type    string     `json:"type"`
-			Data    string     `json:"data"`
-			Result  *RunResult `json:"result"`
-			Error   string     `json:"error"`
-			Message string     `json:"message"`
+			Type    string            `json:"type"`
+			Data    string            `json:"data"`
+			Result  *SandboxRunResult `json:"result"`
+			Error   string            `json:"error"`
+			Message string            `json:"message"`
 		}
 		if err := json.Unmarshal(line, &ev); err != nil {
-			return RunResult{}, &SandboxError{Code: "bad_answer", Message: "A stream line is not JSON."}
+			return noExit(), &SandboxError{Code: "bad_answer", Message: "A line of the run's stream is not JSON.", err: err}
 		}
 		switch ev.Type {
 		case "stdout", "stderr":
@@ -539,10 +853,10 @@ func (b *Box) RunStream(ctx context.Context, cmd SandboxCommand, o RunOptions, f
 				errb.WriteString(ev.Data)
 			}
 			if fn != nil {
-				fn(RunEvent{Type: ev.Type, Data: ev.Data})
+				fn(SandboxRunEvent{Type: ev.Type, Data: ev.Data})
 			}
 		case "exit":
-			r := RunResult{}
+			r := noExit()
 			if ev.Result != nil {
 				r = *ev.Result
 			}
@@ -554,7 +868,7 @@ func (b *Box) RunStream(ctx context.Context, cmd SandboxCommand, o RunOptions, f
 				r.Stderr = errb.String()
 			}
 			if fn != nil {
-				fn(RunEvent{Type: "exit", Result: &r})
+				fn(SandboxRunEvent{Type: "exit", Result: &r})
 			}
 			return r, nil
 		case "error":
@@ -562,20 +876,24 @@ func (b *Box) RunStream(ctx context.Context, cmd SandboxCommand, o RunOptions, f
 			if code == "" {
 				code = "error"
 			}
-			return RunResult{}, &SandboxError{Code: code, Message: ev.Message}
+			return noExit(), &SandboxError{Code: code, Message: scrubToken(ev.Message, a.t.tok)}
 		}
 	}
 	if err := sc.Err(); err != nil && !errors.Is(err, io.EOF) {
-		return RunResult{}, &SandboxError{Code: "transport", Message: "The run's stream broke: " + err.Error()}
+		se := classify(a.ctx, a.cctx, a.t, a.timeout, err, false)
+		if se.Code == "transport" {
+			se.Message = "The run's stream from the node at " + a.t.addr + " broke."
+		}
+		return noExit(), se
 	}
-	return RunResult{}, &SandboxError{Code: "stream_ended", Message: "The run's stream ended before its exit."}
+	return noExit(), &SandboxError{Code: "stream_ended", Message: "The run's stream ended before its exit."}
 }
 
-// Stop deletes the box.
-func (b *Box) Stop(ctx context.Context) (bool, error) {
+// Stop deletes the box; answers whether the node deleted it.
+func (b *SandboxBox) Stop(ctx context.Context) (bool, error) {
 	var out struct {
 		Deleted bool `json:"deleted"`
 	}
-	err := b.c.json(ctx, http.MethodDelete, b.path(""), nil, &out, true)
+	err := b.c.call(ctx, http.MethodDelete, b.path(""), nil, &out, b.c.callTimeout())
 	return out.Deleted, err
 }

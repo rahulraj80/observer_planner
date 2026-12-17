@@ -303,8 +303,8 @@ func buildOrgBundleWith(ctx context.Context, configPath string, quietWhenNotEnro
 	if cfg.OrgClient.KeychainID == "" {
 		cfg.OrgClient.KeychainID = config.DefaultKeychainID
 	}
-	if err := os.MkdirAll(filepath.Dir(cfg.Observer.DBPath), 0o755); err != nil {
-		return orgBundle{}, fmt.Errorf("ensure db dir: %w", err)
+	if err := ensureDBDir(cfg.Observer.DBPath); err != nil {
+		return orgBundle{}, err
 	}
 	// No integrity probe here: `observer start` calls this synchronously (via
 	// buildOrgClient) BEFORE the dashboard listener binds when [org_client]
@@ -550,6 +550,7 @@ the machine, enrolling with any other server is refused.`,
 			}
 			fmt.Fprintf(out, "Enrolled in %s (org_id %s) as %s.\n", enr.OrgName, enr.OrgID, enr.UserEmail)
 			fmt.Fprintf(out, "Pushing to %s.\n", enr.OrgServerURL)
+			printEnrolCleanups(out, seq.cleaned)
 			// U-26: the SDK key is a separate step; say so when AI Apps is on.
 			for _, l := range sdkKeyHintLines(sdkKeyHintFactsFor(b.cfg, true, enr.SDKKeys)) {
 				fmt.Fprintln(out, l)

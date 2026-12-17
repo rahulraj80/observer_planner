@@ -63,6 +63,9 @@ type Box struct {
 	// noPipe caches, per sandbox, a refusal of the terminal's pipe mode
 	// (a Shared sandbox has none).
 	noPipe sync.Map
+	// asked holds, per sandbox, the host list it was made with (a create
+	// with a list, or RecheckNetwork): Extend reads the box back against it.
+	asked sync.Map
 }
 
 // NewBox returns the wire client of node (normalised by NodeURL) with key.
@@ -115,14 +118,48 @@ func createRequest(spec sandboxremote.BoxSpec) (CreateRequest, error) {
 	if _, ok := netWords[spec.Tier]; !ok {
 		return CreateRequest{}, fmt.Errorf("sandhold: no network tier %q on a SandHold node (none, proxy_only or internet)", spec.Tier)
 	}
-	// The internet tier lets the box reach out but asks for no more than
-	// the setup gives: a named template's network (its allow list) stands,
-	// since a create's own network wins over the template's on the node,
-	// and a starter account is refused an open network outright. Only with
-	// no template does the tier ask for an open one.
-	if spec.Tier == vocab.TierInternet && spec.Template == "" {
-		req.Network = &CreateNetwork{Open: true}
+	// One network builder for every route. A host list in force (the
+	// developer's own, the organization's, or both narrowed together on the
+	// internet tier, IP-5; the gateway model route's host added on any tier
+	// with egress) asks for exactly that list. Otherwise the internet tier
+	// lets the box reach out but asks for no more than the setup gives: a
+	// named template's network (its allow list) stands, since a create's own
+	// network wins over the template's on the node, and a starter account is
+	// refused an open network outright. Only with no template does the tier
+	// ask for an open one. none and proxy_only ask nothing: the node's
+	// network none is checked after the create (checkGot).
+	switch {
+	case spec.AllowHostsSet:
+		if spec.Tier == vocab.TierNone {
+			return CreateRequest{}, errors.New("sandhold: the none network tier allows no host, so a host list cannot be asked for")
+		}
+		// SandHold reads an empty allow list as no list at all, so an empty
+		// one is refused here (the row's launch policy refuses it first,
+		// naming the none tier).
+		if len(spec.AllowHosts) == 0 {
+			return CreateRequest{}, errors.New("sandhold: an empty host list cannot be asked of a SandHold node (the node reads it as no list); use the none tier")
+		}
+		for _, h := range spec.AllowHosts {
+			if !ValidHostEntry(h) {
+				return CreateRequest{}, fmt.Errorf("sandhold: %q is not a host the network allow list can carry", PlainLine(h))
+			}
+		}
+		// A box that holds a bound credential is always asked strictly: a
+		// node that cannot enforce the list refuses instead of opening the
+		// network (contract sandbox-create-open-strict).
+		req.Network = &CreateNetwork{Allow: slices.Clone(spec.AllowHosts), Strict: spec.StrictNetwork || len(spec.Credentials) > 0}
+	case spec.Tier != vocab.TierInternet:
+	case spec.Template == "":
+		req.Network = &CreateNetwork{Open: true, Strict: spec.StrictNetwork}
 	}
+	if len(spec.Credentials) > 0 && !spec.AllowHostsSet {
+		return CreateRequest{}, errors.New("sandhold: a bound credential needs the sandbox's network allow list to name its hosts")
+	}
+	creds, err := createCredentials(spec.Credentials, spec.AllowHosts)
+	if err != nil {
+		return CreateRequest{}, err
+	}
+	req.Credentials = creds
 	return req, nil
 }
 
@@ -140,6 +177,15 @@ func checkGot(spec sandboxremote.BoxSpec, sb Sandbox) error {
 			return fmt.Errorf("the node gave sandbox %s %s isolation, below the %s asked for", sb.ID, TierTitle(sb.Isolation), TierTitle(classTier[spec.Isolation]))
 		}
 	}
+	if spec.AllowHostsSet {
+		if err := checkGotHosts(spec, sb); err != nil {
+			return err
+		}
+		return checkCredentials(spec.Credentials, sb)
+	}
+	if len(spec.Credentials) > 0 {
+		return fmt.Errorf("bound credentials were asked for sandbox %s with no host list", sb.ID)
+	}
 	allowed := netWords[spec.Tier]
 	for _, w := range allowed {
 		if strings.EqualFold(sb.Network, w) {
@@ -152,6 +198,32 @@ func checkGot(spec sandboxremote.BoxSpec, sb Sandbox) error {
 	return fmt.Errorf("the node gave sandbox %s network %s, more open than the %s tier allows (network none)", sb.ID, sb.Network, spec.Tier)
 }
 
+// checkGotHosts is checkGot's rule for a box asked for a host list, on
+// any tier: a limited network whose allow list, when the answer carries
+// one, names no host beyond the list; or network none, which reaches
+// nothing, except for a box holding a bound credential, whose host it
+// must reach. open, an unknown word or no word is refused. The report's
+// read-back (readBack) checks the same list again.
+func checkGotHosts(spec sandboxremote.BoxSpec, sb Sandbox) error {
+	switch strings.ToLower(sb.Network) {
+	case NetworkLimited:
+		if extra := ExtraHosts(sb.Allow, spec.AllowHosts); len(extra) > 0 {
+			return fmt.Errorf("the node's allow list for sandbox %s holds %s, beyond the %s asked for", sb.ID, strings.Join(extra, ", "), hostsWords(spec.AllowHosts))
+		}
+		return nil
+	case NetworkNone:
+		if len(spec.Credentials) > 0 {
+			return fmt.Errorf("the node gave sandbox %s network none, not the limited network with the allow list asked for", sb.ID)
+		}
+		return nil
+	case NetworkOpen:
+		return fmt.Errorf("the node gave sandbox %s an open network, but it was asked for %s", sb.ID, hostsWords(spec.AllowHosts))
+	case "":
+		return fmt.Errorf("the node did not say which network sandbox %s got (asked for %s)", sb.ID, hostsWords(spec.AllowHosts))
+	}
+	return fmt.Errorf("the node gave sandbox %s a network %q this client does not know (asked for %s)", sb.ID, sb.Network, hostsWords(spec.AllowHosts))
+}
+
 // info is a sandbox as the hosted core records it.
 func info(sb Sandbox) sandboxremote.BoxInfo {
 	extra := map[string]string{}
@@ -159,9 +231,14 @@ func info(sb Sandbox) sandboxremote.BoxInfo {
 	if sb.NetworkNote != nil {
 		note = sb.NetworkNote.Code
 	}
-	for k, v := range map[string]string{"isolation": sb.Isolation, "network": sb.Network, "runs_on": sb.Where(), "network_note": note, "allow": strings.Join(sb.Allow, ",")} {
+	for k, v := range map[string]string{"isolation": sb.Isolation, "network": sb.Network, "runs_on": sb.Where(), "network_note": note} {
 		if v != "" {
 			extra[k] = v
+		}
+	}
+	for _, c := range sb.Credentials {
+		if placeholderShape.MatchString(c.Placeholder) {
+			extra[sandboxremote.BoundPlaceholderExtra+c.Name] = c.Placeholder
 		}
 	}
 	return sandboxremote.BoxInfo{
@@ -195,15 +272,14 @@ func (b *Box) Create(ctx context.Context, spec sandboxremote.BoxSpec) (sandboxre
 	if err != nil {
 		return sandboxremote.BoxInfo{}, err
 	}
-	// A profile is read first: the box is held to what it asks (its
-	// isolation, network, size and packages), and a create's own isolation
-	// is sent only when it is stronger than the profile's, since what the
-	// create says wins on the node and a weaker floor would lower it.
-	prof, derived, narrowed, err := b.fromProfile(ctx, spec, &req)
+	// A box from a profile is fitted to it first (box_profile.go): spec's
+	// host list becomes the one the box is asked for and checked against.
+	fit, err := b.fromProfile(ctx, &spec, &req)
 	if err != nil {
 		return sandboxremote.BoxInfo{}, err
 	}
 	sb, err := b.createOnce(ctx, req)
+	scrubAPIError(err, spec.Credentials)
 	// A full node (503 with Retry-After) is not a refusal: wait what it
 	// asks, once, and try again.
 	if ae, full := nodeFull(err); full && ae.RetryAfter <= fullRetryMax {
@@ -211,6 +287,7 @@ func (b *Box) Create(ctx context.Context, spec sandboxremote.BoxSpec) (sandboxre
 			return sandboxremote.BoxInfo{}, fmt.Errorf("%w: %w", sandboxremote.ErrFull, err)
 		}
 		sb, err = b.createOnce(ctx, req)
+		scrubAPIError(err, spec.Credentials)
 	}
 	if err != nil {
 		var ae *APIError
@@ -219,12 +296,18 @@ func (b *Box) Create(ctx context.Context, spec sandboxremote.BoxSpec) (sandboxre
 			return sandboxremote.BoxInfo{}, fmt.Errorf("the node is %w: %w", sandboxremote.ErrFull, err)
 		case errors.As(err, &ae) && ae.Status == http.StatusNotFound && spec.Template != "":
 			return sandboxremote.BoxInfo{}, fmt.Errorf("%w: %w", sandboxremote.ErrTemplateUnavailable, err)
-		case isPlanRefusal(err):
-			// The account's plan, not the node or the spec: only the person
-			// can fix it, in the node's portal, so it is said as such.
+		case errors.As(err, &ae) && ae.Status == http.StatusPaymentRequired:
+			// The account, not the node or the spec: only the person can
+			// fix it, in the node's portal, so it is said as such.
 			return sandboxremote.BoxInfo{}, fmt.Errorf("the node refused the sandbox: your SandHold account needs attention: %w", err)
 		case errors.As(err, &ae) && ae.Status == http.StatusTooManyRequests:
 			return sandboxremote.BoxInfo{}, fmt.Errorf("%w: %w", sandboxremote.ErrRateLimited, err)
+		case errors.As(err, &ae) && ae.Status >= http.StatusInternalServerError:
+			// A server error after the request went out (a full node was
+			// handled above): the node may have made the sandbox before it
+			// failed, so the create is lost, not refused (the E2B and Vercel
+			// rule), and the driver resolves it by label.
+			return sandboxremote.BoxInfo{}, fmt.Errorf("%w: %w", sandboxremote.ErrCreateUnknown, err)
 		case errors.As(err, &ae), errors.Is(err, ErrNotSent), errors.Is(err, ErrRedirect):
 			return sandboxremote.BoxInfo{}, fmt.Errorf("the node refused the sandbox: %w", err)
 		}
@@ -232,18 +315,12 @@ func (b *Box) Create(ctx context.Context, spec sandboxremote.BoxSpec) (sandboxre
 		// made the sandbox.
 		return sandboxremote.BoxInfo{}, fmt.Errorf("%w: %w", sandboxremote.ErrCreateUnknown, err)
 	}
-	if spec.Template != "" && spec.ReadAllow {
-		sb.Allow = b.reportedAllow(ctx, sb)
-	}
 	cerr := checkGot(spec, sb)
-	if cerr == nil && prof != nil {
-		cerr = CheckProfileGot(*prof, sb)
-	}
 	if cerr == nil {
-		cerr = CheckDerivedGot(derived, sb)
+		cerr = checkProfileFit(fit, sb)
 	}
-	if cerr == nil && narrowed != nil {
-		cerr = checkNarrowedGot(narrowed, sb)
+	if cerr == nil && spec.AllowHostsSet {
+		cerr = b.readBack(ctx, spec, sb.ID)
 	}
 	if cerr != nil {
 		var derr error
@@ -255,119 +332,70 @@ func (b *Box) Create(ctx context.Context, spec sandboxremote.BoxSpec) (sandboxre
 				return sandboxremote.BoxInfo{}, fmt.Errorf("%w: %s; the sandbox was deleted", sandboxremote.ErrRefused, cerr.Error())
 			}
 		}
-		return sandboxremote.BoxInfo{}, fmt.Errorf("%w: %s, and it could not be deleted (%s): remove it with `sandhold rm %s` or in the node's portal", sandboxremote.ErrRefused, cerr.Error(), PlainLine(derr.Error()), sb.ID)
+		// The sandbox still exists: the refusal is also a lost create, so
+		// the driver keeps the record and its charge and deletes the box by
+		// its label, rather than forgetting a running box.
+		return sandboxremote.BoxInfo{}, fmt.Errorf("%w (%w): %s, and it could not be deleted (%s): remove it with `sandhold rm %s` or in the node's portal", sandboxremote.ErrRefused, sandboxremote.ErrCreateUnknown, cerr.Error(), PlainLine(derr.Error()), sb.ID)
 	}
-	return info(sb), nil
+	if spec.AllowHostsSet {
+		b.RecheckNetwork(sb.ID, spec.AllowHosts)
+	}
+	out := info(sb)
+	out.ProfileNote = fit.note
+	if spec.AllowHostsSet {
+		// The list the box was asked for and is rechecked against, after
+		// the profile's fit (the caller keeps it for every extension).
+		out.AskedHosts, out.AskedHostsSet = slices.Clone(spec.AllowHosts), true
+	}
+	return out, nil
 }
 
-// fromProfile reads the spec's profile and fits the request to it: the network
-// narrowed to the profile's hosts minus the ones the spec leaves out, and the
-// isolation dropped when the profile's is as strong. It returns the profile's setup,
-// the network the node derives for it, and the narrowed list (nil: not narrowed).
-func (b *Box) fromProfile(ctx context.Context, spec sandboxremote.BoxSpec, req *CreateRequest) (*ProfileSetup, *ProfileNetwork, []string, error) {
-	if len(spec.WithoutHosts) > 0 && spec.Template == "" {
-		return nil, nil, nil, errors.New("sandhold: hosts can be left out only of a profile's network")
-	}
-	if spec.Template == "" {
-		return nil, nil, nil, nil
-	}
-	var prof *ProfileSetup
-	var derived *ProfileNetwork
-	p, err := b.profileOf(ctx, spec.Template)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if p != nil {
-		prof, derived = &p.Setup, p.Network
-	}
-	allow, err := narrowAllow(prof, derived, spec.WithoutHosts)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	if allow != nil {
-		// A create's own network wins over the profile's on the node, field by
-		// field: the box gets the profile's hosts minus the ones left out.
-		req.Network = &CreateNetwork{Allow: allow}
-	}
-	if prof != nil && req.Isolation != "" && prof.Isolation != "" {
-		want, ok1 := ClassForTier(prof.Isolation)
-		floor, ok2 := ClassForTier(req.Isolation)
-		if ok1 && ok2 && want.Rank() >= floor.Rank() {
-			req.Isolation = ""
-		}
-	}
-	return prof, derived, allow, nil
+// RecheckNetwork records the host list sandbox id was made with, so each
+// Extend reads the box back against it (sandboxremote.NetworkRechecker).
+func (b *Box) RecheckNetwork(id string, hosts []string) {
+	b.asked.Store(id, append([]string{}, hosts...))
 }
 
-func isPlanRefusal(err error) bool { _, ok := PlanRefusal(err); return ok }
-
-// reportedAllow is the hosts the box may reach. The node's create answer does not
-// list them; its report of the box does, so it is read when the answer is silent and
-// the checks after a create and the run's record see what the box may reach. A report
-// that cannot be read leaves the list unknown (nil), as before.
-func (b *Box) reportedAllow(ctx context.Context, sb Sandbox) []string {
-	if sb.Allow != nil {
-		return sb.Allow
-	}
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callWait)
+// readBack reads the box's report and refuses a network more than the host
+// list asked for. A report that cannot be read refuses too: with a list in
+// force, a box whose hosts are unknown is not used (fail closed).
+func (b *Box) readBack(ctx context.Context, spec sandboxremote.BoxSpec, id string) error {
+	cctx, cancel := context.WithTimeout(ctx, callWait)
 	defer cancel()
-	rep, err := b.Report(rctx, sb.ID)
-	if err != nil || rep == nil {
-		return nil
+	r, err := b.api.SandboxReport(cctx, id)
+	if err != nil {
+		return fmt.Errorf("the hosts sandbox %s can reach could not be read back from the node (%s), so it is not used", id, PlainLine(err.Error()))
 	}
-	return rep.Allow
+	return checkNetworkReadback(spec.AllowHosts, r, id)
 }
 
-// narrowAllow is the allow list of a box whose profile's network leaves out the
-// hosts drop: nil when nothing is left out (the profile's network stands). It refuses
-// when it cannot narrow: no profile was read, the profile's network is open, or no
-// host would be left (a create with no list would get the profile's whole one back).
-func narrowAllow(prof *ProfileSetup, derived *ProfileNetwork, drop []string) ([]string, error) {
-	if len(drop) == 0 {
-		return nil, nil
-	}
-	var open bool
-	var allow []string
-	switch {
-	case derived != nil:
-		open, allow = derived.Open || strings.EqualFold(derived.Mode, NetworkOpen), derived.Allow
-	case prof != nil && prof.Network != nil:
-		open, allow = prof.Network.Open, prof.Network.Allow
-	case prof == nil:
-		return nil, errors.New("sandhold: the profile could not be read, so its network cannot be narrowed")
-	}
-	if open {
-		return nil, errors.New("sandhold: the profile's network is open, so hosts cannot be left out of it; give the profile a list of hosts")
-	}
-	var kept []string
-	left := false
-	for _, h := range allow {
-		if slices.ContainsFunc(drop, func(d string) bool { return strings.EqualFold(d, h) }) {
-			left = true
-			continue
-		}
-		kept = append(kept, h)
-	}
-	if !left {
-		return nil, nil
-	}
-	if len(kept) == 0 {
-		return nil, errors.New("sandhold: leaving out " + strings.Join(drop, ", ") + " leaves the profile's network no host, so no box was made")
-	}
-	return kept, nil
-}
+var _ sandboxremote.PostureReader = (*Box)(nil)
 
-// checkNarrowedGot refuses a box the node let reach a host outside the narrowed list.
-func checkNarrowedGot(allow []string, sb Sandbox) error {
-	if sb.Allow == nil {
-		return nil
+// Posture reads a running sandbox back from the node (GET /v1/sandboxes/{id}):
+// the network word and the isolation tier the node says it applied. The node does
+// not report an allow list's hosts, so HostsKnown is false and a limited network
+// is not accepted by a rule that needs the hosts. A word the node did not send or
+// one Observer does not know reads as not reported, never as a default.
+func (b *Box) Posture(ctx context.Context, id string) (sandboxremote.Posture, error) {
+	cctx, cancel := context.WithTimeout(ctx, callWait)
+	defer cancel()
+	sb, err := b.api.GetSandbox(cctx, id)
+	if err != nil {
+		return sandboxremote.Posture{}, notFound(err)
 	}
-	for _, h := range sb.Allow {
-		if !slices.ContainsFunc(allow, func(a string) bool { return strings.EqualFold(a, h) }) {
-			return fmt.Errorf("the node let sandbox %s reach %s, which this run left out of its network (%s)", sb.ID, PlainLine(h), strings.Join(allow, ", "))
-		}
+	p := sandboxremote.Posture{Described: sb.Words()}
+	switch strings.ToLower(strings.TrimSpace(sb.Network)) {
+	case NetworkNone:
+		p.Network = NetworkNone
+	case NetworkLimited:
+		p.Network = NetworkLimited
+	case NetworkOpen:
+		p.Network = NetworkOpen
 	}
-	return nil
+	if c, ok := ClassForTier(sb.Isolation); ok {
+		p.Isolation = c
+	}
+	return p, nil
 }
 
 // notFound maps the node's 404 to ErrNotFound.
@@ -419,8 +447,89 @@ func (b *Box) Delete(ctx context.Context, id string) error {
 	return notFound(b.api.DeleteSandbox(cctx, id))
 }
 
-// Reattach is not offered: the node ends a terminal session when its
-// socket goes.
+// Extend gives a running box a new lifetime (the keep-alive of an active
+// run): the node's timeout API, bounded like every small call.
+func (b *Box) Extend(ctx context.Context, id string, seconds int) (time.Time, error) {
+	if err := b.recheck(ctx, id); err != nil {
+		return time.Time{}, err
+	}
+	cctx, cancel := context.WithTimeout(ctx, callWait)
+	defer cancel()
+	t, err := b.api.SetTimeout(cctx, id, seconds)
+	return t, extendAnswer(err)
+}
+
+// recheck reads the live network of a box with a host list before its
+// extension (SH3 re-review S-B): POST /v1/sandboxes/{id}/network/allow can
+// widen a box after its create, and the box's report keeps the network it
+// was made with, so the check reads GET /v1/sandboxes/{id}/network
+// (LiveNetwork, liveRules). A box wider than asked is deleted and the
+// extension refused with ErrNetworkWider. A read that fails (the node's 404
+// "no network policy" included) or an answer that says nothing the check
+// reads is let pass (the next extension reads again), so a lost read alone
+// never ends a box. When the delete fails too, the box was not ended: the
+// refusal is ErrRefused alone, so the run says the box's stop time and how
+// to remove it. A mode or default action this client does not know
+// (liveUnknown) refuses the extension with ErrRefused alone and does not
+// delete the box: it runs to its stop time. It checks at each extension,
+// not continuously.
+func (b *Box) recheck(ctx context.Context, id string) error {
+	v, ok := b.asked.Load(id)
+	if !ok {
+		return nil
+	}
+	asked, _ := v.([]string)
+	rctx, cancel := context.WithTimeout(ctx, callWait)
+	n, err := b.api.SandboxNetwork(rctx, id)
+	cancel()
+	if err != nil {
+		return nil
+	}
+	verdict, why := checkLiveNetwork(asked, n, id)
+	if verdict == liveUnknown {
+		return fmt.Errorf("%w: %s", sandboxremote.ErrRefused, why)
+	}
+	if verdict != liveWider {
+		return nil
+	}
+	var derr error
+	for i := 0; i < deleteTries; i++ {
+		dctx, dcancel := context.WithTimeout(context.WithoutCancel(ctx), callWait)
+		derr = b.Delete(dctx, id)
+		dcancel()
+		if derr == nil || errors.Is(derr, sandboxremote.ErrNotFound) {
+			b.asked.Delete(id)
+			return fmt.Errorf("%w (%w): %s; the sandbox was ended", sandboxremote.ErrRefused, sandboxremote.ErrNetworkWider, why)
+		}
+	}
+	return fmt.Errorf("%w: %s, and it could not be ended (%s): remove it with `sandhold rm %s` or in the node's portal", sandboxremote.ErrRefused, why, PlainLine(derr.Error()), id)
+}
+
+// extendAnswer sorts a lifetime call's failure into the keep-alive's
+// classes (sandboxremote.Extender): the node's 404 is a box that is gone,
+// any other client error but a timeout or a rate limit (408, 429) is the
+// node's refusal, as is a redirect never followed; everything else (no
+// answer, a server error, a rate limit, a dial failure) may pass and is
+// retried.
+func extendAnswer(err error) error {
+	var ae *APIError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &ae) && ae.Status == http.StatusNotFound:
+		return fmt.Errorf("%w: %w", sandboxremote.ErrNotFound, err)
+	case errors.As(err, &ae) && ae.Status/100 == 4 && ae.Status != http.StatusRequestTimeout && ae.Status != http.StatusTooManyRequests,
+		errors.Is(err, ErrRedirect):
+		return fmt.Errorf("%w: %w", sandboxremote.ErrRefused, err)
+	}
+	return err
+}
+
+var _ sandboxremote.Extender = (*Box)(nil)
+
+// Reattach is not offered: the node ends a terminal session, and the
+// command it runs, when its socket goes (contract terminal: the close
+// "session ended"), so there is no running process to reconnect to.
 func (b *Box) Reattach(context.Context, string, string) (sandboxremote.Process, error) {
 	return nil, fmt.Errorf("sandhold: a terminal re-attach: %w", sandboxremote.ErrNotSupported)
 }
@@ -563,7 +672,7 @@ func (b *Box) ReadFile(ctx context.Context, id, p string, max int64) ([]byte, er
 		return nil, fmt.Errorf("%w: %s: %s", ErrUnreachable, b.api.URL, Plain(err.Error()))
 	}
 	if int64(len(data)) > max {
-		return nil, fmt.Errorf("sandhold: %s is over %d bytes", p, max)
+		return nil, fmt.Errorf("sandhold: %s is over %d bytes: %w", p, max, sandboxremote.ErrTooLarge)
 	}
 	return data, nil
 }
@@ -586,33 +695,4 @@ func nonce() string {
 	b := make([]byte, 12)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-// profileOf reads the profile a box starts from. A name the node does not
-// know is ErrTemplateUnavailable (no box is made); a node from before
-// profiles that keeps only templates is read through /v1/templates; a node
-// that answers neither leaves the box to the isolation and network checks.
-func (b *Box) profileOf(ctx context.Context, name string) (*Profile, error) {
-	cctx, cancel := context.WithTimeout(ctx, callWait)
-	defer cancel()
-	p, err := b.api.GetProfile(cctx, name)
-	if err == nil {
-		return &p, nil
-	}
-	var ae *APIError
-	if errors.As(err, &ae) && ae.Status == http.StatusNotFound {
-		if ae.Code == "" && !strings.Contains(strings.ToLower(ae.Msg), "profile") {
-			// No /v1/profiles route: a node from before profiles.
-			var t Profile
-			if terr := b.api.Do(cctx, http.MethodGet, "/v1/templates/"+name, nil, &t); terr == nil {
-				t.clean()
-				return &t, nil
-			}
-		}
-		return nil, fmt.Errorf("%w: %w", sandboxremote.ErrTemplateUnavailable, err)
-	}
-	if !ValidProfileName(name) {
-		return nil, err
-	}
-	return nil, fmt.Errorf("the profile %s could not be read before the create: %w", name, err)
 }

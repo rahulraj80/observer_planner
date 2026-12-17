@@ -8,10 +8,10 @@ import { fetchJSON, localConfirmHeaders } from "@/lib/api";
 
 // ---- routes (spelled out: the parity test scans for these literals) ----
 
-/** POST {name, hosts, plain, value}: `observer sandbox secrets set`. */
-export const SANDHOLD_SECRET_SET_PATH = "/api/terminal/sandbox/sandhold/secrets/set";
-/** POST {name}: `observer sandbox secrets rm --yes`. */
-export const SANDHOLD_SECRET_RM_PATH = "/api/terminal/sandbox/sandhold/secrets/rm";
+/** GET: `observer sandbox whoami`. */
+export const SANDHOLD_WHOAMI_PATH = "/api/terminal/sandbox/sandhold/whoami";
+/** POST {name, ttl}: `observer sandbox key` (the key comes back once). */
+export const SANDHOLD_KEY_PATH = "/api/terminal/sandbox/sandhold/key";
 
 /** GET: `observer sandbox content status`. */
 export const SANDBOX_CONTENT_STATUS_PATH = "/api/terminal/sandbox/content/status";
@@ -40,11 +40,19 @@ export const CLOUD_SESSION_REMOVE_PATH = "/api/cloud-session/repo/remove";
 
 // ---- shapes ----
 
-export type SandholdSecretSetReply = {
-  node: string;
-  saved: boolean;
-  secret: { name: string; hosts: string[] | null; bound: boolean; warning?: string };
+export type SandholdWhoami = {
+  org: string;
+  user: string;
+  admin: boolean;
+  via: string;
+  keyId: string;
+  account?: string;
+  name?: string;
+  email?: string;
+  orgName?: string;
 };
+export type SandholdWhoamiReply = { node: string; whoami: SandholdWhoami };
+export type SandholdKeyReply = { node: string; id: string; key: string; expires_at: string; note: string };
 
 export type SandboxContentKind = { kind: string; component: string; active: boolean };
 export type SandboxContentReply = { lines: string[] | null; kinds: SandboxContentKind[]; ok?: boolean; error?: string };
@@ -91,9 +99,4 @@ export async function postSandboxTwin<T>(path: string, body: unknown): Promise<T
     headers: await localConfirmHeaders(),
     body: JSON.stringify(body ?? {}),
   });
-}
-
-/** splitHosts reads a host list typed with spaces or commas. */
-export function splitHosts(s: string): string[] {
-  return s.split(/[\s,]+/).filter(Boolean);
 }

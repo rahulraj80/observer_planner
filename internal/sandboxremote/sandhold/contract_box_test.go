@@ -70,6 +70,31 @@ func TestContractBoxCreateGotLess(t *testing.T) {
 	}
 }
 
+// TestContractBoxCreateFromProfile: a template the launch named as a
+// profile (BoxSpec.FromProfile) is read before the create; the box's hosts
+// are read back against the profile's derived network, and a tier that
+// cannot give the profile's network is refused before any box is made (a
+// configured template, above, starts as it stands).
+func TestContractBoxCreateFromProfile(t *testing.T) {
+	b := contractBox(t, loadVector(t, "template-get"), loadVector(t, "sandbox-create"), loadVector(t, "sandbox-report"))
+	got, err := b.Create(context.Background(), sandboxremote.BoxSpec{
+		RunID: "run1", Labels: map[string]string{sandboxremote.LabelKey: "run1"},
+		Template: "py-tests", FromProfile: true, TimeoutSeconds: 600, Tier: vocab.TierInternet, Isolation: vocab.ClassContainer,
+	})
+	if err != nil || got.ID != contractID || got.ProfileNote != "" {
+		t.Fatalf("a create from a profile: %+v %v", got, err)
+	}
+	for _, tier := range []vocab.Tier{vocab.TierNone, vocab.TierProxyOnly} {
+		t.Run(string(tier), func(t *testing.T) {
+			b := contractBox(t, loadVector(t, "template-get"))
+			_, err := b.Create(context.Background(), sandboxremote.BoxSpec{Template: "py-tests", FromProfile: true, TimeoutSeconds: 600, Labels: map[string]string{sandboxremote.LabelKey: "run1"}, Tier: tier})
+			if err == nil || errors.Is(err, sandboxremote.ErrCreateUnknown) || !strings.Contains(err.Error(), "the "+string(tier)+" network tier lets the box reach none") || !strings.Contains(err.Error(), "pypi.org") {
+				t.Fatalf("got %v, want a refusal before the create naming the profile's hosts", err)
+			}
+		})
+	}
+}
+
 // TestContractBoxCreateRefused: the node's refusal reaches the person in the
 // node's own words, with its fix, and is never read as a lost create.
 func TestContractBoxCreateRefused(t *testing.T) {
@@ -179,5 +204,30 @@ func TestContractBoxExecStream(t *testing.T) {
 	code, err := p.Wait(context.Background())
 	if string(out) != "ok\n" || code != 0 || err != nil {
 		t.Errorf("got %q exit %d %v, want the contract's output and exit 0", out, code, err)
+	}
+}
+
+// TestContractBoxExtend: the keep-alive sends the contract's timeout call
+// (POST /v1/sandboxes/{id}/timeout with seconds) and reads the new
+// deadline; a box the node no longer has is ErrNotFound.
+func TestContractBoxExtend(t *testing.T) {
+	b := contractBox(t, loadVector(t, "sandbox-timeout"))
+	got, err := b.Extend(context.Background(), contractID, 1200)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, _ := time.Parse(time.RFC3339, contractTime); !got.Equal(want) {
+		t.Errorf("the new deadline was read as %v, the contract gives %v", got, want)
+	}
+	if _, err := b.Extend(context.Background(), contractID, 0); err == nil {
+		t.Error("a lifetime of 0 seconds was sent")
+	}
+	if _, err := b.Extend(context.Background(), "../x", 60); err == nil {
+		t.Error("an id that is not a sandbox id reached the address")
+	}
+	missing := loadVector(t, "sandbox-missing")
+	missing.Method, missing.Path = "POST", "/v1/sandboxes/<id>/timeout"
+	if _, err := contractBox(t, missing).Extend(context.Background(), contractID, 60); !errors.Is(err, sandboxremote.ErrNotFound) {
+		t.Errorf("a missing box's keep-alive: %v, want ErrNotFound", err)
 	}
 }

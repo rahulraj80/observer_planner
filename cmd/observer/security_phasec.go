@@ -154,6 +154,16 @@ func (r *securityRuntime) knownRoot(list *func(context.Context) ([]string, error
 // securityRT is the daemon's one securityRuntime.
 var securityRT securityRuntime
 
+// securityEnsurePosture signs one allowed repository's posture on demand for
+// the secipc KindEnsurePosture handler.
+func securityEnsurePosture(ctx context.Context, projectRoot string) error {
+	svc := securityRT.svc.Load()
+	if svc == nil {
+		return errors.New("security: posture writer not ready")
+	}
+	return svc.EnsureProject(ctx, projectRoot)
+}
+
 // notify asks the posture loop for a re-sign, when it runs.
 func (r *securityRuntime) notify() {
 	if svc := r.svc.Load(); svc != nil {

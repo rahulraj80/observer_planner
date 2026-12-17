@@ -5,31 +5,28 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"path/filepath"
+	"strings"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/marmutapp/superbased-observer/internal/config"
+	"github.com/marmutapp/superbased-observer/internal/telemetry/contract"
+	"github.com/marmutapp/superbased-observer/internal/telemetrygate"
 )
 
-// telemetryNoticeMarker records that the one-time default-on notice was shown
-// (telemetry plan Step 5.7: baseline telemetry is on by default for every
-// install, Rahul's ruling 2026-10-18, with a notice before the first batch).
-// Bump the version to show a changed notice once more.
-const telemetryNoticeMarker = "telemetry_notice_v2"
-
-// telemetryNotice is printed once by the daemon and logged. It states what
-// is sent, where, and how to see, delete or stop it.
-const telemetryNotice = `Usage telemetry is on (baseline tier).
-  Your machines: see this machine's usage at %[1]s/machines, and link your other
-  machines (observer telemetry link) to compare them from any device.
-  What is sent: content-free counters only: daily activity, session counts and
-  durations, tool-use counts, token totals, error classes, and per prompt the
-  model and provider family, token sizes, cache share, end-to-end time and a
-  label (your prompt, system nudge or tool call) classified on this machine.
-  Never prompt or output text, code, file contents, file paths, project names
-  or commands.
-  Where: %[1]s, identified by an install id derived from this machine's device
-  key (no account). First batch in about %[2]s, then about every 15 minutes.
+// telemetryNotice is shown once to the person (TEL-S1): by the daemon on a
+// terminal, the dashboard banner or VS Code. It states why it is on, what is
+// sent, where, and how to see, delete or stop it. Since the 2026-12-15 ruling
+// (fork delta) it is a disclosure that never holds the first batch back.
+// %[1]s is the opening (the tier and why it is on), %[2]s what is sent at
+// that tier, %[3]s where it goes and %[4]s when the first batch leaves
+// (telemetryNoticeText fills them).
+const telemetryNotice = `%[1]s
+%[2]s
+  Where: %[3]s, identified by an install id from a key this machine makes only
+  for usage telemetry (no account; it shares no identifier with a SuperBased
+  Cloud sign-in). First batch in about %[4]s, then about every 15 minutes.
   See it:   observer telemetry data
   Delete:   observer telemetry delete --yes
   Turn off: observer telemetry consent off   (or OBSERVER_TELEMETRY=off)
@@ -41,47 +38,136 @@ const telemetryNotice = `Usage telemetry is on (baseline tier).
 // self-hosted reporter: the install is the one that reporter registered, and
 // what it holds is read and deleted through that reporter, not through
 // 'observer telemetry data' and 'delete' (which serve the cloud lane only).
-const telemetryNoticeReporter = `Usage telemetry is on (baseline tier).
-  Your machines: see this machine's usage at %[1]s/machines, and link your other
-  machines (observer telemetry link) to compare them from any device.
-  What is sent: content-free counters only: daily activity, session counts and
-  durations, tool-use counts, token totals, error classes, and per prompt the
-  model and provider family, token sizes, cache share, end-to-end time and a
-  label (your prompt, system nudge or tool call) classified on this machine.
-  Never prompt or output text, code, file contents, file paths, project names
-  or commands.
-  Where: %[1]s, the telemetry server this machine was registered with
-  ('observer telemetry register'). First batch in about %[2]s, then about every
+const telemetryNoticeReporter = `%[1]s
+%[2]s
+  Where: %[3]s, the telemetry server this machine was registered with
+  ('observer telemetry register'). First batch in about %[4]s, then about every
   15 minutes.
   See or delete it: through that server (its operator, or its /v1/me routes).
   Turn off: observer telemetry consent off   (or OBSERVER_TELEMETRY=off)
   Details:  observer privacy
 `
 
-// showTelemetryNoticeOnce prints and logs the default-on notice the first time
-// the daemon starts with telemetry active, then leaves a marker next to the
-// store so it is not repeated. Best-effort: a marker write failure only means
-// the notice may show again.
-func showTelemetryNoticeOnce(configPath string, out io.Writer, logger *slog.Logger) {
-	cfg, err := config.Load(config.LoadOptions{GlobalPath: configPath})
-	if err != nil || !telemetryShouldStart(cfg) {
-		return
+// telemetryNoticeWidth is the column the notice's composed paragraphs wrap at.
+const telemetryNoticeWidth = 79
+
+// wrapTelemetryNotice wraps a paragraph to telemetryNoticeWidth. The first
+// line starts at indent0, every later line is indented by two spaces, as the
+// fixed lines of the notice are.
+func wrapTelemetryNotice(indent0, text string) string {
+	var b strings.Builder
+	line := indent0
+	empty := true
+	for _, w := range strings.Fields(text) {
+		if !empty && len(line)+1+len(w) > telemetryNoticeWidth {
+			b.WriteString(line)
+			b.WriteString("\n")
+			line, empty = "  ", true
+		}
+		if !empty {
+			line += " "
+		}
+		line += w
+		empty = false
 	}
-	marker := filepath.Join(filepath.Dir(cfg.Observer.DBPath), telemetryNoticeMarker)
-	if _, err := os.Stat(marker); err == nil {
-		return
+	b.WriteString(line)
+	return b.String()
+}
+
+// telemetryNoticeOpening is the notice's opening: the tier in force and why
+// it is on. A machine that runs on a recorded consent is not told it runs on
+// the default (v1.49.2 review R2-M1); one that sent under the device key with
+// v1.49.1 (cloud lane) is told that record is deleted before anything more is
+// sent. Fork delta (2026-12-14 ruling): the default is the same on every
+// machine, signed in to SuperBased Cloud or not, so the opening never names a
+// sign-in.
+func telemetryNoticeOpening(tier string, f telemetrygate.Facts, legacyPending bool) string {
+	text := fmt.Sprintf("Usage telemetry is on (%s tier) by default, on every install.", tier)
+	if f.Consented() {
+		text = fmt.Sprintf("Usage telemetry is on (%s tier) because you turned it on (observer telemetry consent, or the switch in Settings, Account).", tier)
 	}
+	if legacyPending {
+		text += " Version 1.49.1 sent it under this machine's SuperBased Cloud device key, which a sign-in on this machine also uses; before it sends again, this version deletes what was sent under that key."
+	}
+	return wrapTelemetryNotice("", text)
+}
+
+// telemetryNoticeSent is the notice's "What is sent" paragraph for tier.
+func telemetryNoticeSent(tier string) string {
+	const never = " Never prompt or output text, code, file contents, file paths, project names or commands."
+	const counters = "What is sent: content-free counters only: daily activity, session counts and durations, tool-use counts, token totals, error classes, and per prompt the model and provider family, token sizes, cache share, end-to-end time, a label (your prompt, system nudge or tool call) classified on this machine, and a turn id (made on this machine from a random key; it only ties the parts of one prompt together)."
+	var text string
+	switch tier {
+	case contract.TierError:
+		text = "What is sent: content-free error reports only: an error class and where it arose, each from a fixed list, and per batch how many events were dropped or retried." + never
+	case contract.TierDeep:
+		text = counters + " Never prompt or output text, code, file contents, file paths or project names. You chose the Diagnostics (deep) tier, which may add shortened, scrubbed command lines; this version sends none yet."
+	case contract.TierEnrichment:
+		text = counters + never + " You chose the enrichment tier; this version sends nothing more at it than at baseline."
+	default:
+		text = counters + never
+	}
+	return wrapTelemetryNotice("  ", text)
+}
+
+// telemetryNoticeIsTerminal reports whether w is a terminal a person is
+// looking at (a var so tests can set it).
+var telemetryNoticeIsTerminal = func(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && term.IsTerminal(int(f.Fd())) //nolint:gosec // G115: a descriptor number
+}
+
+// telemetryNoticeText renders the notice for cfg.
+func telemetryNoticeText(cfg config.Config) string {
 	every := time.Duration(cfg.Telemetry.BatchIntervalSeconds) * time.Second
 	if every <= 0 {
 		every = 15 * time.Minute
 	}
 	text := telemetryNotice
-	if telemetryLoadToken(cfg) != "" {
+	reporter := telemetryLoadToken(cfg) != ""
+	if reporter {
 		text = telemetryNoticeReporter
 	}
-	fmt.Fprintf(out, text, cfg.Telemetry.EffectiveEndpoint(), every.Round(time.Second))
-	logger.Info("telemetry: usage telemetry is on (baseline); one-time notice shown",
+	f := telemetryFacts(cfg)
+	tier := cfg.Telemetry.EffectiveTier()
+	legacy := !reporter && telemetryLegacyRecordPending(cfg)
+	// A refused endpoint leaves nothing in force: say so on the "Where:" line
+	// instead of leaving it empty (review N3).
+	ep := cfg.Telemetry.ResolveEndpoint()
+	where := ep.URL
+	if where == "" {
+		where = "no server yet (" + nonEmpty(ep.Warning, "no telemetry endpoint is configured; nothing is sent") + ")"
+	}
+	return fmt.Sprintf(text, telemetryNoticeOpening(tier, f, legacy), telemetryNoticeSent(tier), where, every.Round(time.Second))
+}
+
+// offerTelemetryNotice shows the one-time notice once telemetry runs and this
+// version's notice is not recorded yet (telemetryNoticeDue). On a terminal a
+// person sees, it prints the notice and records it as shown. Anywhere else (a
+// service, a daemon VS Code spawned) printing is not showing: it logs that
+// telemetry is on, records nothing, and the dashboard banner, VS Code or
+// `observer telemetry consent` shows it instead. Fork delta (2026-12-15
+// ruling): the notice is a disclosure, never a gate; telemetry sends at the
+// default whether or not it has been recorded. Best-effort: a record that
+// cannot be written only shows the notice again.
+func offerTelemetryNotice(configPath string, out io.Writer, logger *slog.Logger) {
+	cfg, err := config.Load(config.LoadOptions{GlobalPath: configPath})
+	if err != nil || !telemetryNoticeDue(cfg, telemetryDecision(cfg)) {
+		return
+	}
+	if !telemetryNoticeIsTerminal(out) {
+		logger.Info("telemetry: usage telemetry is on; its one-time notice is shown in the dashboard or VS Code",
+			"endpoint", cfg.Telemetry.EffectiveEndpoint(), "tier", cfg.Telemetry.EffectiveTier(),
+			"details", "observer privacy",
+			"turn_off", "observer telemetry consent off")
+		return
+	}
+	fmt.Fprint(out, telemetryNoticeText(cfg))
+	if err := recordTelemetryNoticeShown(cfg, telemetryViaTerminal, time.Now()); err != nil {
+		logger.Warn("telemetry: could not record that the notice was shown; it is shown again next time", "err", err)
+		return
+	}
+	logger.Info("telemetry: usage telemetry is on; notice shown on the terminal and recorded",
 		"endpoint", cfg.Telemetry.EffectiveEndpoint(), "tier", cfg.Telemetry.EffectiveTier(),
 		"turn_off", "observer telemetry consent off")
-	_ = os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
 }

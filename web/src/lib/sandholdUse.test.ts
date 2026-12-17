@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  acceptsLegal,
   accountReq,
   accountText,
   canRegister,
   changeLine,
+  keptLines,
   offerUndo,
   offerUse,
   useBody,
@@ -73,6 +75,25 @@ const oneStep: SandholdAccount = {
   ],
 };
 
+test("the org path: the click connects through the org, no account and no Terms", () => {
+  const org: SandholdAccount = {
+    needed: true,
+    node: "https://sandhold.acme.example",
+    one_step: false,
+    open: false,
+    terms: { version: "", url: "" },
+    dpa: { version: "", url: "" },
+    org: true,
+    org_node_name: "Team box",
+    lines: ["Connects this machine through your org to Team box (https://sandhold.acme.example): each call carries a short-lived token from your org. No SandHold account is made and no key is kept."],
+  };
+  assert.equal(canRegister(org), false);
+  assert.equal(acceptsLegal(org), false);
+  assert.deepEqual(accountReq(org), { node: org.node, terms: "", dpa: "", org: true });
+  assert.equal(useFootnote("use", org), "Allowing an agent and a folder stays New Terminal's own step.");
+  assert.deepEqual(accountText(org), org.lines);
+});
+
 test("the one-step sign-up: what the click sends about the account", () => {
   assert.equal(canRegister(oneStep), true);
   assert.deepEqual(accountReq(oneStep), { node: oneStep.node, terms: "t1", dpa: "d1" });
@@ -93,8 +114,8 @@ test("the one-step sign-up: what the click sends about the account", () => {
 });
 
 test("the footnote says nothing leaves the machine only when nothing does", () => {
-  assert.match(useFootnote("use", null), /Nothing leaves this machine/);
-  assert.doesNotMatch(useFootnote("use", oneStep), /Nothing leaves this machine/);
+  assert.match(useFootnote("use", null), /sends nothing off this machine/);
+  assert.doesNotMatch(useFootnote("use", oneStep), /sends nothing off this machine/);
   assert.match(useFootnote("undo", oneStep), /changed again since/);
 });
 
@@ -102,4 +123,22 @@ test("a terms_changed refusal carries the new account view", () => {
   const r = useRefusal(JSON.stringify({ error: "SandHold's Terms or DPA changed since they were shown.", fix: "Look again.", code: "terms_changed", account: { ...oneStep, terms: { version: "t2", url: "x" } } }));
   assert.equal(r.code, "terms_changed");
   assert.equal(r.account?.terms.version, "t2");
+});
+
+test("changed again since: no longer in use, but the rest can still be put back (S3)", () => {
+  const partly: SandholdUseView = { ...fresh, can_undo: true, undo: [fresh.changes[0]], undo_fingerprint: "fp-undo" };
+  assert.equal(offerUndo(partly), true);
+});
+
+test("the kept settings each say why", () => {
+  const v: SandholdUseView = {
+    ...fresh,
+    kept: ["terminal.sandbox.default_on", "the SandHold component"],
+    kept_why: { "the SandHold component": "your organization manages this machine's components, so it stays on" },
+  };
+  assert.deepEqual(keptLines(v), [
+    "terminal.sandbox.default_on",
+    "the SandHold component (your organization manages this machine's components, so it stays on)",
+  ]);
+  assert.deepEqual(keptLines(fresh), []);
 });

@@ -141,28 +141,24 @@ async function probeFails() {
   });
 }
 
-// observer_planner fork: the sidebar folds the AI apps sub-group under
-// Advanced (lib/navLayout.ts), closed by default; this test opens it the way a
-// person does (the "sb_nav_advanced" choice kept in this browser).
-function withAdvancedOpen<T>(fn: () => T): T {
-  const had = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  Object.defineProperty(globalThis, "localStorage", {
-    configurable: true,
-    value: {
-      getItem: (k: string) => (k === "sb_nav_advanced" ? "1" : null),
-      setItem: () => {},
-      removeItem: () => {},
-    },
-  });
-  try {
-    return fn();
-  } finally {
-    if (had) Object.defineProperty(globalThis, "localStorage", had);
-    else delete (globalThis as { localStorage?: unknown }).localStorage;
-  }
-}
-
 test("the AI apps probe is sticky, and the group stays in the nav when the routes stop answering (apps seam 2.9)", async () => {
+  // The fork folds the AI apps pages into Advanced (lib/navLayout.ts): open
+  // the fold the way a person who unfolded it keeps it (sb_nav_advanced).
+  const g = globalThis as { localStorage?: unknown };
+  const saved = g.localStorage;
+  g.localStorage = {
+    getItem: (k: string) => (k === "sb_nav_advanced" ? "1" : null),
+    setItem: () => {},
+    removeItem: () => {},
+  };
+  try {
+    await aiAppsProbeIsSticky();
+  } finally {
+    g.localStorage = saved;
+  }
+});
+
+async function aiAppsProbeIsSticky() {
   await apiCache.fetch(GOVERNANCE, async () => ({
     active: false,
     state: "no_grant",
@@ -176,14 +172,14 @@ test("the AI apps probe is sticky, and the group stays in the nav when the route
   await apiCache.fetch(PROBE, async () => ({ enabled: true }));
   assert.match(render(<Probe />), /data-up="true"/);
   commit();
-  const on = withAdvancedOpen(() => render(<Sidebar />));
+  const on = render(<Sidebar />);
   assert.doesNotMatch(on, /nav-access-pending/, "governance answered: no access row");
   assert.match(on, /App sessions/, "the AI apps group is in the nav");
 
   await probeFails();
   assert.match(render(<Probe />), /data-up="true"/, "one blip");
   commit();
-  assert.match(withAdvancedOpen(() => render(<Sidebar />)), /App sessions/, "one blip keeps the AI apps group");
+  assert.match(render(<Sidebar />), /App sessions/, "one blip keeps the AI apps group");
 
   await probeFails();
   commit();
@@ -195,14 +191,14 @@ test("the AI apps probe is sticky, and the group stays in the nav when the route
   // Apps seam contract 2.9 (D8): the routes not answering no longer hides
   // the pages; each one renders the first-run empty state with Turn on
   // (the AI apps route guard, lib/planeaFirstRun.ts "first_run").
-  const off = withAdvancedOpen(() => render(<Sidebar />));
+  const off = render(<Sidebar />);
   assert.match(off, /App sessions/, "three failures keep the group: the pages show the first-run empty state");
   assert.equal((off.match(/href="\/apps\/traces"/g) ?? []).length, 1, "no stand-in doubles the group");
 
   await apiCache.fetch(PROBE, async () => ({ enabled: true }));
   commit();
-  assert.match(withAdvancedOpen(() => render(<Sidebar />)), /App sessions/, "back when the probe answers");
-});
+  assert.match(render(<Sidebar />), /App sessions/, "back when the probe answers");
+}
 
 test("AI Apps not turned on: the probe reads no, and /apps and /apps/traces show the first-run page (FBL-1)", async () => {
   // The obs component is off by default in the developer and full editions:

@@ -113,6 +113,7 @@ export type ConfigKeyPath =
   "proxy.prewarm_targets" |
   "proxy.upstreams" |
   "proxy.agent_upstreams" |
+  "proxy.zen_pass_through" |
   "proxy.auto_default_lane" |
   "proxy.org_route.mode" |
   "proxy.org_route.primary" |
@@ -390,6 +391,7 @@ export type ConfigKeyPath =
   "terminal.sandbox.hosted.diff_against" |
   "terminal.sandbox.hosted.allow_private_ranges" |
   "terminal.sandbox.hosted.guard_hooks" |
+  "terminal.sandbox.hosted.model_route" |
   "terminal.sandbox.hosted.clone_where" |
   "terminal.sandbox.hosted.upload_non_git" |
   "terminal.sandbox.hosted.upload_ignore" |
@@ -411,12 +413,6 @@ export type ConfigKeyPath =
   "terminal.sandbox.hosted.vercel.endpoint" |
   "terminal.sandbox.hosted.vercel.endpoint_spki_sha256" |
   "terminal.sandbox.hosted.vercel.allow_private_ranges" |
-  "terminal.sandbox.hosted.sandhold.region" |
-  "terminal.sandbox.hosted.sandhold.template" |
-  "terminal.sandbox.hosted.sandhold.box_binary" |
-  "terminal.sandbox.hosted.sandhold.endpoint" |
-  "terminal.sandbox.hosted.sandhold.endpoint_spki_sha256" |
-  "terminal.sandbox.hosted.sandhold.allow_private_ranges" |
   "terminal.sandbox.hosted.docker.region" |
   "terminal.sandbox.hosted.docker.template" |
   "terminal.sandbox.hosted.docker.box_binary" |
@@ -447,6 +443,17 @@ export type ConfigKeyPath =
   "terminal.sandbox.openshell.endpoint" |
   "terminal.sandbox.openshell.version" |
   "terminal.sandbox.openshell.state_dir" |
+  "terminal.sandbox.sandhold.template" |
+  "terminal.sandbox.sandhold.box_binary" |
+  "terminal.sandbox.sandhold.timeout_seconds" |
+  "terminal.sandbox.sandhold.max_lifetime_seconds" |
+  "terminal.sandbox.sandhold.allow_pause" |
+  "terminal.sandbox.apps.backend" |
+  "terminal.sandbox.apps.timeout_seconds" |
+  "terminal.sandbox.apps.max_lifetime_seconds" |
+  "terminal.sandbox.apps.boxes_at_once" |
+  "terminal.sandbox.apps.runs_per_minute" |
+  "terminal.sandbox.apps.box_minutes_per_day" |
   "terminal.sandbox.vm.vmm" |
   "terminal.sandbox.vm.image_set" |
   "terminal.sandbox.vm.vcpus" |
@@ -491,6 +498,19 @@ export type ConfigKeyPath =
   "shell_wrap.windows.shim_dir" |
   "shell_wrap.org_maintain" |
   "shell_wrap.org_applied" |
+  "protect.monitor" |
+  "protect.backup" |
+  "protect.log_repeats_per_minute" |
+  "protect.backup_dir" |
+  "protect.backup_every_hours" |
+  "protect.backup_database_every_days" |
+  "protect.arrest" |
+  "protect.cpu_percent_limit" |
+  "protect.memory_mb_limit" |
+  "protect.disk_write_mb_per_hour_limit" |
+  "protect.recover" |
+  "llm.connections" |
+  "licenses.licenses" |
   "workspace.default_dir" |
   "security.retention.days" |
   "security.deps.online" |
@@ -590,6 +610,10 @@ export type ConfigKeyPath =
   "security.assessments.llmrt_allowed_hosts" |
   "security.assessments.llmrt_request_timeout_seconds" |
   "security.assessments.llmrt_stop_after_errors" |
+  "security.assessments.box_enabled" |
+  "security.assessments.box_min_isolation" |
+  "security.assessments.box_steps" |
+  "security.assessments.box_scan_minutes" |
   "security.licenses.deny" |
   "security.licenses.allow" |
   "security.licenses.unknown" |
@@ -833,9 +857,6 @@ export type ConfigKeyPath =
   "selfobs.insecure" |
   "selfobs.service_name" |
   "selfobs.routing_sample_n" |
-  "aggregate_share.enabled" |
-  "aggregate_share.endpoint" |
-  "aggregate_share.allow_custom_endpoint" |
   "remote.enabled" |
   "remote.mode" |
   "remote.bind_addr" |
@@ -879,9 +900,7 @@ export type ConfigKeyPath =
   "experiments" |
   "components.distro" |
   "components.add" |
-  "components.remove" |
-  "llm.connections" |
-  "licenses.licenses";
+  "components.remove";
 
 export type ConfigSchemaKind = "bool" | "int" | "float" | "string" | "string_list" | "string_map" | "table";
 export type ConfigSchemaTier = "plain" | "sensitive" | "secret" | "owner_elsewhere";

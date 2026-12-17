@@ -183,7 +183,7 @@ func (s Scanner) Scan(text, path string, lim Limits) Result {
 			if s.Identify != nil {
 				h.Identity = s.Identify(f.Type, f.Value)
 			}
-			if !f.Certain || f.Type == "entropy" || codeShapedAssignment(f.Type, f.Value, path) {
+			if !f.Certain || f.Type == "entropy" || codeShapedAssignment(f.Type, f.Value, path) || shellOrPlaceholderAssignment(f.Type, f.Value) {
 				h.Confidence = ConfidenceLow
 			}
 			res.Hits = append(res.Hits, h)
@@ -352,6 +352,74 @@ func codeShapedAssignment(typ, value, path string) bool {
 		}
 	}
 	return false
+}
+
+// shellOrPlaceholderAssignment reports whether a keyword-assignment value is
+// purely a shell variable expansion ($VAR, "$VAR", ${VAR}) or printf format
+// placeholder (%s, %s&code=dummy), never a hardcoded literal secret.
+func shellOrPlaceholderAssignment(typ, value string) bool {
+	if !assignmentTypes[typ] {
+		return false
+	}
+	v := strings.TrimSpace(value)
+	v = strings.TrimRight(v, ",;)")
+	if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+		v = v[1 : len(v)-1]
+	} else if strings.HasPrefix(v, "%") {
+		// A printf format string like `printf 'client_id=%s&client_secret=%s&code=dummy'`
+		// has its opening quote before an earlier parameter, so scrub captures a
+		// trailing quote on the matched assignment value.
+		v = strings.TrimRight(v, "'\"")
+	}
+	if v == "" {
+		return false
+	}
+	if isShellVarRef(v) || isFormatPlaceholder(v) {
+		return true
+	}
+	if strings.HasPrefix(v, "%s&") || strings.HasPrefix(v, "%q&") || strings.HasPrefix(v, "%v&") {
+		parts := strings.Split(v[3:], "&")
+		for _, part := range parts {
+			_, rhs, ok := strings.Cut(part, "=")
+			if !ok {
+				return false
+			}
+			if !isFormatPlaceholder(rhs) && !isShellVarRef(rhs) && !strings.EqualFold(rhs, "dummy") {
+				return false
+			}
+		}
+		return len(parts) > 0
+	}
+	return false
+}
+
+func isShellVarRef(s string) bool {
+	if !strings.HasPrefix(s, "$") {
+		return false
+	}
+	name := s[1:]
+	if strings.HasPrefix(name, "{") && strings.HasSuffix(name, "}") {
+		name = name[1 : len(name)-1]
+	}
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		letter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+		digit := c >= '0' && c <= '9'
+		if i == 0 && !letter {
+			return false
+		}
+		if !letter && !digit {
+			return false
+		}
+	}
+	return true
+}
+
+func isFormatPlaceholder(s string) bool {
+	return s == "%s" || s == "%q" || s == "%v"
 }
 
 // identPrefixLen is the length of the leading identifier-or-selector run of

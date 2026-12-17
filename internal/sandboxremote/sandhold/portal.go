@@ -33,8 +33,10 @@ var ErrNoPortalHandoff = errors.New("this node cannot open its portal signed in 
 // portalCode is the shape of a handoff code.
 var portalCode = regexp.MustCompile(`^sbh_[A-Za-z0-9_-]{43}$`)
 
-// portalPage is the shape of a portal page a link may land on.
-var portalPage = regexp.MustCompile(`^/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$`)
+// portalPage is the shape of a portal page a link may land on. No segment
+// starts with a dash, so a help flag given as `observer sandbox open
+// --page`'s value (`--page --help`) is never a page (SANDHOLD-CLI-13).
+var portalPage = regexp.MustCompile(`^/[A-Za-z0-9_][A-Za-z0-9_-]*(/[A-Za-z0-9_][A-Za-z0-9_-]*)*$`)
 
 // ValidPortalPage reports whether page may be where the portal lands ("" is
 // its overview): a path of the portal's own pages, such as /sandboxes.

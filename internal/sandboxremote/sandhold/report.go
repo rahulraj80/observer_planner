@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"github.com/marmutapp/superbased-observer/internal/sandboxremote"
 )
 
 // report.go reads the node's own account of a sandbox's whole life,
@@ -14,9 +16,6 @@ import (
 // through the API, and how it ended. It is the node's word from outside the box,
 // not the box's: a project's code that ran in a box cannot edit it. The box
 // assessment keeps it with the run as an independent witness.
-
-// MaxReportBytes bounds the report body read.
-const MaxReportBytes = 512 << 10
 
 // ReportCommand is one command the node recorded: its exit status when it ended
 // with one, and a note when it was stopped (a time limit, memory, the process
@@ -44,8 +43,10 @@ type ReportDenial struct {
 	Count  int    `json:"count"`
 }
 
-// SandboxReport is the node's report of one sandbox.
-type SandboxReport struct {
+// FullReport is the node's report of one sandbox, every field the box
+// assessment keeps. The create readback reads only its network part
+// (Report, Client.SandboxReport).
+type FullReport struct {
 	ID             string   `json:"id"`
 	Owner          string   `json:"owner"`
 	State          string   `json:"state"`
@@ -75,23 +76,72 @@ type SandboxReport struct {
 	Text string `json:"text"`
 }
 
-// Report reads a sandbox's report. The body is read up to MaxReportBytes; the
-// text is the node's, kept as it is.
-func (c *Client) Report(ctx context.Context, id string) (*SandboxReport, error) {
+// FullReport reads a sandbox's whole report. The body is read up to the
+// client's reply bound (maxReply). Every string is the node's words less
+// control characters: one-line fields through PlainLine, the node's own
+// plain-text rendering (Text) through Plain, which keeps its lines.
+func (c *Client) FullReport(ctx context.Context, id string) (*FullReport, error) {
 	p, err := sandboxPath(id)
 	if err != nil {
 		return nil, err
 	}
-	var r SandboxReport
+	var r FullReport
 	if err := c.Do(ctx, "GET", p+"/report", nil, &r); err != nil {
 		return nil, err
 	}
+	r.plain()
 	return &r, nil
 }
 
-// Report reads the node's report of a box (the box's wire client is a Client's).
-func (b *Box) Report(ctx context.Context, id string) (*SandboxReport, error) {
-	return b.api.Report(ctx, id)
+// plain makes every string of the report safe to print: nothing a node or a
+// box's command sent can drive the person's terminal.
+func (r *FullReport) plain() {
+	for _, f := range []*string{
+		&r.ID, &r.Owner, &r.State, &r.Image, &r.Isolation, &r.IsolationMeans,
+		&r.RunsOn, &r.Network, &r.Started.How, &r.Refusals.NetworkNote,
+	} {
+		*f = PlainLine(*f)
+	}
+	for i := range r.Allow {
+		r.Allow[i] = PlainLine(r.Allow[i])
+	}
+	for i := range r.Commands {
+		c := &r.Commands[i]
+		c.By, c.From, c.Note = PlainLine(c.By), PlainLine(c.From), PlainLine(c.Note)
+	}
+	for _, lines := range [][]ReportLine{r.Files, r.Refusals.Asked, r.Changes} {
+		for i := range lines {
+			lines[i].plain()
+		}
+	}
+	if r.Ended != nil {
+		r.Ended.plain()
+	}
+	for i := range r.Refusals.Network {
+		d := &r.Refusals.Network[i]
+		d.Kind, d.Host, d.Detail = PlainLine(d.Kind), PlainLine(d.Host), PlainLine(d.Detail)
+	}
+	r.Text = Plain(r.Text)
+}
+
+func (l *ReportLine) plain() { l.By, l.Text = PlainLine(l.By), PlainLine(l.Text) }
+
+// FullReport reads the node's report of a box (the box's wire client is a Client's).
+func (b *Box) FullReport(ctx context.Context, id string) (*FullReport, error) {
+	return b.api.FullReport(ctx, id)
+}
+
+var _ sandboxremote.WitnessReader = (*Box)(nil)
+
+// Witness reads the node's report of a box and returns its closed facts and the
+// report itself (sandboxremote.WitnessReader).
+func (b *Box) Witness(ctx context.Context, id string) (sandboxremote.Witness, []byte, error) {
+	r, err := b.FullReport(ctx, id)
+	if err != nil {
+		return sandboxremote.Witness{}, nil, err
+	}
+	w := r.Witness()
+	return sandboxremote.Witness{Isolation: w.Isolation, Network: w.Network, Refused: w.Refused, Swapped: w.Swapped, OOM: w.OOM}, r.JSON(), nil
 }
 
 // Witness is the part of a report an assessment keeps in words: the isolation
@@ -113,7 +163,7 @@ type Witness struct {
 }
 
 // Witness reads the report's closed facts.
-func (r *SandboxReport) Witness() Witness {
+func (r *FullReport) Witness() Witness {
 	if r == nil {
 		return Witness{}
 	}
@@ -138,7 +188,7 @@ func (r *SandboxReport) Witness() Witness {
 
 // JSON is the report as the node sent it, re-encoded (the typed subset): what a
 // run keeps in its side data.
-func (r *SandboxReport) JSON() []byte {
+func (r *FullReport) JSON() []byte {
 	b, _ := json.Marshal(r)
 	return b
 }

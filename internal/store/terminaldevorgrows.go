@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 
 	"github.com/marmutapp/superbased-observer/internal/orgcontract"
 )
@@ -140,6 +141,7 @@ func (s *Store) SelectTerminalRunRows(ctx context.Context) ([]orgcontract.Termin
 		if exit.Valid {
 			r.ExitCode = exit.Int64
 		}
+		r.EndReason = endReasonCode(r.EndReason)
 		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
@@ -320,4 +322,15 @@ func (s *Store) probeTerminalActivity(ctx context.Context) (string, error) {
 // hour.
 func (s *Store) probeRemoteAudit(ctx context.Context) (string, error) {
 	return s.snapProbeScalar(ctx, `SELECT 'ra' || COALESCE(MAX(id), 0) FROM remote_audit`)
+}
+
+// endReasonCode is the vocabulary code of a recorded end reason, without
+// the short detail a node-side reason may carry ("launch_refused: <why>",
+// termrun.WithEndDetail, lane SANDHOLD-P5-CLI). The detail is free text
+// (a hosted node's refusal, its fix, a URL), so it stays on the node: the
+// org wire carries the closed vocabulary only (orgcontract.TerminalRunRow).
+// No code contains ": ", so the code is everything before the first one.
+func endReasonCode(reason string) string {
+	code, _, _ := strings.Cut(reason, ": ")
+	return code
 }

@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 
 	"github.com/spf13/cobra"
@@ -99,8 +97,8 @@ func buildProxy(ctx context.Context, configPath, _ string, portOverride int, bin
 		return proxyWiring{}, fmt.Errorf("load config: %w", err)
 	}
 	cfg = applyProxyComponentGate(cfg)
-	if err := os.MkdirAll(filepath.Dir(cfg.Observer.DBPath), 0o755); err != nil {
-		return proxyWiring{}, fmt.Errorf("ensure db dir: %w", err)
+	if err := ensureDBDir(cfg.Observer.DBPath); err != nil {
+		return proxyWiring{}, err
 	}
 	database, err := db.Open(ctx, db.Options{Path: cfg.Observer.DBPath})
 	if err != nil {

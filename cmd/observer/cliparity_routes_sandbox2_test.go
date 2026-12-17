@@ -1,4 +1,4 @@
-//go:build !sbo_omit_agentaccess_relay && !sbo_omit_terminals_sandbox_sandhold && !sbo_omit_terminals_sandbox_oci && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
+//go:build !sbo_omit_agentaccess_relay && !sbo_omit_terminals_sandbox_sandhold && !sbo_omit_terminals_sandbox_oci && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals && !sbo_omit_processobs && !sbo_omit_codeintel && !sbo_omit_archive && !sbo_omit_security && !sbo_omit_security_trust
 
 package main
 
@@ -23,9 +23,8 @@ import (
 // cliparity_routes_sandbox2_test.go pins the T18.3 routes of the sandbox and
 // cloud-session verbs (cliparity_routes_sandbox2_*.go): every write needs a
 // JSON body and the confirm token; the person-only writes refuse a request an
-// AI agent's process sent before anything runs; a secret's value goes to the
-// node and never comes back, an error the node echoes it in included; the
-// content, devcontainer and cloud-session routes answer what their verbs do.
+// AI agent's process sent before anything runs; the content, devcontainer
+// and cloud-session routes answer what their verbs do.
 
 const sandbox2TestKey = "sk_sandbox2_test_key"
 
@@ -69,8 +68,7 @@ func sandbox2Do(t *testing.T, mux *http.ServeMux, method, path, body string, noT
 
 // sandbox2Writes are every POST route of the family.
 var sandbox2Writes = []string{
-	"/api/terminal/sandbox/sandhold/secrets/set",
-	"/api/terminal/sandbox/sandhold/secrets/rm",
+	"/api/terminal/sandbox/sandhold/key",
 	"/api/terminal/sandbox/content/fetch",
 	"/api/terminal/sandbox/oci/devcontainer/accept",
 	"/api/terminal/sandbox/oci/devcontainer/revoke",
@@ -97,8 +95,7 @@ func TestCLITwinSandbox2PersonOnly(t *testing.T) {
 	_, mux := sandbox2Fixture(t, dashapi.InitiatorAgent)
 	repo := t.TempDir()
 	for _, c := range []struct{ path, body string }{
-		{"/api/terminal/sandbox/sandhold/secrets/set", `{"name":"GH_TOKEN","hosts":["api.github.com"],"value":"v"}`},
-		{"/api/terminal/sandbox/sandhold/secrets/rm", `{"name":"GH_TOKEN"}`},
+		{"/api/terminal/sandbox/sandhold/key", `{"name":"x"}`},
 		{"/api/terminal/sandbox/oci/devcontainer/accept", `{"repo":"` + filepath.ToSlash(repo) + `","image":"x"}`},
 		{"/api/cloud-session/repo/init", `{"agent":"claude-code","repo":"` + filepath.ToSlash(repo) + `","dry_run":true}`},
 		{"/api/cloud-session/repo/remove", `{"agent":"claude-code","repo":"` + filepath.ToSlash(repo) + `"}`},
@@ -119,7 +116,7 @@ func TestCLITwinSandbox2PersonOnly(t *testing.T) {
 	}
 }
 
-// sandbox2Node is a fake SandHold node for the secrets routes.
+// sandbox2Node is a fake SandHold node for whoami and key.
 type sandbox2Node struct {
 	mu    sync.Mutex
 	calls []string
@@ -140,13 +137,10 @@ func (n *sandbox2Node) handler(t *testing.T) http.Handler {
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		n.got = in
 		switch {
-		case r.Method == "PUT" && r.URL.Path == "/v1/secrets/GH_TOKEN":
-			_, _ = io.WriteString(w, `{"name":"GH_TOKEN","hosts":["api.github.com"],"bound":true,"echo":"`+in["value"].(string)+`"}`)
-		case r.Method == "PUT" && r.URL.Path == "/v1/secrets/ECHO":
-			w.WriteHeader(422)
-			_, _ = io.WriteString(w, `{"error":"refused value `+in["value"].(string)+`","code":"x"}`)
-		case r.Method == "DELETE" && r.URL.Path == "/v1/secrets/GH_TOKEN":
-			w.WriteHeader(204)
+		case r.Method == "GET" && r.URL.Path == "/v1/whoami":
+			_, _ = io.WriteString(w, `{"org":"o1","user":"alice","admin":true,"via":"key","keyId":"k1","account":"org","orgName":"Acme"}`)
+		case r.Method == "POST" && r.URL.Path == "/v1/keys":
+			_, _ = io.WriteString(w, `{"id":"k2","key":"sk_new_minted","expiresAt":"2027-01-01T00:00:00Z"}`)
 		default:
 			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(404)
@@ -171,38 +165,30 @@ func TestCLITwinSandbox2SandholdRoutes(t *testing.T) {
 	}
 	t.Cleanup(func() { sandholdLookupEnv = saved })
 
-	// secrets set: the value reaches the node and never comes back.
-	const value = "s3cr3t-value-xyz"
-	code, body := sandbox2Do(t, mux, "POST", "/api/terminal/sandbox/sandhold/secrets/set", `{"name":"GH_TOKEN","hosts":["api.github.com"],"value":"`+value+`"}`, false, "application/json")
-	if code != 200 || !strings.Contains(body, `"saved":true`) || strings.Contains(body, value) {
-		t.Fatalf("secrets set: %d %s", code, body)
+	// whoami: a GET that calls the node needs the token's header.
+	if code, _ := sandbox2Do(t, mux, "GET", "/api/terminal/sandbox/sandhold/whoami", "", true, ""); code != http.StatusForbidden {
+		t.Fatalf("whoami without the token: %d", code)
 	}
-	if n.got["value"] != value {
-		t.Errorf("the node got %v", n.got)
-	}
-	code, body = sandbox2Do(t, mux, "POST", "/api/terminal/sandbox/sandhold/secrets/set", `{"name":"ECHO","hosts":["a.example"],"value":"`+value+`"}`, false, "application/json")
-	if code != http.StatusUnprocessableEntity || strings.Contains(body, value) || !strings.Contains(body, "[the value]") {
-		t.Fatalf("a refusal that echoes the value: %d %s", code, body)
-	}
-	// The verb's checks: neither hosts nor plain, both, a bad name.
-	for _, b := range []string{
-		`{"name":"GH_TOKEN","value":"v"}`,
-		`{"name":"GH_TOKEN","hosts":["a.example"],"plain":true,"value":"v"}`,
-		`{"name":"1bad","hosts":["a.example"],"value":"v"}`,
-		`{"name":"GH_TOKEN","hosts":["a.example"],"value":""}`,
-	} {
-		if code, body := sandbox2Do(t, mux, "POST", "/api/terminal/sandbox/sandhold/secrets/set", b, false, "application/json"); code != http.StatusBadRequest {
-			t.Errorf("secrets set %s: %d %s, want 400", b, code, body)
-		}
+	code, body := sandbox2Do(t, mux, "GET", "/api/terminal/sandbox/sandhold/whoami", "", false, "")
+	if code != 200 || !strings.Contains(body, `"user":"alice"`) || strings.Contains(body, sandbox2TestKey) {
+		t.Fatalf("whoami: %d %s", code, body)
 	}
 
-	// secrets rm.
-	code, body = sandbox2Do(t, mux, "POST", "/api/terminal/sandbox/sandhold/secrets/rm", `{"name":"GH_TOKEN"}`, false, "application/json")
-	if code != 200 || !strings.Contains(body, `"deleted":true`) {
-		t.Fatalf("secrets rm: %d %s", code, body)
+	// key: the new key comes back once; the connection's key never does.
+	code, body = sandbox2Do(t, mux, "POST", "/api/terminal/sandbox/sandhold/key", `{"name":"ci","ttl":"48h"}`, false, "application/json")
+	if code != 200 || !strings.Contains(body, `"key":"sk_new_minted"`) || strings.Contains(body, sandbox2TestKey) {
+		t.Fatalf("key: %d %s", code, body)
 	}
-	if code, _ := sandbox2Do(t, mux, "POST", "/api/terminal/sandbox/sandhold/secrets/rm", `{"name":"no/such"}`, false, "application/json"); code != http.StatusBadRequest {
-		t.Errorf("rm of a bad name: %d", code)
+	if n.got["name"] != "ci" || n.got["ttlSeconds"] != float64(48*3600) {
+		t.Errorf("key body at the node: %v", n.got)
+	}
+	if code, _ := sandbox2Do(t, mux, "POST", "/api/terminal/sandbox/sandhold/key", `{"ttl":"soon"}`, false, "application/json"); code != http.StatusBadRequest {
+		t.Errorf("a bad ttl: %d", code)
+	}
+
+	// A label with a control character is the verb's refusal too.
+	if code, _ := sandbox2Do(t, mux, "POST", "/api/terminal/sandbox/sandhold/key", `{"name":"a\u0007b"}`, false, "application/json"); code != http.StatusBadRequest {
+		t.Errorf("a label with a control character: %d", code)
 	}
 }
 

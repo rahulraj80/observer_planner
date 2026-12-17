@@ -19,6 +19,13 @@ export function SandholdOpen({ node, via, token }: { node?: string; via?: string
     setBusy(true);
     setNote("");
     setErr(null);
+    // Not window.open(url, "_blank", "noopener"): with noopener the browser
+    // returns null, so this page could neither send the tab on once the
+    // link arrives nor close it on a refusal. Setting opener to null on the
+    // blank tab, before it ever loads the portal, cuts the same link back
+    // to this page (the portal cannot reach window.opener), which is all
+    // noopener does for a tab opened this way; the referrer is not sent
+    // either, since the tab is sent on by assigning location from a blank page.
     const tab = window.open("", "_blank");
     if (tab) tab.opener = null;
     try {
@@ -33,9 +40,17 @@ export function SandholdOpen({ node, via, token }: { node?: string; via?: string
         setErr({ error: "The node answered with a link that is not its own portal; it was not opened." });
         return;
       }
-      if (tab) tab.location.href = to;
-      else setNote("Your browser blocked the new tab. Allow pop-ups for this page, then press Open in SandHold again.");
-      if (!a.signed_in && a.note) setNote(a.note);
+      const older = !a.signed_in && a.note ? a.note : "";
+      if (tab) {
+        tab.location.href = to;
+        setNote(older);
+      } else {
+        setNote(
+          [older, "Your browser blocked the new tab. Allow pop-ups for this page, then press Open in SandHold again."]
+            .filter(Boolean)
+            .join(" "),
+        );
+      }
     } catch (e) {
       tab?.close();
       if (e instanceof ApiError) {

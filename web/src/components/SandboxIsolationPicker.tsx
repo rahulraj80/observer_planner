@@ -12,15 +12,17 @@
 // the setup panel in this build), those two lines become one, "Set up a
 // sandbox backend (N available to set up)", and choosing a row that cannot
 // run yet opens the setup panel on it instead of being refused (sandbox
-// installation lifecycle plan section 3.7).
+// installation lifecycle plan section 3.7). The SandHold row while it is off
+// here gets Use SandHold beside the picker, and while this machine is not
+// connected to a node, Connect beside its reason (both person-only routes,
+// SandholdUse.tsx and SandholdConnect.tsx).
 
 import { Link } from "react-router-dom";
 import { TERMINALS_SANDBOX_BACKENDS_HASH } from "@/lib/nodePageTabs";
-import { COMPONENTS_SETTINGS_PATH, ISOLATION_AUTO, ISOLATION_NONE, type IsolationOption, type UnavailableRow } from "@/lib/sandboxIsolation";
+import { COMPONENTS_SETTINGS_PATH, ISOLATION_AUTO, ISOLATION_NONE, SANDHOLD_BACKEND, type IsolationOption, type UnavailableRow } from "@/lib/sandboxIsolation";
 import { setupLine } from "@/lib/sandboxSetup";
 import { SandholdConnectFetched } from "@/components/SandholdConnect";
 import { SandholdUseFetched } from "@/components/SandholdUse";
-import { SANDHOLD_BACKEND } from "@/lib/sandboxIsolation";
 
 export function SandboxIsolationPicker({
   options,
@@ -60,9 +62,6 @@ export function SandboxIsolationPicker({
    * opens the panel on that row. Absent, the picker reads as before.
    */
   onSetup?: (backend?: string) => void;
-  /** Asks the probe again (after the SandHold row was turned on or
-   *  connected here); the dialog then starts on SandHold once it can run. */
-  onReprobe?: () => void;
   /** The rows setup can move forward here (setupCandidates' ids): the
    *  setup line counts them and only they are choosable. Defaults to the
    *  rows that only need enabling or their module. */
@@ -70,6 +69,9 @@ export function SandboxIsolationPicker({
   /** The labels of the setup rows whose setup is beta: the setup line
    *  names each with "(beta)". */
   setupBeta?: string[];
+  /** Asks the probe again (after the SandHold row was turned on or
+   *  connected here); the dialog then starts on SandHold once it can run. */
+  onReprobe?: () => void;
 }) {
   const on = value !== ISOLATION_NONE;
   // The SandHold row while it is off here (its component, sandboxing, or
@@ -176,7 +178,7 @@ export function SandboxIsolationPicker({
       )}
       {sandholdOff && (
         <div className="mt-1 text-[11px] text-fg-3" data-testid="isolation-sandhold-use">
-          <SandholdUseFetched onChanged={onReprobe} />
+          <SandholdUseFetched onChanged={onReprobe} next={<SandholdConnectFetched onChanged={onReprobe} />} />
         </div>
       )}
       {onSetup && count > 0 && (

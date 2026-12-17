@@ -74,6 +74,34 @@ func TestStaleBinaryRules(t *testing.T) {
 	}
 }
 
+// TestUnderTempRootNeedsARootedBinary: a bare or relative binary has no
+// location of its own, so it is never under a temp root, even when the doctor
+// runs from a working directory under one (the public-tree check stages its
+// checkout under /tmp); a rooted binary still is. A drive-letter path outside
+// every temp root is not, on a POSIX host (where it is not absolute) or on
+// Windows.
+func TestUnderTempRootNeedsARootedBinary(t *testing.T) {
+	tmp := t.TempDir()
+	t.Chdir(tmp)
+	env := staleEnv{tempRoots: []string{filepath.ToSlash(tmp)}}
+	for _, tc := range []struct {
+		bin  string
+		want bool
+	}{
+		{"observer", false},
+		{"observer.exe", false},
+		{"bin/observer", false},
+		{"./observer", false},
+		{"C:/opt/observer.exe", false},
+		{filepath.ToSlash(filepath.Join(tmp, "observer")), true},
+		{"C:/Users/u/AppData/Local/Temp/x/observer.exe", true},
+	} {
+		if got := underTempRoot(tc.bin, env); got != tc.want {
+			t.Errorf("underTempRoot(%q) = %v, want %v (cwd %s)", tc.bin, got, tc.want, tmp)
+		}
+	}
+}
+
 // pt06LaptopFiles are the four files PT-06 names, as the laptop's test run
 // left them: a prompt entry running a long-gone observer.test through the
 // WSL bridge (droid's hooks.json also has the legacy hooks wrapper).

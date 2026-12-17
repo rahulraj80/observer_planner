@@ -2,20 +2,19 @@ package sandhold
 
 import "strings"
 
-// nodenames.go: the names of SandHold's public node (SandHold, 2026-12-14).
-// The node moved from sandhold-sb.dynv6.net to sandhold.superbased.app and
-// keeps the old name as an alias: it accepts it for keys, signed device
-// registrations and sign-in, but every link it makes uses the new name. A
-// machine that connected under the old name keeps its saved connection and
-// its device key as they are; these rules let every "is this the same
-// node" check see the two names as one node.
+// nodenames.go: the names of SandHold's public node. When the node moves to
+// a new name it may keep the old one as an alias for a while: it accepts it
+// for keys, signed device registrations and sign-in, but every link it makes
+// uses the new name. A machine that connected under the old name keeps its
+// saved connection and its device key as they are; these rules let every
+// "is this the same node" check see the names as one node. The node's
+// former dynamic-DNS name left production on 2026-12-16 (SandHold: no
+// dynv6.net in production), so the list is empty.
 
 // DefaultNodeAliases are older addresses of DefaultNode that the node still
 // answers on. A saved connection or device key under one of them is the
 // default node's.
-var DefaultNodeAliases = []string{
-	"https://sandhold-sb.dynv6.net:48000",
-}
+var DefaultNodeAliases = []string{}
 
 // normNode is node in NodeURL's form, or node trimmed when it is not an
 // address.

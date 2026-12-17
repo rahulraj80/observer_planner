@@ -16,7 +16,6 @@ import (
 	"github.com/marmutapp/superbased-observer/internal/db"
 	"github.com/marmutapp/superbased-observer/internal/git"
 	"github.com/marmutapp/superbased-observer/internal/guard"
-	"github.com/marmutapp/superbased-observer/internal/orgclient"
 	"github.com/marmutapp/superbased-observer/internal/policy"
 	"github.com/marmutapp/superbased-observer/internal/store"
 )
@@ -205,41 +204,18 @@ func newGuardApproveCmd() *cobra.Command {
 			if scopeCount != 1 {
 				return errors.New("exactly one scope required: --session <id>, --project, or --global")
 			}
-			cfg, err := config.Load(config.LoadOptions{GlobalPath: configPath})
-			if err != nil {
-				return fmt.Errorf("load config: %w", err)
-			}
-			// Org-lock gate (org guardrail control wave, Track B): under
-			// an org policy bundle only a rule the organization marked
-			// `overridable` may be granted a local exception. Refused
-			// HERE, at creation, so the register never fills with grants
-			// applyApprovals would ignore at evaluation time. A node with
-			// no bundle takes the zero-cost path below and behaves
-			// exactly as before the wave.
-			database, err := db.Open(cmd.Context(), db.Options{Path: cfg.Observer.DBPath})
-			if err != nil {
-				return fmt.Errorf("open db: %w", err)
-			}
-			defer database.Close()
-			if err := refuseOrgLockedApproval(cmd.Context(), cfg, store.New(database), ruleID); err != nil {
-				return err
-			}
-			now := time.Now().UTC()
-			row := store.GuardApprovalRow{
-				TS: now, RuleID: ruleID, Scope: scope,
-				SessionID: anchorSession, ProjectRootHash: anchorHash,
-				GrantedBy: localOperatorIdentity(), Channel: "cli",
-			}
-			if ttl > 0 {
-				row.ExpiresAt = now.Add(ttl)
-			}
-			id, existing, err := store.New(database).GrantGuardApproval(cmd.Context(), row)
+			// The daemon decides (approvals plan D7): it checks the caller
+			// and the org lock, and writes the grant through its one store
+			// seam.
+			ans, err := grantGuardApprovalViaDaemon(cmd.Context(), configPath, ruleID,
+				guardApprovalAnchor{Scope: scope, SessionID: anchorSession, ProjectRootHash: anchorHash}, ttl)
 			if err != nil {
 				return err
 			}
+			id, existing := ans.ID, ans.Existing
 			expiry := "no expiry"
-			if ttl > 0 {
-				expiry = "expires " + row.ExpiresAt.Format(time.RFC3339)
+			if ans.ExpiresAt != "" {
+				expiry = "expires " + ans.ExpiresAt
 			}
 			if existing {
 				// Grant-or-extend (P-232): the same key already had a
@@ -257,32 +233,6 @@ func newGuardApproveCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&global, "global", false, "grant everywhere on this node")
 	cmd.Flags().DurationVar(&ttl, "ttl", 24*time.Hour, "grant lifetime (0 = never expires)")
 	return cmd
-}
-
-// refuseOrgLockedApproval reports the "locked by org policy" refusal
-// when the node's org bundle does NOT mark ruleID overridable. A
-// guard that cannot be constructed degrades to "no bundle applies"
-// (fail-open toward today's behaviour, like every guard CLI surface)
-// — the evaluation-time gate in guard.applyApprovals is the backstop
-// that actually keeps a locked rule hard.
-//
-// One exception (request-grants G3): a verified org SOFTEN grant for the rule
-// makes the approval the developer's per-call confirmation the grant asks
-// for, so it is created; the guard lets it act only while the grant also
-// covers the call.
-func refuseOrgLockedApproval(ctx context.Context, cfg config.Config, st *store.Store, ruleID string) error {
-	home, _ := os.UserHomeDir()
-	g, err := guard.New(guard.Options{Config: cfg.Guard, Home: home})
-	if err != nil {
-		return nil
-	}
-	if _, orgLocked := g.OrgOverrideStatus(ruleID); orgLocked {
-		if _, softened := orgclient.SoftenGrantForRule(ctx, st, ruleID, time.Now()); softened {
-			return nil
-		}
-		return fmt.Errorf("locked by org policy: %s (your organization did not mark this rule overridable; request access with `observer request access %s`)", ruleID, ruleID)
-	}
-	return nil
 }
 
 func newGuardApprovalsCmd() *cobra.Command {
@@ -382,7 +332,7 @@ func runGuardReplay(ctx context.Context, cfg config.Config, st *store.Store, sin
 	sum := replaySummary{byRule: map[string]int{}, byDec: map[string]int{}}
 	home, _ := os.UserHomeDir()
 	roots, _ := st.ProjectRoots(ctx)
-	g, err := guard.New(guard.Options{Config: cfg.Guard, Home: home, KnownProjectRoots: roots})
+	g, err := guard.New(guard.Options{Config: cfg.Guard, Home: home, KnownProjectRoots: roots, NodePorts: guardNodePorts(cfg)})
 	if err != nil {
 		return sum, fmt.Errorf("construct guard: %w", err)
 	}

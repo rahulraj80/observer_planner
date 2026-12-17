@@ -22,7 +22,7 @@ import (
 // box words read it back in the node's words, never the row's floor.
 func TestHostedBoxNoteRecordsWhatTheNodeMade(t *testing.T) {
 	hh := newHostedHarness(t, sandboxremote.VendorE2B)
-	hh.client.extra = map[string]string{"isolation": "shielded", "network": "limited", "runs_on": "runc"}
+	hh.client.createExtra = map[string]string{"isolation": "shielded", "network": "limited", "runs_on": "runc"}
 	code := make(chan int, 1)
 	go func() { code <- hh.run.drive(context.Background()) }()
 	obs := hh.run.plan.ObserverDir

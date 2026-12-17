@@ -91,7 +91,7 @@ func TestSecurityAssessList(t *testing.T) {
 	if code := getAssessJSON(t, s.handleSecurityAssess, "/api/security/assessments", &out); code != http.StatusOK {
 		t.Fatalf("list: %d", code)
 	}
-	if len(out.Kinds) != 9 || !out.Launch || len(out.Runs) != 0 || out.ImportAvailable {
+	if len(out.Kinds) != 10 || !out.Launch || len(out.Runs) != 0 || out.ImportAvailable {
 		t.Fatalf("list = %+v", out)
 	}
 	byID := map[string]securityAssessKindJS{}
@@ -107,7 +107,12 @@ func TestSecurityAssessList(t *testing.T) {
 	if k := byID["llm_red_team"]; !k.Runner || k.Sandbox != "na" || k.Target != "endpoint" || k.Blocked != "" || k.Disabled == "" || !k.Launchable {
 		t.Errorf("llm_red_team = %+v", k)
 	}
-	if k := byID["pentest_local"]; k.Runner || k.Disabled != "" {
+	// The box assessment is Observer-run too, with no agent and no terminal; this
+	// server has no box runner wired, so the card says why it cannot be planned.
+	if k := byID["box_assessment"]; !k.Box || k.Runner || k.Sandbox != "na" || k.Target != "none" || k.Blocked != "" || k.Disabled == "" || !k.Launchable {
+		t.Errorf("box_assessment = %+v", k)
+	}
+	if k := byID["pentest_local"]; k.Runner || k.Box || k.Disabled != "" {
 		t.Errorf("an agent kind reads as a runner or disabled: %+v", k)
 	}
 	if k := byID["pentest_local"]; k.Blocked != "" || k.Sandbox != "required" || k.Target != "required" {
@@ -120,7 +125,7 @@ func TestSecurityAssessList(t *testing.T) {
 	getAssessJSON(t, bare.handleSecurityAssess, "/api/security/assessments", &out)
 	for _, k := range out.Kinds {
 		switch k.ID {
-		case "pentest_local", "red_team_local", "pentest_retest":
+		case "pentest_local", "red_team_local", "pentest_retest", "llm_red_team_agent":
 			if k.BlockedCode != secassess.CodeSandboxUnavailable || k.Blocked == "" {
 				t.Errorf("%s without a probe: %+v", k.ID, k)
 			}
@@ -396,8 +401,8 @@ func TestSecurityAssessLaunch(t *testing.T) {
 		w := postAssess(t, s2.handleSecurityAssessLaunch, "/api/security/assessments/launch", map[string]any{
 			"assessment": "threat_model", "project_root_hash": secposture.ProjectRootHash(root2), "run_id": "3fa9c2d17b0e4a56", "tool": "claude-code",
 		}, true)
-		if w.Code != http.StatusServiceUnavailable {
-			t.Errorf("%d", w.Code)
+		if w.Code != http.StatusServiceUnavailable || strings.TrimSpace(w.Body.String()) != s2.noLauncherWords("launch") {
+			t.Errorf("%d %q", w.Code, w.Body.String())
 		}
 	})
 	t.Run("a launch creates no guard approval and no other state", func(t *testing.T) {

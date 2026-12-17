@@ -315,6 +315,12 @@ type sandholdAccountView struct {
 	Lines []string `json:"lines"`
 	// Problem is why the node could not be read ("" when it could).
 	Problem string `json:"problem,omitempty"`
+	// Org: this machine is enrolled and its org delivered a SandHold node,
+	// so the click connects through the org (the org's short-lived
+	// tokens): no account is made, no Terms are accepted, no key is kept.
+	// OrgNodeName is the org admin's label for Node.
+	Org         bool   `json:"org,omitempty"`
+	OrgNodeName string `json:"org_node_name,omitempty"`
 }
 
 // sandholdInfoCache keeps a node's register facts for a short while, so the
@@ -376,6 +382,11 @@ func sandholdAccount(ctx context.Context, deps sandholdDeps, fresh bool) sandhol
 		return sandholdAccountView{Lines: []string{}}
 	}
 	v := sandholdAccountView{Needed: true}
+	if p, ok := deps.org.delivered(); ok {
+		v.Org, v.Node, v.OrgNodeName = true, p.Node, sandhold.PlainLine(p.NodeName)
+		v.Lines = sandholdAccountLines(v)
+		return v
+	}
 	node, defaulted, err := sandholdConnectNode(deps, "")
 	if err != nil {
 		v.Problem = sandhold.PlainLine(err.Error())
@@ -425,6 +436,12 @@ func sandholdAccountLines(v sandholdAccountView) []string {
 	}
 	var out []string
 	switch {
+	case v.Org:
+		where := v.Node
+		if v.OrgNodeName != "" {
+			where = v.OrgNodeName + " (" + v.Node + ")"
+		}
+		return []string{"Connects this machine through your org to " + where + ": each call carries a short-lived token from your org. No SandHold account is made and no key is kept."}
 	case v.Problem != "" && !v.Browser:
 		return []string{"SandHold at " + v.Node + " could not be reached (" + v.Problem + "), so this machine cannot be connected now. Try again in a moment."}
 	case v.Browser:
@@ -465,10 +482,10 @@ func sandholdAccountRoute(configPath string) dashapi.ExtraRoute {
 			}
 			deps, err := sandholdDashDeps(configPath)
 			if err != nil {
-				sandholdDashJSON(w, http.StatusInternalServerError, map[string]string{"error": sandhold.PlainLine(err.Error())}, "")
+				sandholdDashJSON(w, http.StatusInternalServerError, map[string]string{"error": sandhold.PlainLine(err.Error())})
 				return
 			}
-			sandholdDashJSON(w, http.StatusOK, sandholdAccount(r.Context(), deps, r.URL.Query().Get("fresh") == "1"), "")
+			sandholdDashJSON(w, http.StatusOK, sandholdAccount(r.Context(), deps, r.URL.Query().Get("fresh") == "1"))
 		},
 	}
 }

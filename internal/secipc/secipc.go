@@ -62,9 +62,12 @@ type request struct {
 	Dir         string   `json:"dir,omitempty"`
 	PushOps     []string `json:"push_operands,omitempty"`
 	PushOpaque  bool     `json:"push_opaque,omitempty"`
-	FlagOnly    bool     `json:"flag_only,omitempty"`
-	DirtySeen   uint64   `json:"dirty_seen"`
-	BudgetMS    int64    `json:"budget_ms"`
+	FlagOnly       bool     `json:"flag_only,omitempty"`
+	RebaseContinue bool     `json:"rebase_continue,omitempty"`
+	Untracked      bool     `json:"untracked,omitempty"`
+	AddPaths       []string `json:"add_paths,omitempty"`
+	DirtySeen      uint64   `json:"dirty_seen"`
+	BudgetMS       int64    `json:"budget_ms"`
 }
 
 // hit is one wire finding hit.
@@ -109,10 +112,15 @@ func encodeRequest(r hookctx.QuickScanRequest, budget time.Duration) request {
 	if len(ops) > MaxPathspecs {
 		ops, opaque = ops[:MaxPathspecs], true
 	}
+	ap := r.Form.AddPaths
+	if len(ap) > MaxPathspecs {
+		ap = ap[:MaxPathspecs]
+	}
 	return request{
 		V: Version, ProjectRoot: r.ProjectRoot, Form: string(r.Form.Form), Push: r.Form.Push,
 		All: r.Form.All, Amend: r.Form.Amend, Pathspecs: ps, Dir: r.Form.Dir, PushOps: ops, PushOpaque: opaque,
-		FlagOnly: r.Form.FlagOnly, DirtySeen: r.DirtySeen, BudgetMS: budget.Milliseconds(),
+		FlagOnly: r.Form.FlagOnly, RebaseContinue: r.Form.RebaseContinue, Untracked: r.Form.Untracked, AddPaths: ap,
+		DirtySeen: r.DirtySeen, BudgetMS: budget.Milliseconds(),
 	}
 }
 
@@ -129,11 +137,16 @@ func (q request) decode() (hookctx.QuickScanRequest, time.Duration) {
 	if len(ops) > MaxPathspecs {
 		ops, opaque = ops[:MaxPathspecs], true
 	}
+	ap := q.AddPaths
+	if len(ap) > MaxPathspecs {
+		ap = ap[:MaxPathspecs]
+	}
 	return hookctx.QuickScanRequest{
 		ProjectRoot: q.ProjectRoot, DirtySeen: q.DirtySeen,
 		Form: policy.GitWrite{
 			Form: policy.GitWriteForm(q.Form), Push: q.Push, All: q.All, Amend: q.Amend, Pathspecs: ps,
 			Dir: q.Dir, PushOperands: ops, PushOpaque: opaque, FlagOnly: q.FlagOnly,
+			RebaseContinue: q.RebaseContinue, Untracked: q.Untracked, AddPaths: ap,
 		},
 	}, b
 }
@@ -337,6 +350,9 @@ type Options struct {
 	// Nudge takes the commit nudge kind (nudge.go, lane sec-f2b); nil
 	// drops it.
 	Nudge CommitNudger
+	// EnsurePosture signs one allowed project's posture on demand
+	// (ensure.go); nil answers not available.
+	EnsurePosture EnsurePostureFunc
 }
 
 // Serve answers quick-scan requests on ln until ctx ends with the default
@@ -424,6 +440,10 @@ func serveConn(ctx context.Context, conn net.Conn, scan hookctx.QuickScanner, o 
 	}
 	if q, ok := nudgeRequestOf(raw); ok {
 		serveNudgeConn(conn, q, o)
+		return
+	}
+	if q, ok := ensureRequestOf(raw); ok {
+		serveEnsureConn(ctx, conn, q, o.EnsurePosture, o.AllowRoot)
 		return
 	}
 	resp := answerAt(ctx, raw, scan, o.AllowRoot, accepted)

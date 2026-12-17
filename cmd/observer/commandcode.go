@@ -39,7 +39,7 @@ func newCommandCodeCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:     "command-code [-- commandcode-args...]",
-		Aliases: []string{"commandcode"},
+		Aliases: launcherAliases("command-code"),
 		Short:   "Launch Command Code; with --continue-from, seed a handover as its initial message",
 		Long: "Wraps Command Code (`commandcode`, npm package `command-code`).\n" +
 			"This launcher is NON-PROXIED - Command Code's API-URL knob points at\n" +

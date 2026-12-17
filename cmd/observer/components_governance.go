@@ -78,7 +78,11 @@ func resolveComponentGovernance(in componentGovernanceInputs) componentstate.Gov
 func nodeComponentsOutcome(in componentGovernanceInputs) nodecomponents.Outcome {
 	ni := nodecomponents.Inputs{
 		// Managed by enrolment or by its org's switch to enterprise (P-204).
-		Managed:       in.Enrolment.IsManaged() || govern.GrantIsManaged(in.Grant),
+		Managed: in.Enrolment.IsManaged() || govern.GrantIsManaged(in.Grant),
+		// The developer's own organization (a personal one, the enrolment's
+		// owner_managed fact that grantFromStore copies onto the grant):
+		// local switches decide, as on an individual node.
+		OwnerManaged:  (in.Enrolment != nil && in.Enrolment.OwnerManaged) || (in.Grant != nil && in.Grant.OwnerManaged),
 		Current:       in.Policy,
 		LastKnownGood: in.LastKnownGood,
 		Initial:       in.Initial,
@@ -122,7 +126,13 @@ func finishComponentGovernance(in componentGovernanceInputs, out nodecomponents.
 	g.Notes = ceilingNotes(in.Ceiling)
 	if out.Spec != nil {
 		for _, id := range out.Spec.IgnoredIDs {
-			g.Notes = append(g.Notes, "the organization's component policy names "+id+", which this build does not know; ignored")
+			why := "which this build does not know"
+			if _, bare, cut := strings.Cut(id, ":"); cut {
+				if rel, ok := components.Retired(bare); ok {
+					why = "a component removed in " + rel
+				}
+			}
+			g.Notes = append(g.Notes, "the organization's component policy names "+id+", "+why+"; ignored")
 		}
 	}
 	return g

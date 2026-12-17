@@ -4,8 +4,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -13,6 +11,7 @@ import (
 	"time"
 
 	"github.com/marmutapp/superbased-observer/internal/agentlaunch"
+	"github.com/marmutapp/superbased-observer/internal/approvals"
 	"github.com/marmutapp/superbased-observer/internal/attachsock"
 	"github.com/marmutapp/superbased-observer/internal/dashapi"
 	"github.com/marmutapp/superbased-observer/internal/termrun"
@@ -77,13 +76,11 @@ func newPendingLaunchStoreWith(autoConfirm bool) *pendingLaunchStore {
 	return p
 }
 
-// newPendingID is a short random id ("pend-" + 12 hex digits).
+// newPendingID is a held action's request id (approvals plan section 2):
+// "h-" and 128 random bits, shown by its first 8 hex digits and accepted by
+// any unique prefix of at least 6 (`observer approvals approve h-3f2a9c`).
 func newPendingID() (string, error) {
-	var b [6]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-	return "pend-" + hex.EncodeToString(b[:]), nil
+	return approvals.NewID(approvals.PrefixHeld)
 }
 
 // heldOriginKey carries the origin of a confirmed hold into its action.
@@ -122,8 +119,13 @@ func (p *pendingLaunchStore) confirm(ctx context.Context, id string, confirmer a
 	return held, out, err
 }
 
-// reject drops a hold without starting it.
-func (p *pendingLaunchStore) reject(id string) (agentlaunch.Pending, error) {
+// reject drops a hold without starting it. The rejecting caller is checked
+// as a confirming one is (agentlaunch.MayConfirm, approvals plan D6): an
+// agent may not dispose of a launch a person has to decide, either way.
+func (p *pendingLaunchStore) reject(id string, rejecter agentlaunch.ConfirmFacts) (agentlaunch.Pending, error) {
+	if ok, why, _ := agentlaunch.MayConfirm(rejecter); !ok {
+		return agentlaunch.Pending{}, &agentlaunch.Error{Code: agentlaunch.CodeConfirmRefused, Field: "reject", Message: why}
+	}
 	held, _, err := p.holds.Take(id)
 	if err != nil {
 		return agentlaunch.Pending{}, &agentlaunch.Error{Code: agentlaunch.CodePendingNotFound, Field: "id", Message: err.Error()}
@@ -148,6 +150,7 @@ func toDashPending(h agentlaunch.Pending) dashapi.PendingLaunch {
 		ID:      h.ID, Front: string(h.Front), What: h.What, Tool: h.Tool, Project: h.Project, Sandbox: h.Sandbox,
 		Initiator: string(h.Origin.Initiator), ParentSessionID: h.Origin.ParentSessionID,
 		CreatedAt: h.CreatedAt, ExpiresAt: h.ExpiresAt,
+		Kind: h.Kind, KindLabel: h.KindLabel, Subject: h.Subject,
 	}
 }
 
@@ -168,6 +171,7 @@ func (d dashboardPending) Hold(p dashapi.PendingLaunch, start func(ctx context.C
 	held, err := d.p.hold(agentlaunch.Pending{
 		Front: agentlaunch.FrontDashboard, What: p.What, Tool: p.Tool, Project: p.Project, Sandbox: p.Sandbox, Details: details,
 		Origin: termrun.Origin{Initiator: termrun.Initiator(p.Initiator), ParentSessionID: p.ParentSessionID},
+		Kind:   p.Kind, KindLabel: p.KindLabel, Subject: p.Subject, TTL: p.TTL,
 	}, func(ctx context.Context) (pendingOutcome, error) {
 		res, err := start(ctx)
 		return pendingOutcome{http: res}, err
@@ -198,9 +202,10 @@ func (d dashboardPending) Confirm(ctx context.Context, id, confirmerInitiator st
 	return toDashPending(held), outcomeHTTP(out), nil
 }
 
-// Reject implements dashapi.PendingLaunches.
+// Reject implements dashapi.PendingLaunches. The dashboard has already
+// refused an agent's caller (requirePersonCaller) and a caller inside a box.
 func (d dashboardPending) Reject(id string) (dashapi.PendingLaunch, error) {
-	held, err := d.p.reject(id)
+	held, err := d.p.reject(id, agentlaunch.ConfirmFacts{})
 	if err != nil {
 		return dashapi.PendingLaunch{}, toDashError(err)
 	}

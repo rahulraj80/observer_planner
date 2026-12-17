@@ -311,7 +311,7 @@ var errIdle = errors.New("orgclient: idle cycle")
 // fetch recovering cannot re-arm the announcement fetch's WARN and vice versa.
 // A fresh set per PushLoop invocation (same lifetime as the loop).
 type pushCycleState struct {
-	enrolRead, routing, announcement, displayPolicy, accessGrants, requestOutbox, agentConfig, messages failureDeduper
+	enrolRead, routing, announcement, displayPolicy, sandholdPolicy, accessGrants, requestOutbox, agentConfig, messages failureDeduper
 }
 
 // cycleKind is what one push-loop cycle does (pushsched.Decision, restated so
@@ -461,6 +461,19 @@ func (c *Client) pushCycle(ctx context.Context, state *pushCycleState, kind cycl
 			"org display policy fetch failed - developer dashboards keep the last verified cost display; if this persists, check the org server")
 	default:
 		state.displayPolicy.observe("")
+	}
+	// The org SandHold settings rail (this fork) rides the SAME cycle and
+	// fails the same way: a failure never affects push health and leaves the
+	// last verified node address and token service in force.
+	c.railsMu.Lock()
+	_, sherr := c.FetchOrgSandholdPolicy(ctx)
+	c.railsMu.Unlock()
+	switch {
+	case sherr != nil && !errors.Is(sherr, ErrNotEnrolled):
+		warnOnce(c.logger, &state.sandholdPolicy, sherr,
+			"org SandHold settings fetch failed - this machine keeps the last verified org node and token service; if this persists, check the org server")
+	default:
+		state.sandholdPolicy.observe("")
 	}
 	// The access-grant rail (request-grants design §3.1) rides the SAME cycle
 	// for the same reasons, and fails the same way: a fetch failure keeps the

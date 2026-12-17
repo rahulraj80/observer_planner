@@ -31,9 +31,17 @@ type fakeBoxClient struct {
 	createErr error
 	// writeFail, when set, fails one file's write with its error.
 	writeFail func(path string) error
-	// extra, when set, joins the create answer's vendor keys (a SandHold
-	// node's isolation, network and runs_on words).
-	extra map[string]string
+	// listErr fails every label list with it.
+	listErr error
+	// createExtra joins the create answer's Extra (a bound credential's
+	// placeholder, the gateway route).
+	createExtra map[string]string
+	// createNote is the create answer's ProfileNote (a box from a profile
+	// the list in force narrowed).
+	createNote string
+	// createAsked, when set, is the create answer's AskedHosts (the list a
+	// vendor that fits a box to a profile says it asked for).
+	createAsked []string
 }
 
 type fakeBox struct {
@@ -66,10 +74,15 @@ func (f *fakeBoxClient) Create(_ context.Context, spec sandboxremote.BoxSpec) (s
 		return sandboxremote.BoxInfo{}, sandboxremote.ErrCreateUnknown
 	}
 	extra := map[string]string{"vendor_key": "v1"}
-	for k, v := range f.extra {
+	for k, v := range f.createExtra {
 		extra[k] = v
 	}
-	return sandboxremote.BoxInfo{ID: b.id, Region: spec.Region, Running: true, Labels: spec.Labels, Extra: extra, Deadline: time.Now().Add(time.Duration(spec.TimeoutSeconds) * time.Second)}, nil
+	return sandboxremote.BoxInfo{
+		ID: b.id, Region: spec.Region, Running: true, Labels: spec.Labels, Extra: extra,
+		Deadline:    time.Now().Add(time.Duration(spec.TimeoutSeconds) * time.Second),
+		ProfileNote: f.createNote,
+		AskedHosts:  f.createAsked, AskedHostsSet: f.createAsked != nil,
+	}, nil
 }
 
 func (f *fakeBoxClient) box(id string) (*fakeBox, error) {
@@ -95,6 +108,9 @@ func (f *fakeBoxClient) ListByLabel(_ context.Context, key, value string) ([]san
 	f.record("list")
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	var out []sandboxremote.BoxInfo
 	for _, b := range f.boxes {
 		if !b.deleted && b.spec.Labels[key] == value {
@@ -158,7 +174,7 @@ func (f *fakeBoxClient) ReadFile(_ context.Context, id, p string, max int64) ([]
 		return nil, sandboxremote.ErrNotFound
 	}
 	if int64(len(data)) > max {
-		return nil, fmt.Errorf("over cap")
+		return nil, fmt.Errorf("over cap: %w", sandboxremote.ErrTooLarge)
 	}
 	return append([]byte(nil), data...), nil
 }

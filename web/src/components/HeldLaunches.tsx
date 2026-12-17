@@ -63,7 +63,15 @@ export function HeldLaunches({ onStarted }: { onStarted?: () => void }) {
   return (
     <ChartShell
       title="Launches waiting for you"
-      sub="An agent asked to start these. Nothing runs until you confirm; each waits 10 minutes and works once."
+      sub={
+        <>
+          An agent asked to start these. Nothing runs until you confirm; each waits 10 minutes and works once. On{" "}
+          <Link to="/approvals" className="text-accent underline">
+            Approvals
+          </Link>{" "}
+          you can also let later ones like it run for a while, for the project, or always.
+        </>
+      }
       className="mb-4"
     >
       <div className="space-y-2 p-2 text-[12px]">

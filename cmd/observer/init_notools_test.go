@@ -19,6 +19,10 @@ func TestInitAllNoToolsSaysSoAfterGateNotes(t *testing.T) {
 	home := t.TempDir()
 	pinToolHomesAt(t, home)
 	t.Setenv(crossmount.EnvDisableForeignHomes, "1")
+	// No AI tool on PATH either: a tool found by its binary (Antigravity's
+	// agy on the test machine) is an installed tool, and this machine must
+	// have none.
+	t.Setenv("PATH", t.TempDir())
 	cfg := filepath.Join(home, ".observer", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(cfg), 0o755); err != nil {
 		t.Fatal(err)

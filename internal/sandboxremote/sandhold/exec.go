@@ -126,6 +126,12 @@ func (b *Box) startStream(ctx context.Context, id string, spec sandboxremote.Exe
 // maxEventLine caps one event-stream line (a line of output can be long).
 const maxEventLine = 16 << 20
 
+// maxEventData caps one whole event's data, over all its data: lines: a
+// stream that keeps sending data: lines without the blank line that ends
+// the event would otherwise grow the event without bound. A variable so a
+// test can lower it.
+var maxEventData = maxEventLine
+
 // read parses the event stream until the exit event or the stream's end.
 func (p *streamProcess) read() {
 	defer close(p.done)
@@ -154,10 +160,15 @@ func (p *streamProcess) read() {
 		case strings.HasPrefix(line, "event:"):
 			event = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
 		case strings.HasPrefix(line, "data:"):
+			piece := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
+			if data.Len()+1+len(piece) > maxEventData {
+				p.code, p.err = -1, fmt.Errorf("the node sent an event larger than %d bytes", maxEventData)
+				return
+			}
 			if data.Len() > 0 {
 				data.WriteByte('\n')
 			}
-			data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+			data.WriteString(piece)
 		}
 	}
 }

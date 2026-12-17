@@ -114,7 +114,20 @@ func TestCLITwinEvalobsRoutes(t *testing.T) {
 		{name: "digest preview", method: "POST", path: "/api/digest/send", body: `{}`, status: 200, want: []string{`"sent":false`, `"subject":`}},
 		{name: "digest send email off", method: "POST", path: "/api/digest/send", body: `{"dry_run":false}`, status: 409, want: []string{"[email].enabled is false"}},
 		// admission (observability is off in the fixture)
+		{name: "admission lint", method: "GET", path: "/api/obs/admission/lint", status: 200, want: []string{`"issues":`, `"fatal":`}},
+		{name: "admission simulate no token", method: "POST", path: "/api/obs/admission/simulate", body: `{}`, noToken: true, status: 403},
+		{name: "admission simulate bad limit", method: "POST", path: "/api/obs/admission/simulate", body: `{"limit":-1}`, status: 400},
+		{name: "admission simulate obs off", method: "POST", path: "/api/obs/admission/simulate", body: `{}`, status: 409, want: []string{"observability_off"}},
+		{name: "admission verify obs off", method: "POST", path: "/api/obs/admission/verify", body: `{}`, status: 409},
+		{name: "admission verify not json", method: "POST", path: "/api/obs/admission/verify", body: `{}`, plain: true, status: 415},
 		// eval
+		{name: "eval run no token", method: "POST", path: "/api/obs/eval/run", body: `{}`, noToken: true, status: 403},
+		{name: "eval run no dataset", method: "POST", path: "/api/obs/eval/run", body: `{"scorers":["exact_match"]}`, status: 400, want: []string{"dataset is required"}},
+		{name: "eval run no scorer", method: "POST", path: "/api/obs/eval/run", body: `{"dataset":"d"}`, status: 400, want: []string{"at least one scorer"}},
+		{name: "eval run obs off", method: "POST", path: "/api/obs/eval/run", body: `{"dataset":"d","scorers":["exact_match"]}`, status: 409},
+		{name: "from traces no name", method: "POST", path: "/api/obs/eval/datasets/from-traces", body: `{}`, status: 400},
+		{name: "from traces not json", method: "POST", path: "/api/obs/eval/datasets/from-traces", body: `{"name":"d"}`, plain: true, status: 415},
+		{name: "from traces obs off", method: "POST", path: "/api/obs/eval/datasets/from-traces", body: `{"name":"d"}`, status: 409},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rr := evalobsDo(t, mux, tc.method, tc.path, tc.body, tc.noToken, tc.plain)

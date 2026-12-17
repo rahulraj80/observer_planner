@@ -26,8 +26,9 @@ import (
 // byte-identical copy of SandHold's contract/customer: one file per call,
 // written there by the node's real handlers. The tests replay each answer
 // the client depends on and check the fields it reads and the words it
-// shows. TestContractCopyIsSandHolds compares the copy with a SandHold
-// checkout when one is beside this repository.
+// shows. TestContractCopyIsSandHolds compares the copy with the
+// repository's third_party/sandhold copy (or a SandHold checkout), and
+// TestContractManifest checks MANIFEST.sha256 and VERSION.
 
 const contractDir = "testdata/contract/customer"
 
@@ -318,25 +319,21 @@ func TestContractTargets(t *testing.T) {
 	}
 }
 
-// TestContractCopyIsSandHolds compares the copy with SandHold's own files
-// when a SandHold checkout is beside this repository (or SANDHOLD_REPO
-// names one). A difference means the contract changed there: copy the
-// files (cp <SandHold>/contract/customer/*.json here), then make these
-// tests pass.
+// TestContractCopyIsSandHolds compares the copy with SandHold's own files:
+// the repository's third_party/sandhold copy, or a SandHold checkout that
+// SANDHOLD_REPO names. A difference means the contract changed there: copy
+// the files (cp <SandHold>/contract/customer/*.json here, and refresh
+// MANIFEST.sha256 and VERSION), then make these tests pass.
 func TestContractCopyIsSandHolds(t *testing.T) {
 	repo := os.Getenv("SANDHOLD_REPO")
 	if repo == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			t.Skip(err)
-		}
-		// internal/sandboxremote/sandhold -> the repository -> its parent.
-		repo = filepath.Join(wd, "..", "..", "..", "..", "SandHold")
+		// internal/sandboxremote/sandhold -> the repository's third_party.
+		repo = filepath.Join("..", "..", "..", "third_party", "sandhold")
 	}
 	theirs := filepath.Join(repo, "contract", "customer")
 	names, err := filepath.Glob(filepath.Join(theirs, "*.json"))
 	if err != nil || len(names) == 0 {
-		t.Skipf("no SandHold checkout with contract/customer at %s (set SANDHOLD_REPO): the copy was not compared", repo)
+		t.Fatalf("no SandHold contract/customer at %s (set SANDHOLD_REPO to a SandHold checkout)", repo)
 	}
 	seen := map[string]bool{}
 	for _, f := range names {

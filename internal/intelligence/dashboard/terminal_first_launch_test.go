@@ -276,3 +276,34 @@ func TestFirstLaunchFreshConfigWritesOnlyItsKeys(t *testing.T) {
 		t.Fatalf("launch policy = %+v\n%s", cfg.Terminal.Launch, text)
 	}
 }
+
+// TestFirstLaunchPreviewAnswersTheCurrentPlan pins a dialog opened before a
+// settings change: its preview gets the server's current plan (not a 409 it
+// cannot get past), and a save of that plan lands; a save of the stale plan
+// is still refused.
+func TestFirstLaunchPreviewAnswersTheCurrentPlan(t *testing.T) {
+	home := firstLaunchHomeAt(t)
+	_, h := newManageServer(t)
+	tool := launchableTools()[0]
+	pg := filepath.Join(home, firstLaunchPlaygroundName)
+	stale := `{"tool":"` + tool + `","folder":"` + jsonPath(pg) + `","changes":["allow_tool"]}`
+	code, out, raw := postFirstLaunch(t, h, "?dry_run=1", stale)
+	if code != http.StatusOK {
+		t.Fatalf("stale preview = %d %s", code, raw)
+	}
+	got, _ := out["changes"].([]any)
+	if len(got) != 4 {
+		t.Fatalf("preview plan = %v, want the server's four changes", got)
+	}
+	if code, _, raw := postFirstLaunch(t, h, "", stale); code != http.StatusConflict {
+		t.Fatalf("stale save = %d %s", code, raw)
+	}
+	names := make([]string, len(got))
+	for i, c := range got {
+		names[i] = `"` + c.(string) + `"`
+	}
+	fresh := `{"tool":"` + tool + `","folder":"` + jsonPath(pg) + `","changes":[` + strings.Join(names, ",") + `]}`
+	if code, out, raw := postFirstLaunch(t, h, "", fresh); code != http.StatusOK || out["saved"] != true {
+		t.Fatalf("save of the previewed plan = %d %s", code, raw)
+	}
+}

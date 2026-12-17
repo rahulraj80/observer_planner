@@ -1,4 +1,4 @@
-//go:build !sbo_omit_security && !sbo_omit_terminals_sandbox_sandhold && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
+//go:build !sbo_omit_security && !sbo_omit_terminals_sandbox && !sbo_omit_isolation && !sbo_omit_terminals
 
 package main
 
@@ -10,27 +10,32 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/marmutapp/superbased-observer/internal/dashapi"
 	"github.com/marmutapp/superbased-observer/internal/extrun"
 	"github.com/marmutapp/superbased-observer/internal/sandboxremote"
-	vocab "github.com/marmutapp/superbased-observer/internal/sandboxvocab"
 	"github.com/marmutapp/superbased-observer/internal/secassess"
 )
 
-// security_assess_box_fetch.go is the box assessment's phase 4 (W2): a repository
-// at one pinned commit as the source. A box made from the fetch profile (it reaches
-// the git hosts and nothing else) fetches that commit and packs the tree without
-// its .git folder; this machine pulls the archive, unpacks it under rules of its
-// own into a private folder, and deletes the box. From there the run is the run of
-// a local folder: the same upload plan, the same scan box, the same secrets step
+// security_assess_box_fetch.go is the repository source of a box assessment: a
+// repository at one pinned commit. A box made from the fetch profile (it reaches the
+// git hosts and nothing else, and carries no secret) fetches that commit and packs the
+// tree without its .git folder; this machine pulls the archive, unpacks it under rules
+// of its own into a private folder, and deletes the box. From there the run is the run
+// of a local folder: the same upload plan, the same scan box, the same secrets step
 // and the same reference check against this machine's copy. The repository's code
-// never runs in the fetch box, and git runs with no hook, no filter, no submodule
-// and no symlink: what comes back is data, bounded and re-checked here.
+// never runs in the fetch box, and git runs with no hook, no filter, no submodule and
+// no symlink: what comes back is data, bounded and re-checked here.
+//
+// Ported from the fork's security_assess_box_fetch.go. The fetch box is read back like
+// every other box (the fork read its words only), and its asked hosts are the plan's
+// (the consent named them), narrowed when the extra hosts are off now.
 
 const (
 	// boxFetchWall bounds each git command of the fetch.
@@ -41,8 +46,8 @@ const (
 	boxFetchNameMax = 1024
 )
 
-// boxSrcBase is the folder under the user's cache where a fetched tree lives for
-// the length of one run.
+// boxSrcBase is the folder under the user's cache where a fetched tree lives for the
+// length of one run.
 func boxSrcBase() (string, error) {
 	base, err := os.UserCacheDir()
 	if err != nil {
@@ -51,8 +56,12 @@ func boxSrcBase() (string, error) {
 	return filepath.Join(base, "superbased-observer", "box-src"), nil
 }
 
-// boxSrcDir is one run's folder for a fetched tree.
+// boxSrcDir is one run's folder for a fetched tree. A run id that is not one plain
+// name is refused, so no id can name a folder outside the base.
 func boxSrcDir(runID string) (string, error) {
+	if runID == "" || runID == "." || runID == ".." || strings.ContainsAny(runID, `/\`) || strings.ContainsRune(runID, 0) {
+		return "", errors.New("the run id is not a plain name")
+	}
 	base, err := boxSrcBase()
 	if err != nil {
 		return "", err
@@ -67,57 +76,36 @@ func removeBoxSrc(runID string) {
 	}
 }
 
-// treeRoot is the folder this machine reads the project's files from: the
-// project's folder, or the unpacked repository of a repository run.
-func (r *assessBoxRun) treeRoot() string {
-	if r.srcRoot != "" {
-		return r.srcRoot
-	}
-	if r.in.Subdir != "" {
-		// The folder inside the project the run was told to use as its root (it was
-		// checked to exist and stay inside the project when the plan was made; a folder
-		// that is gone or moved out now reads as no files, never as the whole project).
-		if real, err := boxSubRoot(r.in.Root, r.in.Subdir); err == nil {
-			return real
-		}
-		return filepath.Join(r.in.Root, ".observer-missing-subfolder")
-	}
-	return r.in.Root
-}
-
 // fetchTree makes the fetch box, fetches the commit, pulls and unpacks the tree and
 // deletes the box. It returns "" or the closed reason every step reports.
 func (r *assessBoxRun) fetchTree(ctx context.Context) string {
-	// GitLab or Bitbucket only for a repository there, and neither when the extra
-	// hosts are off (the plan refuses such a repository before it gets here).
-	hp := secassess.BoxFetchBoxHosts(secassess.BoxHostsIn{Off: r.in.NoExtraHosts, RepoHost: secassess.BoxRepoHost(r.in.RepoURL), Profile: boxExtraNames("fetch")})
-	b, err := r.maker.create(ctx, r.in.RunID, makeSpec{
-		Kind: boxKindFetch, Profile: secassess.BoxProfileFetch, Minutes: secassess.BoxFetchMinutes, Sealed: r.in.Sealed, Tier: vocab.TierInternet,
-		WithoutHosts: hp.Drop,
-	})
-	if err != nil {
-		r.stop = "box_failed"
-		return "box_failed"
+	l := r.leg(boxKindFetch)
+	if !r.ensureOpen(ctx, l) {
+		return l.code
 	}
-	r.fetchAllow = b.allow
-	// The fetch box is made, used and deleted before the scan box exists, so the
-	// account never holds three boxes of one run; its report is read before it goes.
-	defer func() {
-		r.readWitness(context.WithoutCancel(ctx), b)
-		if !b.delete(ctx) {
-			r.leftover = true
-		}
-	}()
-	sess, err := newBoxSession(ctx, r.maker.client, b.id)
-	if err != nil {
-		return "box_failed"
+	// The hosts are the plan's (GitLab or Bitbucket only for a repository there, and
+	// neither when the extra hosts are off: the plan refuses such a repository before
+	// it gets here).
+	hosts := r.narrowHosts(r.in.FetchHosts, "fetch")
+	ask := secassess.BoxPostureAsk{Net: secassess.BoxNetLimited, AllowHosts: hosts, MinIsoRank: r.in.MinIsoRank}
+	spec := makeSpec{
+		Kind: boxKindFetch, Minutes: r.lifeFor(secassess.BoxFetchMinutes), Isolation: isoAsk(r.row.Several, r.in.MinIsoRank),
+		Profile: secassess.BoxProfileFetch, AllowHosts: hosts,
 	}
+	// The fetch box is made, used and deleted before the other boxes exist, so the
+	// account never holds more boxes of one run than it needs; the delete is on every
+	// path (and does nothing for a box that was never made or already refused).
+	defer r.deleteLeg(context.WithoutCancel(ctx), l)
+	if !r.makeBox(ctx, l, spec, ask) {
+		return l.code
+	}
+	fctx, sess := l.ctx, l.sess
 	dest := path.Join(sess.L.Home, "fetch-src")
 	archive := path.Join(sess.L.Home, "fetch.tgz")
-	if reason := r.fetchCommit(ctx, sess, dest); reason != "" {
+	if reason := r.fetchCommit(fctx, sess, dest); reason != "" {
 		return reason
 	}
-	pack := sess.Ex.Exec(ctx, extrun.Plan{
+	pack := sess.Ex.Exec(fctx, extrun.Plan{
 		Component: "security.assess.box", Path: "/bin/tar", Args: []string{"-C", dest, "--exclude=./.git", "-czf", archive, "."},
 		Dir: sess.L.Home, Env: gitEnv(sess), Limits: extrun.Limits{Wall: boxFetchWall, StdoutBytes: 4096, StderrBytes: 4096},
 	})
@@ -128,6 +116,14 @@ func (r *assessBoxRun) fetchTree(ctx context.Context) string {
 	if err != nil {
 		return "fetch_failed"
 	}
+	return r.unpackTree(data)
+}
+
+// unpackTree unpacks the archive the fetch box returned into this run's private folder
+// and tells the run which files of the repository it did not write: none is skipped
+// without a trace, so the run records them at once (the assessment is then incomplete).
+// It returns "" or the closed reason every step reports.
+func (r *assessBoxRun) unpackTree(data []byte) string {
 	dir, err := boxSrcDir(r.in.RunID)
 	if err != nil {
 		return "fetch_failed"
@@ -135,11 +131,19 @@ func (r *assessBoxRun) fetchTree(ctx context.Context) string {
 	if err := os.RemoveAll(dir); err != nil {
 		return "fetch_failed"
 	}
-	if err := unpackFetched(bytes.NewReader(data), dir, sandboxremote.DefaultManifestLimits); err != nil {
+	unscanned, err := unpackFetched(bytes.NewReader(data), dir, sandboxremote.DefaultManifestLimits)
+	if err != nil {
 		_ = os.RemoveAll(dir)
+		if errors.Is(err, errFetchedOverCap) {
+			// The reason stays fetch_failed; the cap text is static (no file name of the repository).
+			slog.Warn("security.assess.box: the fetched repository is over the upload's caps", "why", err.Error())
+		}
 		return "fetch_failed"
 	}
 	r.srcRoot = dir
+	if unscanned.Total > 0 && r.h.Unscanned != nil {
+		r.h.Unscanned(unscanned)
+	}
 	return ""
 }
 
@@ -168,13 +172,12 @@ func (r *assessBoxRun) git(ctx context.Context, s *boxSession, dir string, args 
 	return strings.TrimSpace(string(f.Stdout)), ok
 }
 
-// fetchCommit fetches the pinned commit into dest and checks it out detached. A
-// host that will not hand out a commit by its name gets a fetch of its branches;
-// what is checked out is checked to be the commit asked for, whatever the box says
-// it did.
+// fetchCommit fetches the pinned commit into dest and checks it out detached. A host
+// that will not hand out a commit by its name gets a fetch of its branches; what is
+// checked out is checked to be the commit asked for, whatever the box says it did.
 func (r *assessBoxRun) fetchCommit(ctx context.Context, s *boxSession, dest string) string {
 	url, ok := secassess.BoxRepoURL(r.in.RepoURL)
-	if !ok || len(r.in.Commit) != 40 {
+	if !ok || !secassess.BoxIsCommit(r.in.Commit) {
 		return "fetch_failed"
 	}
 	if _, ok := r.git(ctx, s, s.L.Home, "init", "-q", dest); !ok {
@@ -198,58 +201,96 @@ func (r *assessBoxRun) fetchCommit(ctx context.Context, s *boxSession, dest stri
 	return ""
 }
 
-// unpackFetched unpacks a gzipped tar of a repository's tree into dir. Only
-// regular files and folders are made; a link, a device or a name that is absolute,
-// climbs out, holds a control character or is too long is skipped (the upload plan
-// lists what is there). The caps are the upload's own.
-func unpackFetched(src io.Reader, dir string, lim sandboxremote.ManifestLimits) error {
+// errFetchedOverCap marks a repository the upload's caps do not hold (files, bytes, the
+// bytes of one file or folders). Its text is static, so it may be logged; the run's
+// reason stays the closed fetch_failed.
+var errFetchedOverCap = errors.New("the repository is over the upload's caps")
+
+// unpackFetched unpacks a gzipped tar of a repository's tree into dir. Only regular
+// files and folders are made; a link or a device is skipped (the upload plan lists what
+// is there). A regular file whose name holds a backslash, a control character or DEL, is
+// too long, or is absolute or climbs out is never written either, and it is never
+// skipped silently: every one is counted and the first secassess.BoxUnscannedKeep are
+// returned by name (spelled out, with the closed reason), so the run says its assessment
+// is incomplete. The caps are the upload's own: files, bytes and bytes per file, and the
+// folders a tree may name (a folder entry costs an inode and a path walk, and holds no
+// file the plan could list, so a tree of empty folders is held to the file cap too).
+// Every folder counts once, the ones an entry names and the ones a name below it
+// implies ("a/b/c.txt" makes "a" and "a/b"), so a deep tree cannot get around the cap.
+func unpackFetched(src io.Reader, dir string, lim sandboxremote.ManifestLimits) (unscanned dashapi.BoxUnscanned, err error) {
 	zr, err := gzip.NewReader(src)
 	if err != nil {
-		return err
+		return unscanned, err
 	}
 	defer func() { _ = zr.Close() }()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return unscanned, err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return err
+		return unscanned, err
 	}
 	defer func() { _ = root.Close() }()
 	tr := tar.NewReader(zr)
 	var files int
 	var total int64
+	made := map[string]struct{}{} // the folders made so far, by clean path
+	mkdirAll := func(p string) error {
+		for i := 1; i <= len(p); i++ {
+			if i < len(p) && p[i] != '/' {
+				continue
+			}
+			prefix := p[:i]
+			if _, ok := made[prefix]; ok {
+				continue
+			}
+			if made[prefix] = struct{}{}; len(made) > lim.MaxFiles {
+				return fmt.Errorf("%w: it names more folders than the upload's file cap", errFetchedOverCap)
+			}
+		}
+		return root.MkdirAll(p, 0o700)
+	}
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return nil
+			return unscanned, nil
 		}
 		if err != nil {
-			return err
+			return unscanned, err
 		}
-		name, ok := cleanFetchedName(h.Name)
-		if !ok {
+		name, why := fetchNameCheck(h.Name)
+		if why != "" {
+			// A file that is not written is never dropped without a trace: it is counted,
+			// and the first ones are kept by name. A folder, a link or a device holds no
+			// file's content (a file below a folder with such a name is an entry of its
+			// own and is counted itself).
+			if h.Typeflag == tar.TypeReg {
+				unscanned.Total++
+				if len(unscanned.Files) < secassess.BoxUnscannedKeep {
+					unscanned.Files = append(unscanned.Files, dashapi.BoxUnscannedFile{Name: secassess.BoxUnscannedName(strings.TrimPrefix(h.Name, "./")), Why: why})
+				}
+			}
 			continue
 		}
 		switch h.Typeflag {
 		case tar.TypeDir:
 			if name != "." {
-				if err := root.MkdirAll(name, 0o700); err != nil {
-					return err
+				if err := mkdirAll(name); err != nil {
+					return unscanned, err
 				}
 			}
 		case tar.TypeReg:
 			if h.Size < 0 || h.Size > lim.MaxFileBytes {
-				return fmt.Errorf("a file is over the %d byte cap", lim.MaxFileBytes)
+				return unscanned, fmt.Errorf("%w: a file is over the %d byte cap", errFetchedOverCap, lim.MaxFileBytes)
 			}
 			files++
 			total += h.Size
 			if files > lim.MaxFiles || total > lim.MaxBytes {
-				return errors.New("the repository is over the upload's caps")
+				return unscanned, fmt.Errorf("%w: more files or bytes than the upload holds", errFetchedOverCap)
 			}
 			if d := path.Dir(name); d != "." {
-				if err := root.MkdirAll(d, 0o700); err != nil {
-					return err
+				if err := mkdirAll(d); err != nil {
+					return unscanned, err
 				}
 			}
 			mode := os.FileMode(0o644)
@@ -258,17 +299,17 @@ func unpackFetched(src io.Reader, dir string, lim sandboxremote.ManifestLimits) 
 			}
 			f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 			if err != nil {
-				return err
+				return unscanned, err
 			}
 			n, cerr := io.Copy(f, io.LimitReader(tr, h.Size))
 			if err := f.Close(); cerr == nil {
 				cerr = err
 			}
 			if cerr != nil {
-				return cerr
+				return unscanned, cerr
 			}
 			if n != h.Size {
-				return errors.New("an archive entry is shorter than its header says")
+				return unscanned, errors.New("an archive entry is shorter than its header says")
 			}
 		}
 	}
@@ -276,21 +317,36 @@ func unpackFetched(src io.Reader, dir string, lim sandboxremote.ManifestLimits) 
 
 // cleanFetchedName makes an archive name a clean relative path, or says it is not.
 func cleanFetchedName(n string) (string, bool) {
+	c, why := fetchNameCheck(n)
+	return c, why == ""
+}
+
+// fetchNameCheck makes an archive name a clean relative path, or says why it is not:
+// the clean name and "", or "" and the closed reason (secassess.BoxUnscanned*) the file
+// is not unpacked for. A name with more than one fault has the first of: a control
+// character or DEL (NUL included), a backslash, too long, then any other (absolute, a
+// climb, git's own folder).
+func fetchNameCheck(n string) (clean, why string) {
 	n = strings.TrimPrefix(n, "./")
 	if n == "" || n == "." {
-		return ".", true
-	}
-	if len(n) > boxFetchNameMax || strings.HasPrefix(n, "/") || strings.ContainsAny(n, "\\\x00") {
-		return "", false
+		return ".", ""
 	}
 	for _, r := range n {
 		if r < 0x20 || r == 0x7f {
-			return "", false
+			return "", secassess.BoxUnscannedControl
 		}
+	}
+	switch {
+	case strings.Contains(n, "\\"):
+		return "", secassess.BoxUnscannedBackslash
+	case len(n) > boxFetchNameMax:
+		return "", secassess.BoxUnscannedTooLong
+	case strings.HasPrefix(n, "/"):
+		return "", secassess.BoxUnscannedUnsafe
 	}
 	c := path.Clean(n)
 	if c != strings.TrimSuffix(n, "/") || c == ".." || strings.HasPrefix(c, "../") || c == ".git" || strings.HasPrefix(c, ".git/") {
-		return "", false
+		return "", secassess.BoxUnscannedUnsafe
 	}
-	return c, true
+	return c, ""
 }

@@ -743,4 +743,13 @@ type GitWrite struct {
 	// line that switches the branch or rewires a remote. Its target is
 	// unknown (PushTargetFor).
 	PushRedirect bool
+	// RebaseContinue is a pure `git rebase --continue` (without --exec or
+	// other rebase mode flags or operands).
+	RebaseContinue bool
+	// Untracked asks the quick scan to also scan untracked non-ignored files
+	// that a preceding `git add` on the same shell line will stage.
+	Untracked bool
+	// AddPaths are explicit pathspecs staged by a preceding `git add` on the
+	// same shell line before `git commit`.
+	AddPaths []string
 }

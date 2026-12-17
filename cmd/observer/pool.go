@@ -36,7 +36,7 @@ func newPoolCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:     "pool [-- pool-args...]",
-		Aliases: []string{"poolside"},
+		Aliases: launcherAliases("pool"),
 		Short:   "Launch Poolside's pool CLI; with --continue-from, write a handover doc and open the TUI (doc-assisted)",
 		Long: "Wraps Poolside's standalone CLI (`pool`). This launcher is\n" +
 			"NON-PROXIED: pool signs in with `pool login` or POOLSIDE_API_KEY.\n\n" +

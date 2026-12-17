@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marmutapp/superbased-observer/internal/termrun"
 )
@@ -165,5 +166,44 @@ func TestExitReasonIsAskedWithTheSandboxRunsOwnID(t *testing.T) {
 	}
 	if rec.endReasons[res.RunID] != refused {
 		t.Fatalf("recorded %q, want %q", rec.endReasons[res.RunID], refused)
+	}
+}
+
+// TestExitReasonHookRunsOutsideTheLock (v1.49.1 review): the exit hook reads
+// and removes the run's end note, file I/O, so it runs with the service's
+// lock released: a hook that calls back into the service does not block,
+// and the reason it read is still recorded and answered for the handle.
+func TestExitReasonHookRunsOutsideTheLock(t *testing.T) {
+	refused := termrun.WithEndDetail(termrun.EndLaunchRefused, "no key")
+	rec := newFakeRecorder()
+	var svc *Service
+	var during string
+	svc = New(Options{
+		Policy: Policy{AllowFresh: true, AllowedTools: []string{"claude-code"}}, Recorder: rec,
+		Launcher: &fakeLauncher{handle: "H"},
+		ExitReason: func(runID, sandboxRunID string, code int) string {
+			during = svc.EndReasonForHandle("H") // takes s.mu
+			return refused
+		},
+	})
+	res, err := svc.LaunchFresh(context.Background(), FreshRequest{Tool: "claude-code", Subcommand: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		svc.EndRunByHandle(context.Background(), "H", 125)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("EndRunByHandle blocked: the exit hook ran under the service's lock")
+	}
+	if during != "" {
+		t.Errorf("reason during the hook %q, want none yet", during)
+	}
+	if rec.endReasons[res.RunID] != refused || svc.EndReasonForHandle("H") != refused {
+		t.Fatalf("recorded %q, handle %q, want %q", rec.endReasons[res.RunID], svc.EndReasonForHandle("H"), refused)
 	}
 }

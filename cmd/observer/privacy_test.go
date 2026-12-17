@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/marmutapp/superbased-observer/internal/config"
 	"github.com/marmutapp/superbased-observer/internal/netlanes"
+	"github.com/marmutapp/superbased-observer/internal/telemetrygate"
 )
 
 // errPrivacyTestBoom is a sentinel used to assert config-load failures
@@ -269,8 +272,70 @@ func egressRowCompiled(name string) bool {
 		return !compiledOut("capture.proxy")
 	case "pricing feed":
 		return !compiledOut("egress.pricing-feed")
+	case "package list downloads":
+		return !compiledOut("security.deps")
 	}
 	return true
+}
+
+// stubPrivacyTelemetryOn makes the usage-telemetry row read the telemetry
+// decision as on (the notice recorded, not signed in), so a table test does
+// not depend on the records beside a store. TestUsageTelemetryRowFollowsTheDecision
+// runs the real decision.
+func stubPrivacyTelemetryOn(t *testing.T) {
+	t.Helper()
+	saved := privacyTelemetryDecision
+	t.Cleanup(func() { privacyTelemetryDecision = saved })
+	privacyTelemetryDecision = func(config.Config) telemetrygate.Decision {
+		return telemetrygate.Decision{On: true, Tier: "baseline", Rule: telemetrygate.RuleOnByDefault}
+	}
+}
+
+// TestUsageTelemetryRowFollowsTheDecision pins v1.49.2 FMR1-3 and node e2e
+// F6: the usage-telemetry row is on only when the telemetry decision is on
+// (the kill switch unset, a consent for a tier above baseline), not on the
+// two config keys alone, and it names what the Diagnostics tier adds and the
+// gate's parts. Fork delta (2026-12-14 and 2026-12-15 rulings): it is on by
+// default before the notice was recorded, and the gate names no sign-in.
+func TestUsageTelemetryRowFollowsTheDecision(t *testing.T) {
+	t.Setenv(config.KillSwitchEnv, "")
+
+	cfg := config.Default()
+	cfg.Observer.DBPath = filepath.Join(t.TempDir(), "observer.db")
+	row := usageTelemetryRow(cfg)
+	if !row.Active {
+		t.Errorf("row inactive before the notice was recorded (the notice never blocks): %q", row.Detail)
+	}
+	if !strings.Contains(row.Detail, "does not wait for it") {
+		t.Errorf("detail does not say the first batch does not wait for the notice: %q", row.Detail)
+	}
+	for _, want := range []string{"on by default at the content-free baseline tier on every machine", "signed in to SuperBased Cloud or not", "enrichment and deep only after you consent", "lower the tier or pause it"} {
+		if !strings.Contains(row.Gate, want) {
+			t.Errorf("gate %q does not name %q", row.Gate, want)
+		}
+	}
+	if strings.Contains(row.Gate, "notice shown") || strings.Contains(row.Gate, "signed-in machine only") {
+		t.Errorf("gate still names a blocker the 2026-12-14 ruling removed: %q", row.Gate)
+	}
+	for _, want := range []string{"At the baseline tier it never sends", "Diagnostics (deep) tier", "command lines"} {
+		if !strings.Contains(row.Detail, want) {
+			t.Errorf("detail does not say %q", want)
+		}
+	}
+	if strings.Contains(row.Detail, "compare your linked machines") {
+		t.Error("detail still promises comparing linked machines (F5)")
+	}
+
+	if err := recordTelemetryNoticeShown(cfg, telemetryViaTerminal, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if row := usageTelemetryRow(cfg); !row.Active {
+		t.Errorf("row inactive after the notice: %q", row.Detail)
+	}
+	t.Setenv(config.KillSwitchEnv, "off")
+	if row := usageTelemetryRow(cfg); row.Active {
+		t.Error("row active with the kill switch set")
+	}
 }
 
 // TestBuildPrivacyEgressDefault pins the egress table against the
@@ -279,6 +344,7 @@ func egressRowCompiled(name string) bool {
 // baseline usage telemetry since Step 5.7) report active; every opt-in
 // feature, including the four new F2 rows, reports inactive.
 func TestBuildPrivacyEgressDefault(t *testing.T) {
+	stubPrivacyTelemetryOn(t)
 	cfg := config.Default()
 	rows := buildPrivacyEgress(cfg)
 
@@ -288,16 +354,16 @@ func TestBuildPrivacyEgressDefault(t *testing.T) {
 		"dashboard update check":               false,
 		"org update manifest + artifact fetch": false,
 		"observer summarize":                   false,
-		"aggregate-share rail":                 false,
 		"OTel exporter":                        false,
 		"AI Apps (app observability)":          false,
 		"email / digest alerts":                false,
 		"remote-access notify":                 false,
 		"TLS pre-warm":                         true,
 		"pricing feed":                         true,
-		"cloud intelligence":                   false,
+		"package list downloads":               true,
 		"routing upstream probe":               false,
-		"usage telemetry":                      true, // baseline on by default (Step 5.7)
+		"cloud intelligence":                   false,
+		"usage telemetry":                      true, // baseline on by default after the notice (stubbed on here)
 		"guard cloud webhooks":                 false,
 		"guard cloud LLM judge":                false,
 		"guard cloud reputation lookup":        false,
@@ -601,9 +667,10 @@ func TestBuildPrivacyEgressRollingSummarization(t *testing.T) {
 	}
 }
 
-// TestBuildPrivacyEgressArmedVsEffective pins F9: the Teams org-push and
-// aggregate-share rows' Gate text must name the out-of-band credential
-// this report cannot verify, and must say so explicitly.
+// TestBuildPrivacyEgressArmedVsEffective pins F9: the Teams org-push row's
+// Gate text must name the out-of-band credential this report cannot
+// verify, and must say so explicitly. (The aggregate-share row it also
+// pinned left with the aggregate rail in v1.49.1.)
 func TestBuildPrivacyEgressArmedVsEffective(t *testing.T) {
 	cfg := config.Default()
 	rows := buildPrivacyEgress(cfg)
@@ -614,14 +681,6 @@ func TestBuildPrivacyEgressArmedVsEffective(t *testing.T) {
 	}
 	if !strings.Contains(orgRow.Gate, "observer org status") {
 		t.Errorf("org push Gate does not point at `observer org status`: %q", orgRow.Gate)
-	}
-
-	aggRow := findEgressRow(t, rows, "aggregate-share rail")
-	if !strings.Contains(aggRow.Gate, "Active reflects only this config flag") {
-		t.Errorf("aggregate-share Gate missing the armed-vs-effective honesty clause: %q", aggRow.Gate)
-	}
-	if !strings.Contains(aggRow.Gate, "observer aggregate status") {
-		t.Errorf("aggregate-share Gate does not point at `observer aggregate status`: %q", aggRow.Gate)
 	}
 }
 
@@ -690,11 +749,6 @@ func TestBuildPrivacyEgressGatedRowsFlipActive(t *testing.T) {
 			alsoActive: []string{"org update manifest + artifact fetch"},
 		},
 		{
-			name:    "aggregate share enabled",
-			mutate:  func(c *config.Config) { c.AggregateShare.Enabled = true },
-			rowName: "aggregate-share rail",
-		},
-		{
 			name:    "otel exporter enabled",
 			mutate:  func(c *config.Config) { c.Exporter.OTel.Enabled = true },
 			rowName: "OTel exporter",
@@ -724,11 +778,13 @@ func TestBuildPrivacyEgressGatedRowsFlipActive(t *testing.T) {
 		},
 	}
 
+	stubPrivacyTelemetryOn(t)
 	alwaysOn := map[string]bool{
-		"proxy forwarding": true,
-		"TLS pre-warm":     true,
-		"pricing feed":     true,
-		"usage telemetry":  true, // baseline on by default (Step 5.7)
+		"proxy forwarding":       true,
+		"TLS pre-warm":           true,
+		"pricing feed":           true,
+		"package list downloads": true,
+		"usage telemetry":        true, // baseline on by default after the notice (stubbed on)
 	}
 
 	for _, tt := range tests {
@@ -764,7 +820,9 @@ func TestBuildPrivacyReportSchemaAndDocsURL(t *testing.T) {
 	if len(report.Sockets) == 0 {
 		t.Errorf("Sockets is empty")
 	}
-	// 19 since the usage telemetry row (telemetry plan Step 5.8).
+	// 16 on rel after the aggregate rail was retired (v1.49.1, L-476), plus
+	// the fork's two rows (cloud intelligence and usage telemetry) and the
+	// package list download (v1.49.2, node e2e F6).
 	if len(report.Egress) != 19 {
 		t.Errorf("Egress len = %d, want 19", len(report.Egress))
 	}
@@ -847,7 +905,9 @@ func TestPrivacyCmdTextOutput(t *testing.T) {
 		"TLS pre-warm HEAD requests",
 		privacyDocsURL,
 	} {
-		if !strings.Contains(text, want) {
+		// The summary paragraph is word-wrapped; match a phrase across a
+		// line break too.
+		if !strings.Contains(text, want) && !strings.Contains(strings.Join(strings.Fields(text), " "), want) {
 			t.Errorf("output missing %q\noutput:\n%s", want, text)
 		}
 	}
@@ -924,25 +984,6 @@ func TestPrivacyCmdLoadConfigError(t *testing.T) {
 
 	if err := cmd.Execute(); err == nil {
 		t.Fatalf("Execute: expected an error, got nil")
-	}
-}
-
-// TestPrivacyReportListsPricingFeedByDefault pins the second automatic
-// outbound call: the public model price table refresh is on by default and
-// must be listed (and active) in the report.
-func TestPrivacyReportListsPricingFeedByDefault(t *testing.T) {
-	report := buildPrivacyReport(config.Default())
-	row := findEgressRow(t, report.Egress, "pricing feed")
-	if !pricingFeedInBuild() {
-		// The minimal distro compiles the feed out: the row names the
-		// build and is never active.
-		if row.Active || !strings.Contains(row.Detail, "Not in this build") {
-			t.Errorf("no pricing feed in this build: row = %+v", row)
-		}
-		return
-	}
-	if !row.Active {
-		t.Errorf("pricing feed row inactive under the default config: %+v", row)
 	}
 }
 

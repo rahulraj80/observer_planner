@@ -62,9 +62,9 @@ func TestContractCodedRefusals(t *testing.T) {
 }
 
 // TestContractBoxCreateOpenNotGranted: an open network asked for and not
-// given is accepted on the internet tier (the node gives its org's ceiling
-// as a limited allow list: less than asked, never more) and the run says
-// why, with the note's code.
+// given is accepted on the internet tier (the box gets the org ceiling as
+// its allow list, decision 2026-11-29: less
+// than asked, never more) and the run says why, with the note's code.
 func TestContractBoxCreateOpenNotGranted(t *testing.T) {
 	v := loadVector(t, "sandbox-create-open-not-granted")
 	b := contractBox(t, v)

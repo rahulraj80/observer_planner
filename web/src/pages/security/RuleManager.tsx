@@ -12,7 +12,7 @@ import {
   SegmentedControl,
   Table,
 } from "@/components/primitives";
-import { fetchJSON } from "@/lib/api";
+import { fetchJSON, localConfirmHeaders } from "@/lib/api";
 import { ConfigSaveCancelled, saveConfigSection } from "@/lib/configSectionSave";
 import type { OverrideEditorMode } from "@/lib/guardEditorMode";
 import type { ApiState } from "@/lib/useApi";
@@ -245,7 +245,7 @@ export function RuleManager({
         }
         await fetchJSON("/api/guard/policy", undefined, {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: await localConfirmHeaders(),
           body: JSON.stringify({ content }),
         });
         if (globalDisableDirty) {
@@ -280,7 +280,7 @@ export function RuleManager({
         }
         await fetchJSON<GuardPolicyProjectSaveResponse>("/api/guard/policy/project", undefined, {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: await localConfirmHeaders(),
           body: JSON.stringify({ project_root: projectRoot, content }),
         });
         markRestartPending("guard-policy");

@@ -328,7 +328,7 @@ var purgeSessionDecisions = []purgeSessionDecision{
 	{table: "cache_segments", column: "session_id", kind: purgeDeleteWithSession, reason: "cache segments derived from the session's turns"},
 	{table: "cache_entries", column: "session_id", kind: purgeDeleteWithSession, reason: "cache state derived from the session's turns"},
 	{table: "router_decisions", column: "session_id", kind: purgeDeleteWithSession, reason: "routing decisions; a session with proxy turns is kept by api_turns, so these go only with a session that has none"},
-	// observer_planner fork (migration 170): the session-summary full-text
+	// observer_planner fork (fork step F010): the session-summary full-text
 	// index. Its sessions triggers already drop a row with its session; the
 	// explicit delete keeps the purge self-describing.
 	{table: "session_summaries_fts", column: "session_id", kind: purgeDeleteWithSession, reason: "full-text index of the session's own summary"},

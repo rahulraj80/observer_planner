@@ -250,7 +250,7 @@ export function Sidebar({
               {/* On the icon rail a rule takes the label's place, so the
                   groups (and the AI apps plane, labelled in its tooltip)
                   stay apart (L-266 item 1). */}
-              {collapsed && gi > 0 && (
+              {collapsed && gi > 0 && g.label !== "" && (
                 <Tooltip content={g.label} side="right">
                   <div
                     aria-hidden
@@ -352,9 +352,10 @@ export function Sidebar({
             </div>
           ))}
         </nav>
-        {/* Guide (T23b): the dashboard guide, a plain same-origin page the
-            server serves from the embed (guide-site/dashboard.md), not an
-            SPA route, so a full page load. */}
+        {/* Guide (T23, Rahul 2026-12-08: "We should host the guides on the web
+            ui"): the dashboard guide, a plain same-origin page the server
+            serves from the embed (docs/guide-site/dashboard.md), not an SPA
+            route, so a full page load. */}
         <Tooltip content="Guide: the dashboard step by step" side="right">
           <a
             href="/guide/"

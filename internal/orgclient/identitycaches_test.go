@@ -127,6 +127,7 @@ var orgclientStoreWriters = map[string]writerDecision{
 	"UpsertOrgAgentConfigPolicy":  {clearedBy: store.IdentityDocAgentConfig},
 	"UpsertOrgAnnouncement":       {clearedBy: store.IdentityDocAnnouncements},
 	"UpsertOrgDisplayPolicy":      {clearedBy: store.IdentityDocDisplayPolicy},
+	"UpsertOrgSandholdPolicy":     {clearedBy: store.IdentityDocSandholdPolicy},
 	"UpsertOrgRoutingPolicy":      {clearedBy: store.IdentityDocRoutingPolicy},
 	"UpsertOrgIntelRequirement":   {clearedBy: store.IdentityDocIntel},
 	"UpsertOrgIntelResult":        {clearedBy: store.IdentityDocIntel},

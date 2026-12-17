@@ -66,15 +66,21 @@ type ImportInput struct {
 	Selected bool
 	// Seam is the SARIF import; nil is a build without it.
 	Seam ImportFunc
-	Now  time.Time
-	// Side is where the checked model is kept (a run under a model contract).
-	Side *SideData
-	// Derive are the settings the derivation of a model's findings runs under.
-	Derive DeriveSettings
+	// SeamUncapped is the SARIF import with every result cap lifted. A kind that
+	// keeps every result (secassess.Kind.KeepAllResults, the box assessment) is
+	// imported through it and never through Seam; nil is a seam that cannot lift
+	// the caps, and such a kind then answers unavailable rather than being
+	// imported with some of its results left out.
+	SeamUncapped ImportFunc
+	Now          time.Time
 	// Known are the dependency and infrastructure findings a scan on this machine
 	// already holds for the project; a box assessment's import leaves out its own
 	// finding of the same advisory or check in the same file (secassess.BoxDropKnown).
 	Known []secassess.BoxKnown
+	// Side is where the checked model is kept (a run under a model contract).
+	Side *SideData
+	// Derive are the settings the derivation of a model's findings runs under.
+	Derive DeriveSettings
 }
 
 // DeriveSettings are the import settings in force: plain values the caller
@@ -103,7 +109,11 @@ func RunImport(ctx context.Context, in ImportInput) (ImportRecord, error) {
 		}
 		return rec, ErrNoFindingsFile
 	}
-	if in.Seam == nil {
+	seam, keepAll := in.Seam, false
+	if k, ok := secassess.KindByID(in.Run.Kind); ok && k.KeepAllResults {
+		seam, keepAll = in.SeamUncapped, true
+	}
+	if seam == nil {
 		rec.Outcome, rec.Reason = string(secassess.ImportUnavailable), ReasonSeamUnavailable
 		return rec, nil
 	}
@@ -138,6 +148,12 @@ func RunImport(ctx context.Context, in ImportInput) (ImportRecord, error) {
 	}
 	prep, err := secassess.PrepareSARIF(data, secassess.ID(in.Run.Kind), in.Run.ID)
 	rec.Prepared, rec.PrepRefused, rec.Dropped, rec.Truncated = prep.Kept, prep.Refused, prep.Dropped, prep.Truncated
+	if importedNothing(keepAll, prep, err, in.Run) {
+		// Observer's own empty file of an incomplete assessment that kept no finding, over a
+		// record that says so: nothing is handed on, and that is an import that happened.
+		rec.Outcome = string(secassess.ImportDone)
+		return rec, nil
+	}
 	if err != nil {
 		rec.Outcome = string(secassess.ImportFailed)
 		switch {
@@ -152,7 +168,7 @@ func RunImport(ctx context.Context, in ImportInput) (ImportRecord, error) {
 		}
 		return rec, nil
 	}
-	counts, err := in.Seam(ctx, in.ProjectRoot, prep.Data)
+	counts, err := seam(ctx, in.ProjectRoot, prep.Data)
 	if err != nil {
 		rec.Outcome = string(secassess.ImportFailed)
 		if errors.Is(err, ErrInputRefused) {
@@ -167,6 +183,19 @@ func RunImport(ctx context.Context, in ImportInput) (ImportRecord, error) {
 	rec.Refused = counts.Refused
 	rec.Truncated = rec.Truncated || counts.Truncated
 	return rec, nil
+}
+
+// importedNothing says the file is the empty one Observer writes for an incomplete
+// assessment that kept no finding, and that the run's own record says the same: a kind
+// whose file Observer wrote itself, a file with no result of any kind that carries
+// Observer's own marker (Prepared.OwnEmpty), and a run that kept no finding and has files
+// that were not scanned. Any other empty file, a file whose results were all refused, a
+// file an agent wrote and an empty file over a run that kept findings is a failed import.
+func importedNothing(keepAll bool, prep secassess.Prepared, err error, run Run) bool {
+	if !keepAll || !errors.Is(err, secassess.ErrNoPreparable) || !prep.HoldsNoResult() || !prep.OwnEmpty {
+		return false
+	}
+	return run.Box != nil && run.Box.Findings == 0 && run.Box.Unscanned.Any()
 }
 
 // DerivedRecord is what the derivation of a model's findings did, as plain

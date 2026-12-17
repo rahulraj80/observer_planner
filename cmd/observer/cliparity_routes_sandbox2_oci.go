@@ -152,8 +152,10 @@ func (env cliTwinEnv) ociDevcontainerAcceptHandler(w http.ResponseWriter, r *htt
 		cliTwinError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	cliTwinOK(w, map[string]any{"repo": p.repo, "image": p.dc.Image, "accepted": true,
-		"note": "Accepted for this repository and this digest only; a changed image asks again."})
+	cliTwinOK(w, map[string]any{
+		"repo": p.repo, "image": p.dc.Image, "accepted": true,
+		"note": "Accepted for this repository and this digest only; a changed image asks again.",
+	})
 }
 
 // ociDevcontainerRevokeBody is `devcontainer revoke --repo R`.
@@ -200,8 +202,10 @@ func (env cliTwinEnv) ociForgetEngineHandler(w http.ResponseWriter, r *http.Requ
 		cliTwinError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	cliTwinOK(w, map[string]any{"socket": got, "forgotten": true,
-		"note": "the next probe records the daemon it finds there"})
+	cliTwinOK(w, map[string]any{
+		"socket": got, "forgotten": true,
+		"note": "the next probe records the daemon it finds there",
+	})
 }
 
 func (env cliTwinEnv) ociImagePruneHandler(w http.ResponseWriter, r *http.Request) {

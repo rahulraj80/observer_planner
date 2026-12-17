@@ -73,9 +73,9 @@ var cloudEgressLanes = []cloudEgressLane{
 	},
 	{
 		ID: "cloud.centralbilling", Pkg: "internal/cloudserver/centralbilling", Kind: egressRemote,
-		Reaches:  "SandHold's billing service client API at SBCI_CENTRAL_BILLING_URL (signed requests; answers verified against the service's entitlement key)",
-		Triggers: []cloudEgressTrigger{cloudTrigOperator},
-		Gate:     "SBCI_CENTRAL_BILLING_URL (unset: off); only `observer-cloud central-billing check` calls it in this fork",
+		Reaches:  "SandHold's billing service client API at SBCI_CENTRAL_BILLING_URL (requests signed with the app's Ed25519 key; entitlements verified against the service's public key): the sign-up record a new account's first sign-in queues, and `observer-cloud central-billing check`",
+		Triggers: []cloudEgressTrigger{cloudTrigSignIn, cloudTrigOperator},
+		Gate:     "SBCI_CENTRAL_BILLING_URL (unset: off, the default); a sign-up send runs in the background and never blocks or fails a sign-in",
 	},
 	{
 		ID: "cloud.anthropic", Pkg: "internal/cloudserver/anthropic", Kind: egressRemote,
@@ -143,6 +143,7 @@ var cloudEgressLanes = []cloudEgressLane{
 	// --- listen-only: serves, never dials ----------------------------------
 	{ID: "cloud.oidchttp", Pkg: "internal/cloudserver/oidcissuer/oidchttp", Kind: egressListen, Reaches: "the platform OIDC issuer's /oauth2 routes"},
 	{ID: "cloud.webcloud", Pkg: "webcloud", Kind: egressListen, Reaches: "the embedded portal single-page app"},
+	{ID: "cloud.telemetryweb", Pkg: "internal/cloudserver/telemetryweb", Kind: egressListen, Reaches: "the embedded /me/telemetry/ and /machines/ pages of the usage-telemetry lane (served by serve on the API host; 404 unless SBCI_TELEMETRY_LANE=1)"},
 	{ID: "cloud.metricshttp", Pkg: "internal/cloudserver/cloudmetricshttp", Kind: egressListen, Reaches: "the optional Prometheus /metrics listener of serve and worker (SBCI_METRICS_LISTEN; empty, the default, opens nothing; its own socket, never the public mux; tests/invariant/cloud_metrics_listener_test.go)"},
 
 	// --- address-only: types and parsing, no connection --------------------
@@ -258,7 +259,14 @@ func TestCloudServerEgressLanesDeclared(t *testing.T) {
 
 func TestCloudServerEgressLanesNotStale(t *testing.T) {
 	toolchainTest(t)
+	root := repoRoot(t)
 	for _, l := range cloudEgressLanes {
+		if inPublicTree(root) && !dirExists(root, l.Pkg) {
+			// The public tree strips the package (release.sh
+			// PRIVATE_ONLY_PATHS: the central billing client, PUB-3); the
+			// private tree, whose closure links it, checks the row.
+			continue
+		}
 		var present, networked bool
 		for _, goos := range egressGOOS {
 			info, ok := cloudServerClosure(t, goos)[l.Pkg]

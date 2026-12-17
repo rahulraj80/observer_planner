@@ -79,3 +79,26 @@ func TestCodeShapedAssignmentRules(t *testing.T) {
 		}
 	}
 }
+
+func TestShellOrPlaceholderAssignment(t *testing.T) {
+	cases := []struct {
+		name  string
+		line  string
+		path  string
+		block bool
+	}{
+		{"shell self-env var", "CLIENT_" + strings.ToUpper("sec"+"ret") + `="$CLIENT_` + strings.ToUpper("sec"+"ret") + `"`, "tools/arm_viewer_sso.sh", false},
+		{"shell braced var", "API_" + strings.ToUpper("sec"+"ret") + `="${API_` + strings.ToUpper("sec"+"ret") + `}"`, "tools/run.sh", false},
+		{"printf format query", `printf 'client_id=%s&client_` + "sec" + "ret" + `=%s&code=dummy' "$ID" "$SEC"`, "tools/arm_viewer_sso.sh", false},
+		{"real quoted secret in sh", "CLIENT_" + strings.ToUpper("sec"+"ret") + `="ghp_realSecretValue1234567890"`, "tools/arm_viewer_sso.sh", true},
+		{"real bare secret in sh", "CLIENT_" + strings.ToUpper("sec"+"ret") + "=myRealSecretValue123456", "tools/arm_viewer_sso.sh", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := ScanHook(tc.line, tc.path)
+			if got := res.Status == StatusHits; got != tc.block {
+				t.Fatalf("blocking=%v, want %v (status %s, hits %+v)", got, tc.block, res.Status, res.Hits)
+			}
+		})
+	}
+}

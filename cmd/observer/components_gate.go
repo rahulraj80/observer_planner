@@ -40,6 +40,12 @@ var daemonLoopComponents = map[string][]string{
 	"retention":        nil,
 	"wal-watchdog":     nil,
 	"temp-watchdog":    nil,
+	// Core: the probe that notices the database or its directory vanishing
+	// under the daemon (storehealth_wire.go). It serves every component
+	// that stores anything, and runs on an AI-Apps-only machine too.
+	"store-health":   nil,
+	"footprint":      nil,
+	"protect-backup": nil,
 	// T-849: periodic hook re-registration + the managed-integrity report on
 	// the policy-state heartbeat. Core: it gates itself on integration.hooks
 	// (autoRegisterHooks) and on a managed enrolment.

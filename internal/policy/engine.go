@@ -187,6 +187,13 @@ type Config struct {
 	// internal/integration, their one owner; nil leaves the row to
 	// `observer launch` alone, since this package never enumerates tools.
 	LaunchVerbs []string
+	// LaunchVerbAliases maps each alias in LaunchVerbs to its verb
+	// (`agy` to `antigravity-cli`), so an alias reads its verb's flags
+	// and main's sandboxed launch is read only after a verb's own name.
+	// The guard layer injects it from internal/integration
+	// (LaunchSpec.Aliases), its one owner (round 9 N2); nil reads every
+	// verb as its own.
+	LaunchVerbAliases map[string]string
 	// ProtectedPathClasses are the R-166 path classes an agent may not
 	// write ([guard.boundary].protected_path_classes; ProtectedPathClasses
 	// lists the vocabulary). Empty, the default, leaves R-166 inert.
@@ -301,6 +308,54 @@ type Config struct {
 	// this package imports zero observer packages). Nil leaves the
 	// R-172 shell row inert — the engine still constructs.
 	SecretDetect func(s string) []string
+	// ManagedNode reports whether an organization manages this node (a
+	// managed enrolment, whose organization's enforcement the guard
+	// carries). The R-165 rows that take the node out of its organization
+	// (`observer unenroll`, `disconnect` and the dashboard's leave routes;
+	// v1.49.2 lead ruling) apply only where it reports true. Like
+	// BudgetRequired it is a plain injected fact: the boundary (the guard's
+	// tenancy seam) resolves it, and answers true for a process that cannot
+	// resolve its tenancy. It is asked only once a line is one of those
+	// verbs or routes. Nil reports true: an engine the boundary told nothing
+	// reads the node as managed, so the leave rows fail closed (v1.49.2
+	// lane GUARD round 3, review N3); an individual node's boundary answers
+	// false.
+	ManagedNode func() bool
+	// NodePorts returns the TCP ports this node's own dashboard and proxy
+	// listen on. R-165 reads a loopback write whose path the shell expands
+	// (`curl -X POST "http://localhost:8081/api/guard/$P"`) as a guard grant
+	// route only when it goes to one of them, so the same line to a
+	// developer's own server on another port is an ordinary call (v1.49.2
+	// lane GUARD round 5, review R4-S2, lead ruling). Like ManagedNode it is
+	// an injected fact the boundary resolves (the configured dashboard and
+	// proxy ports and every dashboard address recorded beside the node
+	// database), and it is asked only once a line is such a write. Nil, or
+	// an empty answer, reads the shipped defaults (8081 and 8820).
+	NodePorts func() []int
+}
+
+// defaultNodePorts are the ports `observer start` serves on unless its
+// configuration says otherwise: the dashboard (127.0.0.1:8081) and the
+// proxy (127.0.0.1:8820). An engine whose boundary does not say which
+// ports the node uses (Config.NodePorts) reads these.
+var defaultNodePorts = []int{8081, 8820}
+
+// managedNode reports Config.ManagedNode's answer (true when unset: fail
+// closed, review N3).
+func (c *Config) managedNode() bool {
+	return c == nil || c.ManagedNode == nil || c.ManagedNode()
+}
+
+// nodePorts reports Config.NodePorts' answer, defaultNodePorts when it is
+// unset or says none.
+func (c *Config) nodePorts() []int {
+	if c == nil || c.NodePorts == nil {
+		return defaultNodePorts
+	}
+	if p := c.NodePorts(); len(p) > 0 {
+		return p
+	}
+	return defaultNodePorts
 }
 
 // DefaultAllowPaths returns the default outside-project allowlist:
@@ -495,6 +550,8 @@ var integrityFollowers = []struct {
 	{"R-161", "the agent could edit the in-repo project guard file"},
 	{"R-162", "the agent could turn the coding agent's hooks off, so nothing is judged"},
 	{"R-165", "the agent could remove the recipe, apply level none, disable the guard or grant itself the exception"},
+	{"R-115", "R-165's staff console rows until U149b: the agent could sign in to the staff console as the person"},
+	{"R-116", "R-165's org console rows until U149b: the agent could sign in to the org console as the member"},
 	{"R-167", "the agent could widen its own sandbox egress"},
 }
 
@@ -681,9 +738,13 @@ func (e *Engine) BudgetRuleProtected(ruleID string) bool {
 const SourceOrgBudget = "org_budget"
 
 // IsIntegrityRuleID reports whether id names one of the guard's own
-// INTEGRITY rules: R-160, R-161, R-162, R-165, R-167 and R-168. It is a small,
-// closed set:
+// INTEGRITY rules: R-115, R-116, R-160, R-161, R-162, R-165, R-167 and R-168.
+// It is a small, closed set:
 //
+//   - R-115 and R-116 (U149b) deny an agent signing in to the staff console
+//     and the org console as the person, and the stored console sessions.
+//     Their rows were R-165's until they took ids of their own (one id's
+//     rows live in one file), and they keep R-165's floor.
 //   - R-160 denies an agent modifying observer/guard/hook configuration,
 //     which INCLUDES the ~/.observer trusted per-project policy dir. It is
 //     the guard's own tamper-evidence, and the entire trusted-layer trust
@@ -722,11 +783,11 @@ const SourceOrgBudget = "org_budget"
 // enforce this floor at every below-org layer by ID without importing the
 // rule rows. Widening this set is a deliberate edit, never an accident.
 func IsIntegrityRuleID(id string) bool {
-	return id == "R-160" || id == "R-161" || id == "R-162" || id == "R-165" || id == "R-167" || id == "R-168" // R-168 is agentLaunchRuleID, written as a literal so the web2 mirror test reads it
+	return id == "R-115" || id == "R-116" || id == "R-160" || id == "R-161" || id == "R-162" || id == "R-165" || id == "R-167" || id == "R-168" // R-168 is agentLaunchRuleID, written as a literal so the web2 mirror test reads it
 }
 
 // protectedIntegrityRule reports whether THIS ROW is an integrity rule
-// (R-160/R-161/R-162/R-165/R-167/R-168). It is the row-taking companion to IsIntegrityRuleID
+// (R-115/R-116/R-160/R-161/R-162/R-165/R-167/R-168). It is the row-taking companion to IsIntegrityRuleID
 // used by New's disable filter and override loop as a hard backstop: a
 // below-org layer may never disable or weaken these, mirroring protectedBudgetRule
 // but with no runtime provenance — the protection is intrinsic to the ID.
@@ -973,11 +1034,11 @@ func (e *Engine) buildContext(ev *Event) *MatchContext {
 		if len(ev.Args) > 0 {
 			ctx.Cmds = ParseArgv(ev.Args, ev.Dialect)
 		} else {
-			ctx.Cmds = ParseCommand(ev.Target, ev.Dialect)
+			ctx.Cmds = parseForRules(ev.Target, ev.Dialect)
 			if alt := ev.AltDialect; alt != "" && normDialect(alt) != normDialect(ev.Dialect) {
 				// A second reading only ADDS units: every rule sees what
 				// the command means under either shell.
-				altCmds := ParseCommand(ev.Target, alt)
+				altCmds := parseForRules(ev.Target, alt)
 				for i := range altCmds {
 					altCmds[i].altReading = true
 				}

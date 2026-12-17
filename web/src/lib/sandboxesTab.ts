@@ -1,37 +1,16 @@
 // sandboxesTab.ts - the pure half of the Terminals > Sandboxes tab
-// (components/SandboxesTab.tsx): its place in the Terminals tab strip, and
-// the words it shows. No React, no imports, so sandboxesTab.test.ts runs
-// under plain `node --test`.
+// (components/SandboxesTab.tsx): the words it shows. No React, no imports,
+// so sandboxesTab.test.ts runs under plain `node --test`.
 //
-// The tab is the observer_planner fork's own. Like the fork's own nav pages
-// (internal/policyfam/nodegov/vocab_source_test.go forkOnlySectionIDs) it is
-// deliberately NOT in nodePageTabs.ts: a tab there joins the org-governance
-// vocabulary (navtabs_gen.go) and would bump CurrentVocabLevel, a contract
-// with the enterprise org server. Its data routes sit under the governed
-// Terminals section, so hiding Terminals still withholds them.
+// The tab is a governed page tab (nodePageTabs.ts TERMINALS_TABS,
+// vocabulary level 15), so an organization can hide it; its routes are
+// registered with it.
 //
-// One vocabulary on every screen (SandHold's): isolation is Shared,
-// Shielded, Sealed or Vault; network is None, Limited or Open.
-
-/** The fork's tabs on the Terminals page, inserted after Workspace. */
-export const TERMINALS_FORK_TABS = {
-  ids: ["sandboxes"] as const,
-  labels: { sandboxes: "Sandboxes" } as Record<"sandboxes", string>,
-};
-export type TerminalsForkTab = (typeof TERMINALS_FORK_TABS.ids)[number];
-
-/** withForkTabs puts the fork's tabs after the first (default) tab. */
-export function withForkTabs<T extends string>(ids: readonly T[]): (T | TerminalsForkTab)[] {
-  if (ids.length === 0) return [...TERMINALS_FORK_TABS.ids];
-  return [ids[0], ...TERMINALS_FORK_TABS.ids, ...ids.slice(1)];
-}
-
-/** forkTabCrumb is the breadcrumb's tab segment for a fork tab, else null. */
-export function forkTabCrumb(pathname: string, search: string): string | null {
-  if (pathname !== "/terminals") return null;
-  const v = new URLSearchParams(search).get("tab");
-  return v === "sandboxes" ? TERMINALS_FORK_TABS.labels.sandboxes : null;
-}
+// Two vocabularies, each where it belongs: a SandHold node's targets and
+// runs read in SandHold's tiers (Shared, Shielded, Sealed, Vault); this
+// machine's backends and runs read in Observer's own class words (Process
+// sandbox, Container, User-space kernel, Virtual machine). Network is
+// None, Limited or Open everywhere.
 
 // Observer's isolation class -> SandHold's tier (internal/sandboxremote/
 // sandhold/vocab.go classTier).
@@ -45,6 +24,28 @@ const CLASS_TIER: Record<string, string> = {
 /** tierForClass is an isolation class in SandHold's words ("" for none). */
 export function tierForClass(cls: string | undefined): string {
   return (cls && CLASS_TIER[cls]) || "";
+}
+
+// Observer's own words for an isolation class (lib/sandboxIsolation
+// CLASS_LABELS, capitalised for a chip), for this machine's backends.
+const CLASS_WORDS: Record<string, string> = {
+  process: "Process sandbox",
+  container: "Container",
+  userspace_kernel: "User-space kernel",
+  hw_vm: "Virtual machine",
+};
+
+/** classWord is an isolation class in Observer's words ("" for none). */
+export function classWord(cls: string | undefined): string {
+  return (cls && CLASS_WORDS[cls]) || "";
+}
+
+/**
+ * isolationWord is a class in the words of where it runs: SandHold's tier
+ * on a SandHold node, Observer's class word on this machine.
+ */
+export function isolationWord(cls: string | undefined, onSandHold: boolean): string {
+  return onSandHold ? tierForClass(cls) : classWord(cls);
 }
 
 /** tierTitle capitalises a node tier word ("shielded" -> "Shielded"). */
@@ -72,53 +73,18 @@ export function networkWord(n: string): string {
   return tierTitle(n);
 }
 
-// A node's network words as people read them: a Limited network reaches
-// only the hosts on the box's allow list.
-const NODE_NETWORK: Record<string, string> = {
-  none: "None",
-  limited: "Allow list (limited)",
-  open: "Open",
-};
-
-/** nodeNetworkLabel is a node network word as people read it. */
-export function nodeNetworkLabel(n: string | undefined): string {
-  if (!n) return "";
-  return NODE_NETWORK[n.toLowerCase()] ?? tierTitle(n);
-}
-
-/**
- * BoxWords is what the node said it made for a run's box, in its own words
- * (dashapi.BoxWords): isolation shared, shielded, sealed or vault; network
- * none, limited or open; the target it runs on. pending: the node decides
- * the isolation and has not said yet.
- */
-export type BoxWords = { isolation?: string; network?: string; runs_on?: string; pending?: boolean };
-
 /**
  * runIsolationWords is a run's isolation and network for the page: the
- * node's own answer when its backend reports one (the recorded class and
- * tier of such a run are the row's floor and the launch's tier, not what
- * the box got), else the recorded class and tier in SandHold's words.
+ * recorded class (SandHold's tier for a run on a SandHold node, Observer's
+ * class word for a run on this machine) and network tier.
  */
-export function runIsolationWords(r: {
-  isolation_class: string;
-  egress_tier?: string;
-  node?: BoxWords;
-}): { isolation: string; network: string; title: string } {
-  const n = r.node;
-  if (n) {
-    if (n.isolation) {
-      return {
-        isolation: tierTitle(n.isolation),
-        network: nodeNetworkLabel(n.network),
-        title: n.runs_on ? `What the node made: runs on ${n.runs_on}` : "What the node made",
-      };
-    }
-    const why = n.pending ? "waiting for the node" : "not reported by the node";
-    return { isolation: why, network: "", title: "The node decides this run's isolation" };
-  }
+export function runIsolationWords(r: { isolation_class: string; egress_tier?: string; backend?: string }): {
+  isolation: string;
+  network: string;
+  title: string;
+} {
   return {
-    isolation: tierForClass(r.isolation_class) || r.isolation_class,
+    isolation: isolationWord(r.isolation_class, r.backend === "sandhold") || r.isolation_class,
     network: networkForEgress(r.egress_tier),
     title: `Observer class: ${r.isolation_class}`,
   };
@@ -149,8 +115,6 @@ export type SandboxRun = {
   isolation_class: string;
   egress_tier?: string;
   capture_level?: string;
-  /** What the node said it made (absent for a backend that reports none). */
-  node?: BoxWords;
   refused?: number;
   refused_may_be_more?: boolean;
 };
@@ -193,7 +157,10 @@ export function adviseReady(a: AdviseAnswers): boolean {
  * adviseBody is the POST body: the reach choices are package sources by id
  * (the node opens their hosts), extra hosts typed by the person are hosts.
  */
-export function adviseBody(a: AdviseAnswers, extraHosts: string): {
+export function adviseBody(
+  a: AdviseAnswers,
+  extraHosts: string,
+): {
   runs: string;
   trust: string;
   reach: { packages: string[]; hosts: string[] };
@@ -222,20 +189,23 @@ export function nodeError(body: string): { error: string; fix?: string } {
 export const VERDICT_UNSUPPORTED_PLATFORM = "unsupported_platform";
 
 /**
- * placesGroups splits this machine's backends for the Places column
- * (demo screenshots 2026-11-12: on Linux ten rows that cannot run here
- * pushed the advisor below the fold): `here` are the rows that run or can
- * be turned on here, `needsModule` those that wait for a module, `other`
- * those that do not run on this platform at all (folded under "Other
- * platforms"). A row is judged by the verdict it would get once enabled,
- * so a row that is both off and for another platform is "other".
+ * placesGroups splits this machine's backends for the Places column: `here`
+ * are the rows that run or can be turned on here, `needsModule` those that
+ * wait for a module, `other` those that do not run on this platform at all
+ * (folded under "Other platforms"). A row is judged by the verdict it would
+ * get once enabled, so a row that is both off and for another platform is
+ * "other".
  */
-export function placesGroups<
-  T extends { verdict?: string; when_enabled_verdict?: string; available?: boolean },
->(rows: T[], stateOf: (b: T) => string): { here: T[]; needsModule: T[]; other: T[] } {
+export function placesGroups<T extends { verdict?: string; when_enabled_verdict?: string; available?: boolean }>(
+  rows: T[],
+  stateOf: (b: T) => string,
+): { here: T[]; needsModule: T[]; other: T[] } {
   const out = { here: [] as T[], needsModule: [] as T[], other: [] as T[] };
   for (const b of rows) {
-    if (!b.available && (b.verdict === VERDICT_UNSUPPORTED_PLATFORM || b.when_enabled_verdict === VERDICT_UNSUPPORTED_PLATFORM)) {
+    if (
+      !b.available &&
+      (b.verdict === VERDICT_UNSUPPORTED_PLATFORM || b.when_enabled_verdict === VERDICT_UNSUPPORTED_PLATFORM)
+    ) {
       out.other.push(b);
     } else if (stateOf(b) === "needs_module") {
       out.needsModule.push(b);
@@ -247,12 +217,10 @@ export function placesGroups<
 }
 
 /**
- * The Sandboxes panel's plan box reads the node again on its own (the
- * onboarding demo of 2026-11-13 found it stale until Refresh was pressed):
- * when the panel is shown or the window regains focus, every
- * PLAN_REFRESH_MS while it stays visible, and after a launch the node
- * refused. PLAN_MIN_GAP_MS keeps focus and visibility, which fire
- * together, to one call.
+ * The plan box reads the node again on its own: when the panel is shown or
+ * the window regains focus, every PLAN_REFRESH_MS while it stays visible,
+ * and after a launch the node refused. PLAN_MIN_GAP_MS keeps focus and
+ * visibility, which fire together, to one call.
  */
 export const PLAN_REFRESH_MS = 5 * 60_000;
 export const PLAN_MIN_GAP_MS = 15_000;
@@ -264,9 +232,9 @@ export function planRefreshDue(lastMs: number, nowMs: number, visible: boolean):
 
 /**
  * planRefusedSince says whether a SandHold launch was refused after the
- * plan was last read (a card needed, the Starter credit ended, a refused
- * create of any kind): the node's answer may have changed the plan.
- * Without a time the plan was read, any refused launch counts.
+ * plan was last read: the node's answer may have changed the plan (the
+ * usage credit used up, say). Without a time the plan was read, any
+ * refused launch counts.
  */
 export function planRefusedSince(runs: SandboxRun[], checkedAt?: string): boolean {
   const since = checkedAt ? Date.parse(checkedAt) : NaN;
@@ -275,4 +243,116 @@ export function planRefusedSince(runs: SandboxRun[], checkedAt?: string): boolea
     const at = Date.parse(r.ended_at ?? r.launched_at);
     return Number.isNaN(since) || Number.isNaN(at) || at > since;
   });
+}
+
+/** The query an automatic plan read carries (the daemon's `?auto=1`). */
+export const PLAN_AUTO_QUERY = { auto: "1" } as const;
+
+/**
+ * PLAN_AUTO_OFF is the daemon's refusal code of an automatic plan read for
+ * an org connection: its SandHold use is the organization's, so nothing
+ * reads its plan on a timer (the daemon refuses it before building any
+ * credential, so no token is exchanged).
+ */
+export const PLAN_AUTO_OFF = "plan_auto_off";
+
+/**
+ * planAutoOn says whether the plan box reads the node on its own: only for
+ * a connection that is not the organization's, once the person turned it
+ * on by reading the plan (a plan is on record), with the page's confirm
+ * token, and not after an automatic read was stopped.
+ */
+export function planAutoOn(i: { connected: boolean; via?: string; hasPlan: boolean; token: string; stopped: boolean }): boolean {
+  return i.connected && i.via !== "org" && i.hasPlan && i.token !== "" && !i.stopped;
+}
+
+/**
+ * planAutoStops says whether an automatic read's answer stops the reads:
+ * the daemon refused it as an org connection's (PLAN_AUTO_OFF), or the
+ * plan it read is an org connection's. Either means the connection changed
+ * under the open tab (a terminal ran `connect --org`).
+ */
+export function planAutoStops(a: { code?: unknown; plan?: { org?: boolean } | null }): boolean {
+  return a.code === PLAN_AUTO_OFF || !!a.plan?.org;
+}
+
+/**
+ * planAutoResets says whether a place the tab read again turns the
+ * automatic reads back on after a stop: it is a connection that is not the
+ * organization's (the person reconnected with a key in the same open tab,
+ * or SANDHOLD_API_KEY is set), so a stop an org connection caused no longer
+ * holds. An org place, a place with a problem, no connection or no place yet
+ * (a reload in flight) keeps the stop until Refresh.
+ */
+export function planAutoResets(place?: { connected?: boolean; via?: string; problem?: string } | null): boolean {
+  return !!place && !!place.connected && !place.problem && place.via !== "org";
+}
+
+/** planAutoRefusal reads an automatic read's error body ({} when it is not JSON). */
+export function planAutoRefusal(body: string): { code?: unknown; plan?: { org?: boolean } | null } {
+  try {
+    const v = JSON.parse(body) as unknown;
+    return v && typeof v === "object" ? (v as { code?: unknown }) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The Sandboxes tab's shape on this machine, from whether the build
+ * compiled the tab (web/compgen SANDBOXES_TAB) and the terminals.sandbox
+ * component's state (GET /api/components/state):
+ *   - hidden: the tab leaves the strip (no sandbox module in this build);
+ *   - off / blocked: the tab shows one notice saying how to turn the
+ *     module on (or why it cannot be), and reads nothing else;
+ *   - pending: the state is still being read; the tab shows nothing yet;
+ *   - unread: the state could not be read; the tab fails open (its reads
+ *     run) and says so;
+ *   - on: the tab's reads run.
+ */
+export type SandboxesTabShape = "hidden" | "off" | "blocked" | "pending" | "unread" | "on";
+
+/** The component the tab belongs to. */
+export const SANDBOXES_TAB_COMPONENT = "terminals.sandbox";
+
+type ShapeInput = {
+  compiledIn: boolean;
+  /** The component's state, or undefined when the view has no row. */
+  state: string | undefined;
+  /** The component state was read (a view is in hand). */
+  known: boolean;
+  /** The component state read failed. */
+  failed: boolean;
+};
+
+// SANDBOXES_TAB_SHAPE_RULES, top to bottom; the first that matches wins.
+// A failed read fails open to the tab as it was (the convention of
+// lib/componentState) and says so ("unread"); a view with no row for the
+// component (an older daemon) is the tab as it was.
+const SANDBOXES_TAB_SHAPE_RULES: ReadonlyArray<{ when: (i: ShapeInput) => boolean; shape: SandboxesTabShape }> = [
+  { when: (i) => !i.compiledIn, shape: "hidden" },
+  { when: (i) => i.known && i.state === "absent", shape: "hidden" },
+  { when: (i) => i.known && i.state === "blocked", shape: "blocked" },
+  { when: (i) => i.known && i.state === "available", shape: "off" },
+  { when: (i) => !i.known && !i.failed, shape: "pending" },
+  { when: (i) => !i.known && i.failed, shape: "unread" },
+];
+
+/** sandboxesTabShape walks SANDBOXES_TAB_SHAPE_RULES. */
+export function sandboxesTabShape(i: ShapeInput): SandboxesTabShape {
+  for (const r of SANDBOXES_TAB_SHAPE_RULES) if (r.when(i)) return r.shape;
+  return "on";
+}
+
+/**
+ * withoutHiddenSandboxesTab drops the Sandboxes tab from a page's tab ids
+ * when its shape is hidden, so the strip and the ?tab= parser never offer
+ * it (the default tab is ids[0], never this one).
+ */
+export function withoutHiddenSandboxesTab<T extends string>(
+  tabs: { ids: readonly T[]; labels: Readonly<Record<T, string>> },
+  shape: SandboxesTabShape,
+): { ids: readonly T[]; labels: Readonly<Record<T, string>> } {
+  if (shape !== "hidden" || !tabs.ids.includes("sandboxes" as T)) return tabs;
+  return { ids: tabs.ids.filter((id) => id !== "sandboxes"), labels: tabs.labels };
 }

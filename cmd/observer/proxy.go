@@ -202,8 +202,8 @@ func buildProxy(ctx context.Context, configPath, recipeName string, portOverride
 	if err != nil {
 		return proxyWiring{}, fmt.Errorf("load config: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(cfg.Observer.DBPath), 0o755); err != nil {
-		return proxyWiring{}, fmt.Errorf("ensure db dir: %w", err)
+	if err := ensureDBDir(cfg.Observer.DBPath); err != nil {
+		return proxyWiring{}, err
 	}
 	// No integrity probe here: this is a long-running daemon open. The multi-GB
 	// PRAGMA quick_check is deferred off the readiness path and run once via
@@ -271,9 +271,12 @@ func buildProxy(ctx context.Context, configPath, recipeName string, portOverride
 		// (proxylane.go), so a launcher's lane resolves on a fresh install.
 		AgentUpstreams: effectiveAgentUpstreams(cfg),
 		// The keyless OpenCode Zen pass-through (internal/zenpass): on
-		// while the Zen lane is configured (the default), so the keyed and
-		// the free route come and go together.
-		ZenPassThrough:   effectiveAgentUpstreams(cfg)[config.OpenCodeZenLane] != "",
+		// while the Zen lane is configured and [proxy] zen_pass_through is
+		// on (both the default; opencode_zen.go).
+		ZenPassThrough: zenPassThroughOn(cfg),
+		// A managed node whose organization enforces egress or admission
+		// refuses every tunnel (ZEN-3), read per tunnel from this store.
+		ZenPassRefusal:   zenPassGovernedRefusal(s),
 		AutoDefaultLane:  cfg.Proxy.AutoDefaultLane,
 		ForceChatGPTHTTP: cfg.Proxy.ForceChatGPTHTTP,
 		PrewarmTargets:   cfg.Proxy.PrewarmTargets,

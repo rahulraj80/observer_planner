@@ -67,7 +67,13 @@ func TestRemedyDocsAnchorsResolve(t *testing.T) {
 	for _, g := range genericPrereqs {
 		all = append(all, g)
 	}
+	// docs/ is private-only apart from a few customer docs that
+	// scripts/release.sh re-stages, so on the public tree a remedy whose doc
+	// is not shipped there has nothing to resolve against and is passed
+	// over; every doc that is present is still checked.
+	public := publictree.In(publictree.RepoRoot(t))
 	cache := map[string]map[string]bool{}
+	checked, absent := 0, map[string]bool{}
 	for _, p := range all {
 		for _, r := range p.Remedies {
 			if r.Docs == "" {
@@ -78,13 +84,24 @@ func TestRemedyDocsAnchorsResolve(t *testing.T) {
 				t.Errorf("%s: docs %q has no anchor", p.ID, r.Docs)
 				continue
 			}
+			if public && absent[file] {
+				continue
+			}
 			if cache[file] == nil {
+				if _, err := os.Stat(filepath.Join("..", "..", "docs", file)); public && err != nil {
+					absent[file] = true
+					continue
+				}
 				cache[file] = docAnchors(t, file)
 			}
+			checked++
 			if !cache[file][anchor] {
 				t.Errorf("%s: docs anchor %q is not a heading of docs/%s", p.ID, anchor, file)
 			}
 		}
+	}
+	if checked == 0 && len(absent) > 0 {
+		t.Skipf("public tree: no remedy doc is shipped (docs/ is private-only apart from the re-staged customer docs)")
 	}
 }
 

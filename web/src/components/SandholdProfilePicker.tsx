@@ -1,11 +1,12 @@
 // SandholdProfilePicker.tsx is the New Terminal dialog's profile picker for
 // a SandHold launch (SandHold decision 2026-12-01). It lists the connected
 // node's profiles through the daemon and starts on the configured default
-// ([terminal.sandbox.hosted.sandhold].template) while the node still has
+// ([terminal.sandbox.sandhold].template) while the node still has
 // it. The choice goes with this launch only, as sandbox_profile; the daemon
 // starts the box from it and refuses (and deletes) a box the node says got
 // less than the profile asks. Choosing a profile is open to agents; making
-// or changing one happens in Terminals > Sandboxes > Profiles.
+// or changing one happens on the SandHold card (Terminals > Settings >
+// Sandboxes), in its Profiles section.
 
 import { useEffect, useState } from "react";
 import { fetchJSON, localConfirmHeaders } from "@/lib/api";
@@ -46,7 +47,9 @@ export function SandholdProfilePicker({ value, onChange }: { value: string | nul
         disabled={!reply}
         onChange={(e) => onChange(e.target.value)}
       >
-        <option value="">No profile: the account&apos;s isolation and network</option>
+        {/* Nothing sent: the daemon keeps the configured default, so the
+            empty choice says so when one is set. */}
+        <option value="">{reply?.default ? `This machine's default (${reply.default})` : "No profile: the account's isolation and network"}</option>
         {(reply?.profiles ?? []).map((p) => (
           <option key={p.name} value={p.name}>
             {p.name}
@@ -60,7 +63,7 @@ export function SandholdProfilePicker({ value, onChange }: { value: string | nul
           ? `The profiles could not be read: ${err}`
           : chosen
             ? `${setupWords(chosen.setup)}. The agent and the project folder are this launch's own.`
-            : "Make and change profiles in Terminals > Sandboxes > Profiles."}
+            : "Make and change profiles on the SandHold card in Terminals > Settings > Sandboxes."}
       </p>
     </div>
   );

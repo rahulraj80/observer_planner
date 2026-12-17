@@ -126,6 +126,27 @@ func Transition(ctx context.Context, conn *sql.Conn, t forktrack.Transition, isF
 	return nil
 }
 
+// UpstreamRan probes each of steps on a SQLite store and reports the numbers
+// whose object exists: upstream ran its own step there
+// (forktrack.UpstreamStep).
+func UpstreamRan(ctx context.Context, q Queryer, steps []forktrack.UpstreamStep) (map[int]bool, error) {
+	out := map[int]bool{}
+	for _, st := range steps {
+		query, args := `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, []any{st.Table}
+		if st.Column != "" {
+			query, args = `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, []any{st.Table, st.Column}
+		}
+		n, err := count(ctx, q, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("sqlitetrack.UpstreamRan: probe upstream %d: %w", st.Number, err)
+		}
+		if n > 0 {
+			out[st.Number] = true
+		}
+	}
+	return out, nil
+}
+
 // Apply runs every step of track without a record, ascending, through exec
 // (the runner's own statement executor, so a declared tolerance is honoured
 // as in upstream's lineage), and records each as applied. A nil track runs
@@ -175,4 +196,20 @@ func upsert(ctx context.Context, conn *sql.Conn, key, value string) error {
 		`INSERT INTO schema_meta(key, value) VALUES (?, ?)
 		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, value)
 	return err
+}
+
+// count runs a single-row COUNT query through q.
+func count(ctx context.Context, q Queryer, query string, args ...any) (int, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var n int
+	if rows.Next() {
+		if err := rows.Scan(&n); err != nil {
+			return 0, err
+		}
+	}
+	return n, rows.Err()
 }

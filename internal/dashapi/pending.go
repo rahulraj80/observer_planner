@@ -61,6 +61,15 @@ type PendingLaunch struct {
 	ParentSessionID string    `json:"parent_session_id,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
 	ExpiresAt       time.Time `json:"expires_at"`
+	// Kind, KindLabel and Subject place the hold for the person's
+	// exceptions (internal/approvals): the route it was asked on, its words,
+	// and what inside it the request is bound to.
+	Kind      string `json:"kind,omitempty"`
+	KindLabel string `json:"kind_label,omitempty"`
+	Subject   string `json:"subject,omitempty"`
+	// TTL, when set, is how long the hold waits (the store bounds it); zero
+	// is the store's default. Not sent: ExpiresAt says it.
+	TTL time.Duration `json:"-"`
 }
 
 // PendingLaunchDetail is one bound field of a held launch.

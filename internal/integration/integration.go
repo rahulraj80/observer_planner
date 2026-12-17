@@ -2686,7 +2686,7 @@ var registry = map[string]Capability{
 		Handoff: HandoffCapability{
 			Transcript: TranscriptPartial,
 			Inject:     []InjectKind{InjectFile, InjectPrompt},
-			Launch:     &LaunchSpec{Subcommand: "antigravity-cli"},
+			Launch:     &LaunchSpec{Subcommand: "antigravity-cli", Aliases: []string{"antigravity", "agy"}},
 			Note:       "CLI (agy) .db readable + -i seed",
 		},
 		// Attach grounded 2026-07-24 (attach-all-launchers); PTY handoff only
@@ -2894,7 +2894,7 @@ var registry = map[string]Capability{
 		Handoff: HandoffCapability{
 			Transcript: TranscriptFull,
 			Inject:     []InjectKind{InjectFile, InjectPrompt},
-			Launch:     &LaunchSpec{Subcommand: "kiro"},
+			Launch:     &LaunchSpec{Subcommand: "kiro", Aliases: []string{"kiro-cli"}},
 			Note:       "chat positional seed verified live; dual-store reader",
 		},
 		// Attach grounded 2026-07-24 (attach-all-launchers); PTY handoff only
@@ -3201,7 +3201,7 @@ var registry = map[string]Capability{
 		Handoff: HandoffCapability{
 			Transcript: TranscriptFull,
 			Inject:     []InjectKind{InjectFile},
-			Launch:     &LaunchSpec{Subcommand: "kimi", Mode: LaunchDocAssisted},
+			Launch:     &LaunchSpec{Subcommand: "kimi", Mode: LaunchDocAssisted, Aliases: []string{"kimi-code"}},
 			Note:       "no seed lane (-p prints+exits; TUI seedless) - doc-assisted launch",
 		},
 		// Attach grounded 2026-07-24 (attach-all-launchers); PTY handoff only
@@ -4494,7 +4494,7 @@ var registry = map[string]Capability{
 			// (`interpreter "seed text"` reaches the TTY gate — "stdin is
 			// not a terminal" — while an unknown token is rejected by clap
 			// with "unexpected argument", so acceptance discriminates).
-			Launch: &LaunchSpec{Subcommand: "open-interpreter", Mode: LaunchSeeded},
+			Launch: &LaunchSpec{Subcommand: "open-interpreter", Mode: LaunchSeeded, Aliases: []string{"interpreter"}},
 		},
 		// Attachable: `observer open-interpreter --attach`.
 		Attach: &AttachSpec{Subcommand: "open-interpreter"},
@@ -4631,7 +4631,7 @@ var registry = map[string]Capability{
 			// `-p, --print [query]` is the headless one-shot ("Run in
 			// non-interactive mode, output response and exit") and is a
 			// declared conflict.
-			Launch: &LaunchSpec{Subcommand: "command-code", Mode: LaunchSeeded},
+			Launch: &LaunchSpec{Subcommand: "command-code", Mode: LaunchSeeded, Aliases: []string{"commandcode"}},
 		},
 		// Attachable: `observer command-code --attach`.
 		Attach: &AttachSpec{Subcommand: "command-code"},
@@ -5230,7 +5230,7 @@ var registry = map[string]Capability{
 		Handoff: HandoffCapability{
 			Transcript: TranscriptFull,
 			Inject:     []InjectKind{InjectFile},
-			Launch:     &LaunchSpec{Subcommand: "pool", Mode: LaunchDocAssisted},
+			Launch:     &LaunchSpec{Subcommand: "pool", Mode: LaunchDocAssisted, Aliases: []string{"poolside"}},
 			Note:       "documented -q seed not live-verified: launch writes the handover doc and opens the pool TUI; standalone-CLI capture is grounded on Linux (~/.local/state/poolside) and the Windows ACP store, not yet on macOS",
 		},
 		Attach: &AttachSpec{Subcommand: "pool"},
@@ -6690,9 +6690,10 @@ var registry = map[string]Capability{
 // RegistryVersion is the version of the adapter capability registry's
 // closed tool vocabulary. It is bumped whenever a tool is ADDED or REMOVED
 // (a change to the set Tools() returns), so a consumer that ships the tool
-// vocabulary on a wire — e.g. the G25 aggregate rail — can stamp which
-// vocabulary it was built against (design §3.2, finding #24). It versions
-// the tool NAME set only, not the content of every capability cell.
+// vocabulary on a wire can stamp which vocabulary it was built against
+// (design §3.2, finding #24). Its first consumer, the G25 aggregate rail,
+// was retired in v1.49.1 (decisions log L-476); nothing reads it today. It
+// versions the tool NAME set only, not the content of every capability cell.
 // Kept honest by TestRegistryVersionMovesWithVocabulary
 // (registry_version_test.go): the test pins (RegistryVersion, len(Tools()))
 // as a golden pair, so adding/removing a tool without bumping this constant

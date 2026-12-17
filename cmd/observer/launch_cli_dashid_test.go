@@ -1,4 +1,4 @@
-//go:build !sbo_omit_terminals
+//go:build !sbo_omit_terminals && !windows
 
 package main
 

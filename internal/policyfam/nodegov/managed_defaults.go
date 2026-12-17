@@ -221,6 +221,7 @@ var ManagedNavDefaults = []ManagedDefault{
 	{ID: "messages", Level: VisibilityVisible, Why: "Conversations between the developer and their organization's admins (D-695). Can never be hidden."},
 	{ID: "requests", Level: VisibilityVisible, Why: "Where the developer asks the organization for an exception and follows the answer (D-089). Can never be hidden."},
 	{ID: "settings", Level: VisibilityVisible, Why: "Carries enrolment and unenrol. Can never be hidden."},
+	{ID: "approvals", Level: VisibilityVisible, Why: "Where the developer approves what Observer holds for a person (approvals plan 4.1). Can never be hidden."},
 }
 
 // ManagedSettingsDefaults is the Settings sub-section half, in Settings order.

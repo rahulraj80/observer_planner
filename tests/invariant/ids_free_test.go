@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/marmutapp/superbased-observer/internal/testsupport/publictree"
 )
 
 // ids_free_test.go is the "new ids are free" check (lane OPTMOD, the joint
@@ -243,7 +245,14 @@ func TestMigrationNumbersAreAllocatedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if lineages < 3 {
+	// The node's, the cold archive's and the hosted cloud service's; the
+	// individual edition's public tree has no hosted cloud service
+	// (scripts/release.sh PLANNER_STRIP_PATHS).
+	want := 3
+	if publictree.In(root) && !publictree.HasAt(root, "internal/cloudserver") {
+		want = 2
+	}
+	if lineages < want {
 		t.Fatalf("found only %d migration lineages; the scan is stale", lineages)
 	}
 }

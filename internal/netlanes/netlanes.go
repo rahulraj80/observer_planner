@@ -81,14 +81,16 @@ var Lanes = []Lane{
 		TurnOff:   "`[security.deps] index_download = false`",
 		EgressIDs: []string{"security.online"},
 	},
+	// Contributed by Rahul Raj (fork merge, v1.49.1): the usage
+	// telemetry rail, on by default at the content-free baseline tier.
 	{
-		ID: "usage-telemetry", Name: "Usage telemetry (this build)",
-		Sends:     "content-free usage events: event names, counts, sizes and timings; no prompt or output text, path, project name or command",
-		To:        "cloud.superbased.app, or the self-hosted reporter set in `[telemetry] endpoint`",
-		When:      "in batches while Observer runs, after a one-time notice",
+		ID: "usage-telemetry", Name: "Usage telemetry",
+		Sends:     "content-free counters (activity, token totals, tool counts, error classes, per prompt the model family, sizes and a label set on this machine); at the default baseline tier no prompt or output text, paths, project names or commands; the Diagnostics (deep) tier, only if you consent to it, may add shortened, scrubbed command lines (this version sends none yet)",
+		To:        "SuperBased Cloud (cloud.superbased.app, or the [telemetry] endpoint you set), or the reporter you registered",
+		When:      "in batches about every 15 minutes while the daemon runs; on by default at the baseline tier on every machine and in every edition, signed in to SuperBased Cloud or not, with a one-time notice that does not hold the first batch back; the enrichment and deep tiers only after you consent",
 		Default:   DefaultOn,
-		TurnOff:   "`observer telemetry consent off`, or OBSERVER_TELEMETRY=off in the daemon's environment",
-		EgressIDs: []string{"telemetry.rail", "cloud.gateway"},
+		TurnOff:   "the switch in Settings, Account, `observer telemetry consent off`, or `OBSERVER_TELEMETRY=off`",
+		EgressIDs: []string{"telemetry.rail"},
 	},
 	{
 		ID: "package-checks", Name: "Online package checks",
@@ -174,7 +176,7 @@ var Lanes = []Lane{
 	{
 		ID: "sandboxes", Name: "Sandboxed and hosted terminals",
 		Sends:     "what you run in the sandbox, to the sandbox you chose",
-		To:        "the sandbox provider you chose (E2B, Modal, Vercel, Docker, Daytona, InstaBox, your team's OpenShell, the SandHold node you connected) or the internet from a local sandbox",
+		To:        "the sandbox provider you chose (E2B, Modal, Vercel, Docker, Daytona, InstaBox, a SandHold node, your team's OpenShell) or the internet from a local sandbox",
 		When:      "you launch a sandboxed terminal",
 		Default:   DefaultWhenYouAct,
 		TurnOff:   "do not launch one",
@@ -278,15 +280,6 @@ var Lanes = []Lane{
 		Default:   DefaultOff,
 		TurnOff:   "`[exporter.otel] enabled = false`",
 		EgressIDs: []string{"otel.export"},
-	},
-	{
-		ID: "aggregate", Name: "Aggregate usage share",
-		Sends:     "a coarse monthly usage total you preview and approve",
-		To:        "the collector you configured",
-		When:      "you turn it on and approve the preview",
-		Default:   DefaultOff,
-		TurnOff:   "`[aggregate_share] enabled = false`",
-		EgressIDs: []string{"aggregate"},
 	},
 	{
 		ID: "mcp-relay", Name: "MCP relay",

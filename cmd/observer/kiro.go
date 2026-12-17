@@ -45,7 +45,7 @@ func newKiroCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:     "kiro [-- kiro-cli-args...]",
-		Aliases: []string{"kiro-cli"},
+		Aliases: launcherAliases("kiro"),
 		Short:   "Launch Kiro CLI (kiro-cli); with --continue-from, seed a handover via kiro-cli chat",
 		Long: "Wraps AWS's Kiro CLI (`kiro-cli`). Kiro talks to SigV4-signed AWS\n" +
 			"endpoints with no base-URL knob, so this launcher is NON-PROXIED -\n" +

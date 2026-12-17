@@ -467,6 +467,11 @@ var railPinSources = []struct {
 		r, ok, err := st.GetOrgDisplayPolicy(ctx)
 		return r.ServerPubkey, ok, err
 	}},
+	// The org SandHold settings rail (this fork, 2026-12-14).
+	{sandholdPolicyRail, func(ctx context.Context, st *store.Store) (string, bool, error) {
+		r, ok, err := st.GetOrgSandholdPolicy(ctx)
+		return r.ServerPubkey, ok, err
+	}},
 	// The access-grant rail (request grants).
 	{accessGrantRail, func(ctx context.Context, st *store.Store) (string, bool, error) {
 		r, ok, err := st.GetAccessGrantState(ctx)

@@ -1,122 +1,225 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Play } from "lucide-react";
-import { Button, Callout, Input, Modal, Select, Skeleton } from "@/components/primitives";
+import { Send } from "lucide-react";
+import { Button, Callout, Input, Modal, Pill, Select, Skeleton } from "@/components/primitives";
 import { TitleWithHelp } from "@/components/HelpInd";
 import { GatedLink } from "@/components/GatedLink";
 import { apiCache, useApi } from "@/lib/useApi";
 import { apiReason, fetchJSON, localConfirmHeaders } from "@/lib/api";
 import { projectLabel, type SecurityProject } from "@/lib/codeSecurity";
-import { ASSESS_LAUNCH_PATH, ASSESS_LIST_PATH, ASSESS_PLAN_PATH, assessDefaultProject, assessRefusalWords, type AssessPlan, type AssessRun } from "@/lib/secAssess";
 import {
+  ASSESS_LAUNCH_PATH,
+  ASSESS_LIST_PATH,
+  ASSESS_REFUSED_ABOVE,
+  assessDefaultProject,
+  assessModeTone,
+  assessRefusalWords,
+  type AssessKind,
+  type AssessPlan,
+  type AssessRun,
+} from "@/lib/secAssess";
+import {
+  BOX_ENABLED_SETTING,
   BOX_FORM_EMPTY,
-  BOX_HELD_WORDS,
   BOX_PROFILES_PATH,
-  boxBytes,
-  boxExtraHostsWords,
+  BOX_HELD_WORDS,
+  BOX_ISOLATION_SETTING,
+  BOX_MINUTES_SETTING,
+  BOX_SANDBOXES_LINK,
+  BOX_SANDBOXES_PATH,
+  BOX_STEPS_SETTING,
+  BOX_UNAVAILABLE_FALLBACK,
+  boxConfirmKey,
+  boxFixFor,
   boxHeld,
-  boxFetchWords,
   boxLaunchBody,
-  boxMiB,
-  boxMissingProfiles,
   boxPlanPath,
   boxProfileOfferWords,
-  boxReviewChoices,
-  boxReviewKeyWords,
-  boxReviewModelParam,
-  boxReviewProfileOffer,
-  boxReviewProvider,
-  boxReviewWaiting,
   boxReviews,
-  boxRunReachWords,
+  boxRowLine,
+  boxRowNote,
   boxRunsCode,
+  boxSentence,
+  boxSettingsLines,
+  boxStartBlocked,
+  boxStepChoices,
+  boxStepsAfterToggle,
+  boxWaitingFor,
   type BoxForm,
-  type BoxPlan,
   type BoxProfileOffer,
 } from "@/lib/secAssessBox";
+import { boxInstallsNeeded } from "@/lib/secAssessBoxInstall";
+import { BoxHostsSection, BoxMinutesLine, BoxProfilesSection, BoxReviewSection, BoxRunInputs, BoxSourceSection } from "./AssessBoxExtra";
+import { BoxInstallAll, BoxStepInstall, useBoxInstalls } from "./AssessBoxInstall";
+import { AssessSettingLink } from "./AssessSettingLink";
 import { SubHeading } from "./modelParts";
 
-// AssessBoxPlan is the plan of the box assessment (W2 of the sandbox build): the
-// project, the steps with what each needs, the isolation, what will be copied, the
-// minutes it may use, the two ticks that run the project's own code, and the
-// measures in plain words. It decides nothing: GET .../plan runs the server's rules
-// B1 to B13 and this dialog shows the answer. The files come from the project's
-// folder, or from a repository at one pinned commit that a separate box fetches. The launch is confirmed by the upload
-// scope key the plan showed, so a plan that went stale is refused, not run.
+// AssessBoxPlan is the plan of the box assessment (lane P4-BOXASSESS): the
+// project, the steps, the sandbox, who receives the copy and how much of the
+// project it is, the sentences the person ticks, the settings in force, what a
+// scan does not show, and the reason Start waits (said once, beside the button).
+// It decides nothing: GET .../plan runs the server's rules B0 to B10 and this
+// dialog shows the answer. A person starts the run and ticks that the files leave
+// this machine; nothing is copied before they do, and an agent cannot start it.
 //
-// The kind is Observer-run: no agent, no terminal. A model key is used only when the
-// person adds the model review step (W3): that step runs in its own box with the key
-// bound to the provider's host (the box sees a placeholder), sends a bounded
-// selection of the files to that provider only on a tick, and is labelled as a
-// model's opinion. Each open reads its own plan (the plan mints the run id), and a
-// read is made after typing pauses.
+// The files come from the project's folder or from a repository at one pinned commit
+// that a separate fetch box brings back; the steps that run the project's own code (its
+// tests, an app scan) and the model review each run in a box of their own, with their
+// own tick, and the extra hosts those boxes may reach are named (AssessBoxExtra.tsx).
+//
+// The kind is Observer-run, so the primary button is "Start the box run" and
+// there is no agent to choose and no terminal to open. Each open reads its own
+// plan (the plan mints the run id); a read is made after the typing pauses.
+//
+// A checkbox follows the click at once: the ticked steps are the form's own, and
+// the plan read after the pause only answers what the choice would copy. A plan
+// opened from a run that stopped for its size ("Plan another run") starts on that
+// run's project with the folder field focused; any other open starts with focus on
+// the project, not on the help button in the title.
 
+/** How long typing must pause before the plan is read again. */
 const READ_DELAY_MS = 350;
 
-// readKey and initialForm are seams for the component tests: a fixed read key makes the
-// plan's address known, and an initial form opens the dialog on a given choice.
+/** The option that lets the rules choose a sandbox when exactly one can run the kind. */
+const LET_RULES_CHOOSE = "Let superbased choose";
+
+/** The words over a dashboard that has no box runner: the reason itself is in the note, said once, and the footer points at it. */
+const UNAVAILABLE_TITLE = "Not available in this dashboard";
+
 export function AssessBoxPlan({
+  kind,
   projects,
   runs,
   onClose,
   readKey,
-  initialForm = BOX_FORM_EMPTY,
+  initialProject,
+  focusFolder = false,
 }: {
+  kind: AssessKind;
   projects: SecurityProject[];
   runs?: AssessRun[];
   onClose: () => void;
+  /** Overrides the per-open read key (tests pin it). */
   readKey?: string;
-  initialForm?: BoxForm;
+  /** The project to open on (the run a person plans again from); the newest run's project when absent or not on this machine. */
+  initialProject?: string;
+  /** Put the keyboard in the folder field once the plan is read (a run that stopped for its size is planned again on a smaller folder). */
+  focusFolder?: boolean;
 }) {
   const options = useMemo(() => projects.filter((p) => !!p.root_path), [projects]);
-  const [startHash] = useState(() => assessDefaultProject(options, runs)?.project_root_hash);
+  const [startHash] = useState(() => (initialProject && options.some((p) => p.project_root_hash === initialProject) ? initialProject : assessDefaultProject(options, runs)?.project_root_hash));
   const [picked, setPicked] = useState<string | null>(null);
   const project = options.find((p) => p.project_root_hash === picked) ?? options.find((p) => p.project_root_hash === startHash) ?? assessDefaultProject(options, undefined);
 
-  const [form, setForm] = useState<BoxForm>(initialForm);
-  const [applied, setApplied] = useState<BoxForm>(initialForm);
+  const [form, setForm] = useState<BoxForm>(BOX_FORM_EMPTY);
+  const [applied, setApplied] = useState<BoxForm>(BOX_FORM_EMPTY);
+  const [confirmedFor, setConfirmedFor] = useState("");
   const [starting, setStarting] = useState(false);
   const [startErr, setStartErr] = useState("");
+  // A launch an agent asked for is held until a person approves it: nothing started, and starting again would hold another.
   const [held, setHeld] = useState(false);
+  // Creating the saved profiles the extra boxes are made from is a person's action; its answer says what it made.
   const [offering, setOffering] = useState(false);
   const [offerWords, setOfferWords] = useState("");
-  const nonce = useRef(readKey ?? Math.random().toString(36).slice(2, 10));
+  const nonce = useRef(Math.random().toString(36).slice(2, 10));
+  const key = readKey ?? nonce.current;
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const reasonRef = useRef<HTMLDivElement>(null);
+  const folderFocused = useRef(false);
 
+  // The plan is read after typing pauses; a choice of step or sandbox applies at once.
   useEffect(() => {
     const t = setTimeout(() => setApplied(form), READ_DELAY_MS);
     return () => clearTimeout(t);
   }, [form]);
 
-  const path = project ? boxPlanPath(ASSESS_PLAN_PATH, project.project_root_hash, applied, nonce.current) : null;
+  // The dialog's own first focus is the help button in its title; the person is here to choose, so the project field takes it. The
+  // modal moves focus in on the next frame, so this waits for the frame after it.
+  useEffect(() => {
+    if (focusFolder) return;
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => bodyRef.current?.querySelector<HTMLElement>('[data-testid="assess-project"]')?.focus({ preventScroll: true }));
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      cancelAnimationFrame(inner);
+    };
+  }, [focusFolder]);
+
+  const path = project ? boxPlanPath(project.project_root_hash, applied, key) : null;
   const read = useApi<AssessPlan>(path);
-  const plan = read.data ?? null;
+  const plan: AssessPlan | null = read.data ?? null;
   const box = plan?.box;
   const reading = read.loading || read.isStale || read.isRefreshing || form !== applied;
+  const stepChoices = boxStepChoices(box, form.steps);
+  const noSteps = box !== undefined && stepChoices.every((s) => !s.checked);
+  const checkedSteps = stepChoices.filter((s) => s.checked).map((s) => s.id);
+  const repoSource = form.source === "repo";
+  // A step whose program is missing offers its install beside the reason; the plan is read again when one ends (and once more after
+  // the machine's facts are read afresh, a few seconds later).
+  const installs = useBoxInstalls(boxInstallsNeeded(box?.steps, checkedSteps), () => {
+    read.reload();
+    window.setTimeout(() => read.reload(), 4500);
+  });
+  const stepInstall = new Map((box?.steps ?? []).map((s) => [s.id, s.install]));
 
-  const runsCode = boxRunsCode(form.steps);
+  // A plan opened to choose a smaller folder puts the keyboard there as soon as the field exists.
+  const folderShown = !!box && box.available && box.enabled;
+  useEffect(() => {
+    if (!focusFolder || folderFocused.current || !folderShown) return;
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => {
+        const el = bodyRef.current?.querySelector<HTMLInputElement>('[data-testid="assess-box-subdir"]');
+        if (!el) return;
+        folderFocused.current = true;
+        el.focus();
+      });
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      cancelAnimationFrame(inner);
+    };
+  }, [focusFolder, folderShown]);
+
+  const confirmKey = plan?.ok && project ? boxConfirmKey(project.project_root_hash, box) : "";
+  const confirmed = confirmKey !== "" && confirmedFor === confirmKey;
+
   const whyId = useId();
-  let waiting: string | null = null;
-  if (!project) waiting = "No project with a folder on this machine is known yet.";
-  else if (!plan || !box) waiting = "Reading the plan";
-  else if (!box.available) waiting = plan.reason ?? "This dashboard cannot run a box assessment.";
-  else if (reading) waiting = "Reading the plan";
-  else if (boxReviews(form) && boxReviewWaiting(box, form) && !boxReviewModelParam(form)) waiting = boxReviewWaiting(box, form);
-  else if (!plan.ok) waiting = plan.reason || "The plan cannot start here.";
-  else if (form.source === "repo" && (!form.repoUrl.trim() || !form.commit.trim())) waiting = "Type the repository address and the full commit.";
-  else if (runsCode && !form.runConfirm) waiting = "Tick that you understand the project's code will run in a box.";
-  else if (form.steps.includes("dast") && !form.dastAccept) waiting = "Tick that you accept an active scan of the app inside the box.";
-  else if (boxReviewWaiting(box, form)) waiting = boxReviewWaiting(box, form);
-  const canStart = waiting === null && !starting && !held;
+  const waiting = boxStartBlocked({
+    hasProject: !!project,
+    plan: box,
+    planOk: !!plan?.ok,
+    planReason: plan?.reason,
+    reading,
+    confirmed,
+    noSteps,
+    waitingFor: boxWaitingFor(box, form),
+  });
+  const canStart = waiting === "" && !starting && !held;
+  // A dashboard with no runner says why in the note; the footer points at it instead of saying it a third time.
+  const unavailable = !!box && !box.available;
+  const unavailableWhy = plan?.reason || BOX_UNAVAILABLE_FALLBACK;
+  const footerWhy = unavailable ? ASSESS_REFUSED_ABOVE : waiting;
+  const sandboxFix = boxFixFor(plan?.code) === "sandboxes" && !!box && box.available && box.enabled;
+  const isolationFix = boxFixFor(plan?.code) === "isolation" && !!box && box.available && box.enabled;
+
+  // After a start that was held or refused the keyboard stays in the dialog, on the reason beside the button.
+  useEffect(() => {
+    if (startErr || held) reasonRef.current?.focus({ preventScroll: true });
+  }, [startErr, held]);
 
   async function start() {
-    if (!plan || !box?.scope_key || !project) return;
+    if (!plan || !box || !project) return;
     setStarting(true);
     setStartErr("");
     try {
       const answer = await fetchJSON<unknown>(ASSESS_LAUNCH_PATH, undefined, {
         method: "POST",
         headers: await localConfirmHeaders(),
-        body: JSON.stringify(boxLaunchBody(project.project_root_hash, plan.run_id, applied, box.scope_key)),
+        body: JSON.stringify(boxLaunchBody(project.project_root_hash, plan.run_id, box)),
       });
+      // A launch an agent asked for is held until a person confirms it; nothing started, so the dialog stays and says so.
       if (boxHeld(answer)) {
         setHeld(true);
         return;
@@ -130,65 +233,57 @@ export function AssessBoxPlan({
     }
   }
 
-  async function offerReviewProfile(provider: string) {
+  // offer makes the saved profiles a plan needs (the run and fetch profiles, or one provider's review profile) on the chosen sandbox, then reads the plan again.
+  async function offer(review?: string) {
     setOffering(true);
     setOfferWords("");
     try {
+      const chosen = box?.rows.find((r) => r.chosen);
+      const body: Record<string, string> = {};
+      if (chosen) body.row = chosen.id;
+      if (review) body.review = review;
       const out = await fetchJSON<{ profiles: BoxProfileOffer[] }>(BOX_PROFILES_PATH, undefined, {
         method: "POST",
         headers: await localConfirmHeaders(),
-        body: JSON.stringify({ review: provider }),
+        body: JSON.stringify(body),
       });
       setOfferWords(boxProfileOfferWords(out.profiles));
       read.reload();
     } catch (e) {
-      setOfferWords(apiReason(e));
+      setOfferWords(assessRefusalWords(e) ?? apiReason(e));
     } finally {
       setOffering(false);
     }
   }
 
-  async function offerProfiles() {
-    setOffering(true);
-    setOfferWords("");
-    try {
-      const out = await fetchJSON<{ profiles: BoxProfileOffer[] }>(BOX_PROFILES_PATH, undefined, {
-        method: "POST",
-        headers: await localConfirmHeaders(),
-        body: JSON.stringify({}),
-      });
-      setOfferWords(boxProfileOfferWords(out.profiles));
-      read.reload();
-    } catch (e) {
-      setOfferWords(apiReason(e));
-    } finally {
-      setOffering(false);
-    }
+  function set(next: Partial<BoxForm>) {
+    setForm((f) => ({ ...f, ...next }));
+    setConfirmedFor("");
+    setStartErr("");
+    setHeld(false);
   }
 
-  function set<K extends keyof BoxForm>(k: K, v: BoxForm[K]) {
-    setForm((f) => ({ ...f, [k]: v }));
-    setStartErr("");
-    setHeld(false);
-  }
-  function toggleStep(id: string, on: boolean) {
-    setForm((f) => ({ ...f, steps: on ? [...f.steps.filter((s) => s !== id), id] : f.steps.filter((s) => s !== id) }));
-    setStartErr("");
-    setHeld(false);
-  }
+  const startBtn = (
+    <Button variant="primary" iconLeft={Send} loading={starting} disabled={!canStart} aria-describedby={waiting !== "" || held ? whyId : undefined} onClick={() => void start()}>
+      {held ? "Waiting for your confirmation" : "Start the box run"}
+    </Button>
+  );
+
+  const rowNotes = (box?.rows ?? []).map((r) => ({ id: r.id, note: boxRowNote(r) })).filter((r) => r.note !== "");
 
   return (
     <Modal
       open
       onClose={onClose}
-      title={<TitleWithHelp text="Assess in a SandHold box" helpId="card.code_security_assess_box" />}
+      title={<TitleWithHelp text={kind.title} helpId="card.code_security_assess_box" />}
       subtitle={project ? `In ${projectLabel(project)}` : undefined}
-      width={720}
+      width={680}
       bodyClassName="px-5 py-4"
       footer={
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {(startErr || held || waiting) && (
-            <div id={whyId} className="m-0 min-w-0 flex-1 basis-48 space-y-0.5 text-left text-[11.5px]" data-testid="assess-box-reason">
+        // The reason and both buttons share one row (the reason wraps above them on a narrow screen), so the reason is always beside the button it explains.
+        <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-2" data-testid="assess-box-footer">
+          {(startErr || held || footerWhy) && (
+            <div id={whyId} ref={reasonRef} tabIndex={-1} className="m-0 min-w-0 flex-1 basis-48 space-y-0.5 text-left text-[11.5px] outline-none" data-testid="assess-box-reason">
               {startErr ? (
                 <p role="alert" className="m-0 text-danger" data-testid="assess-box-start-error">
                   {startErr}
@@ -196,36 +291,92 @@ export function AssessBoxPlan({
               ) : held ? (
                 <p className="m-0 text-fg-2" data-testid="assess-box-held">
                   {BOX_HELD_WORDS}{" "}
-                  <GatedLink to="/terminals" className="text-accent hover:underline">
+                  <GatedLink to="/terminals" className="text-accent hover:underline" data-testid="assess-box-held-link">
                     Open the Terminals page
                   </GatedLink>
                 </p>
               ) : (
-                <p className="m-0 text-fg-3">{waiting}</p>
+                <>
+                  <p className="m-0 text-fg-3">{footerWhy}</p>
+                  {box && !box.enabled && (
+                    <p className="m-0">
+                      <AssessSettingLink settingKey={BOX_ENABLED_SETTING} />
+                    </p>
+                  )}
+                  {sandboxFix && (
+                    <p className="m-0">
+                      <GatedLink to={BOX_SANDBOXES_PATH} className="text-accent hover:underline" data-testid="assess-box-reason-sandboxes-link">
+                        {BOX_SANDBOXES_LINK}
+                      </GatedLink>
+                    </p>
+                  )}
+                  {isolationFix && (
+                    <p className="m-0" data-testid="assess-box-reason-isolation-link">
+                      <AssessSettingLink settingKey={BOX_ISOLATION_SETTING} />
+                    </p>
+                  )}
+                </>
               )}
             </div>
           )}
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" iconLeft={Play} loading={starting} disabled={!canStart} aria-describedby={waiting || held ? whyId : undefined} onClick={() => void start()}>
-            {held ? "Waiting for your confirmation" : "Start the run"}
-          </Button>
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            <Button variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            {startBtn}
+          </div>
         </div>
       }
     >
-      <div className="space-y-4 text-[12.5px]" data-testid="assess-box-plan">
-        <p className="m-0 text-fg-1">
-          Observer copies the files into a SandHold sandbox box with no network, scans them there, reads the results back and deletes the boxes. It starts no agent
-          {boxReviews(form) ? ", and uses a model key only for the model review below." : " and uses no model key."}
-        </p>
+      <div className="space-y-4 text-[12.5px]" data-testid="assess-box-plan" ref={bodyRef}>
+        {/* Why the plan cannot go ahead comes first, where the reader is: below the long introduction it was off the screen on a phone. */}
+        {unavailable && (
+          <div data-testid="assess-box-unavailable">
+            <Callout tone="warn" title={UNAVAILABLE_TITLE}>
+              {unavailableWhy}
+            </Callout>
+          </div>
+        )}
+        {box && box.available && !box.enabled && (
+          <div data-testid="assess-box-off">
+            <Callout tone="info" title="The box assessment is off">
+              <span className="block">No box is made and no file leaves this machine while it is off. Turn it on in Settings, then plan again.</span>
+              <span className="mt-1 block">
+                <AssessSettingLink settingKey={BOX_ENABLED_SETTING} />
+              </span>
+            </Callout>
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Pill variant={assessModeTone(kind)} case="none">
+              {kind.mode}
+            </Pill>
+            <span className="text-fg-3">{`The run scans ${repoSource ? "a repository at one commit" : "a copy of your project"} in a box on a remote sandbox you chose.`}</span>
+          </div>
+          <p className="m-0 text-fg-1">{kind.summary}</p>
+          {kind.note && (
+            <p className="m-0 text-fg-3" data-testid="assess-box-note">
+              {kind.note}
+            </p>
+          )}
+        </div>
 
         {options.length === 0 ? (
           <p className="m-0 text-fg-2" data-testid="assess-no-project">
             No project with a folder on this machine is known yet. Work in a project with an agent first, then come back.
           </p>
         ) : (
-          <Select label="Project" value={project?.project_root_hash ?? ""} onChange={(e) => setPicked(e.target.value)} data-testid="assess-project">
+          <Select
+            label="Project"
+            value={project?.project_root_hash ?? ""}
+            onChange={(e) => {
+              setPicked(e.target.value);
+              setConfirmedFor("");
+            }}
+            data-testid="assess-project"
+          >
             {options.map((p) => (
               <option key={p.project_root_hash} value={p.project_root_hash}>
                 {projectLabel(p)}
@@ -234,217 +385,174 @@ export function AssessBoxPlan({
           </Select>
         )}
 
-        {read.loading && !plan && (
+        {read.loading && !read.data && (
           <div className="space-y-2" role="status" aria-label="Reading the plan">
             <p className="m-0 text-fg-3">Reading the plan</p>
             <Skeleton className="h-10 w-full" />
           </div>
         )}
-        {read.error && !plan && (
+        {read.error && !read.data && (
           <div className="space-y-2">
-            <p role="alert" className="m-0 text-danger">{`The plan could not be read: ${apiReason(read.error)}`}</p>
+            <p role="alert" className="m-0 text-danger">
+              {`The plan could not be read: ${apiReason(read.error)}`}
+            </p>
             <Button size="sm" variant="secondary" onClick={read.reload}>
               Retry
             </Button>
           </div>
         )}
-        {box && !box.available && (
-          <Callout tone="warn" title="This dashboard cannot run a box assessment">
-            {plan?.reason}
-          </Callout>
-        )}
-        {box && box.available && !box.connected && (
-          <Callout tone="info" title="Not connected to a SandHold node">
-            Connect first: Terminals, Sandboxes, Use SandHold, or run observer sandbox connect.
-          </Callout>
-        )}
 
-        {box && box.available && box.connected && (
+        {box && box.available && box.enabled && (
           <>
-            <section className="space-y-1.5" aria-labelledby="box-source" data-testid="assess-box-source">
-              <h3 id="box-source" className="m-0 text-[12px] font-medium text-fg-2">
-                Files
-              </h3>
-              <label className="flex cursor-pointer items-start gap-2 text-fg-1">
-                <input type="radio" name="box-source" className="mt-0.5" checked={form.source === "folder"} onChange={() => set("source", "folder")} data-testid="assess-box-source-folder" />
-                <span>The project&apos;s folder on this machine</span>
-              </label>
-              <label className={`flex items-start gap-2 text-fg-1 ${box.remote_clone_allowed ? "cursor-pointer" : "cursor-not-allowed opacity-70"}`}>
-                <input type="radio" name="box-source" className="mt-0.5" checked={form.source === "repo"} disabled={!box.remote_clone_allowed} onChange={() => set("source", "repo")} data-testid="assess-box-source-repo" />
-                <span>A repository at one commit</span>
-              </label>
-              {!box.remote_clone_allowed && (
-                <p className="m-0 pl-6 text-[11.5px] text-fg-3" data-testid="assess-box-repo-off">
-                  Cloning a repository into a box is off. Turn on Allow remote clone and list the git host under Terminals, Settings, Sandbox isolation to use it.
-                </p>
-              )}
-              {form.source === "repo" && (
-                <div className="space-y-2 pl-6">
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <Input label="Repository address" mono value={form.repoUrl} placeholder="https://github.com/owner/repo" autoComplete="off" spellCheck={false} onChange={(e) => set("repoUrl", e.target.value)} data-testid="assess-box-repo-url" />
-                    <Input label="Full commit (40 characters)" mono value={form.commit} placeholder="0123456789abcdef0123456789abcdef01234567" autoComplete="off" spellCheck={false} onChange={(e) => set("commit", e.target.value)} data-testid="assess-box-commit" />
-                  </div>
-                  <p className="m-0 text-[11.5px] text-fg-3" data-testid="assess-box-fetch-words">
-                    {boxFetchWords(box)}
-                  </p>
-                </div>
-              )}
-            </section>
+            <BoxSourceSection box={box} form={form} set={set} />
 
-            <section className="space-y-1.5" aria-labelledby="box-steps" data-testid="assess-box-steps">
-              <h3 id="box-steps" className="m-0 text-[12px] font-medium text-fg-2">
-                Steps
-              </h3>
-              {box.steps.map((s) => (
-                <div key={s.id} className="space-y-0.5">
-                  <label className="flex cursor-pointer items-start gap-2 text-fg-1">
-                    <input type="checkbox" className="mt-0.5" checked={form.steps.includes(s.id)} onChange={(e) => toggleStep(s.id, e.target.checked)} data-testid={`assess-box-step-${s.id}`} />
-                    <span>
-                      <span className="font-medium">{s.title}</span>
-                      <span className="text-fg-3">{` — ${s.words}`}</span>
-                    </span>
-                  </label>
-                  {(!s.available || (s.selected && !s.runs)) && s.skip_why && (
-                    <p className="m-0 pl-6 text-[11.5px] text-warn" data-testid={`assess-box-skip-${s.id}`}>
-                      {s.skip_why}
-                    </p>
-                  )}
-                </div>
-              ))}
-            </section>
-
-            {form.steps.includes("tests") && (
-              <Input
-                label="Test command"
-                mono
-                value={form.testCommand}
-                placeholder="npm ci && npm test"
-                help="One line, run in the run box from the project's folder. What it prints is kept as evidence of what it printed, not as a result."
-                autoComplete="off"
-                spellCheck={false}
-                onChange={(e) => set("testCommand", e.target.value)}
-                data-testid="assess-box-test-command"
-              />
-            )}
-            {form.steps.includes("dast") && (
-              <div className="grid gap-2 sm:grid-cols-2">
-                <Input label="Command that starts the app" mono value={form.appStart} placeholder="python3 app.py" autoComplete="off" spellCheck={false} onChange={(e) => set("appStart", e.target.value)} data-testid="assess-box-app-start" />
-                <Input label="Port it listens on" mono value={form.appPort} placeholder="8000" inputMode="numeric" autoComplete="off" onChange={(e) => set("appPort", e.target.value)} data-testid="assess-box-app-port" />
-                <Input label="Path to start from (optional)" mono value={form.appPath} placeholder="/" autoComplete="off" spellCheck={false} onChange={(e) => set("appPath", e.target.value)} data-testid="assess-box-app-path" />
+            <section aria-labelledby="box-steps" className="space-y-2" data-testid="assess-box-steps">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 id="box-steps" className="m-0 text-[12px] font-medium text-fg-2">
+                  Steps
+                </h3>
+                <BoxInstallAll installs={installs} />
               </div>
-            )}
-
-            {box && boxReviews(form) && <ReviewSection box={box} form={form} set={set} offering={offering} onOffer={(id) => void offerReviewProfile(id)} offerWords={offerWords} />}
-
-            <section className="space-y-1.5" data-testid="assess-box-isolation">
-              <SubHeading>Isolation</SubHeading>
-              <label className="flex cursor-pointer items-start gap-2 text-fg-1">
-                <input type="checkbox" className="mt-0.5" checked={form.sealed} disabled={!box.sealed_offered} onChange={(e) => set("sealed", e.target.checked)} data-testid="assess-box-sealed" />
-                <span>
-                  {"Ask for Sealed instead of Vault. "}
-                  <span className="text-fg-3">{box.sealed_offered ? "Sealed runs the box in its own userspace kernel; the default is Vault, a hardware virtual machine." : "This node does not offer Sealed."}</span>
-                </span>
-              </label>
-              <p className="m-0 text-fg-3">{`The boxes will be asked for ${form.sealed ? "Sealed" : "Vault"}. A box the node gives less than that is deleted and the run does not start.`}</p>
-            </section>
-
-            <section className="space-y-1.5" data-testid="assess-box-extra-hosts">
-              <SubHeading>Extra hosts</SubHeading>
-              {boxExtraHostsWords(box) && (
-                <p className="m-0 text-fg-1" data-testid="assess-box-extra-hosts-words">
-                  {boxExtraHostsWords(box)}
-                </p>
-              )}
-              <label className={`flex items-start gap-2 text-fg-1 ${box.extra_hosts?.off_by_setting ? "cursor-not-allowed opacity-70" : "cursor-pointer"}`}>
-                <input
-                  type="checkbox"
-                  className="mt-0.5"
-                  checked={!form.noExtraHosts && !box.extra_hosts?.off_by_setting}
-                  disabled={!!box.extra_hosts?.off_by_setting}
-                  onChange={(e) => set("noExtraHosts", !e.target.checked)}
-                  data-testid="assess-box-extra-hosts-on"
-                />
-                <span>
-                  {"Let the boxes reach the extra hosts where they apply. "}
-                  <span className="text-fg-3">
-                    proxy.golang.org and sum.golang.org for a Go project&apos;s tests, gitlab.com or bitbucket.org to fetch a repository from there. Untick to give every box only its strict list for this run; a step that needs one of them then says so and does not run.
-                  </span>
-                </span>
-              </label>
-              {box.extra_hosts?.off_by_setting && (
-                <p className="m-0 text-[11.5px] text-fg-3" data-testid="assess-box-extra-hosts-setting">
-                  Switched off for every run in Settings, Code security, Extra hosts for box assessments.
-                </p>
-              )}
-              {(box.extra_hosts?.missing?.length ?? 0) > 0 && box.can_offer_profiles && boxMissingProfiles(box, form).length === 0 && (
-                <Button size="sm" variant="secondary" loading={offering} onClick={() => void offerProfiles()} data-testid="assess-box-offer-hosts">
-                  Add the extra hosts to the profiles
-                </Button>
-              )}
-              {offerWords && boxMissingProfiles(box, form).length === 0 && (
-                <p className="m-0 text-fg-2" data-testid="assess-box-offer-hosts-words">
-                  {offerWords}
-                </p>
-              )}
-            </section>
-
-            {boxMissingProfiles(box, form).length > 0 && (
-              <section className="space-y-1.5" data-testid="assess-box-profiles">
-                <SubHeading>Profiles on the node</SubHeading>
-                {boxMissingProfiles(box, form).map((p) => (
-                  <p key={p.name} className="m-0 text-fg-2">{`${p.name}: ${p.words}`}</p>
+              {installs.panel}
+              <ul className="m-0 list-none space-y-1.5 p-0">
+                {stepChoices.map((s) => (
+                  <li key={s.id}>
+                    <label className="flex cursor-pointer items-start gap-2 text-fg-1">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={s.checked}
+                        onChange={(e) => set({ steps: boxStepsAfterToggle(box, form.steps, s.id, e.target.checked) })}
+                        data-testid={`assess-box-step-${s.id}`}
+                      />
+                      <span>
+                        <span className="font-medium">{s.title}</span>
+                        <span className="block text-fg-3">{s.words}</span>
+                        {s.why !== "" && (
+                          <span className="block text-warn" data-testid={`assess-box-step-why-${s.id}`}>
+                            {`Will not run: ${s.why}`}
+                          </span>
+                        )}
+                      </span>
+                    </label>
+                    {/* Beside the reason but outside the label: a button may not sit inside a checkbox's label. */}
+                    {s.why !== "" && (
+                      <div className="pl-6">
+                        <BoxStepInstall installs={installs} id={stepInstall.get(s.id)} stepId={s.id} />
+                      </div>
+                    )}
+                  </li>
                 ))}
-                {box.can_offer_profiles && (
-                  <Button size="sm" variant="secondary" loading={offering} onClick={() => void offerProfiles()} data-testid="assess-box-offer">
-                    Create the missing profiles
-                  </Button>
-                )}
-                {offerWords && (
-                  <p className="m-0 text-fg-2" data-testid="assess-box-offer-words">
-                    {offerWords}
-                  </p>
-                )}
-              </section>
-            )}
-
-            <section className="space-y-1" data-testid="assess-box-copied">
-              <SubHeading>What will be copied</SubHeading>
-              {form.source === "repo" ? (
-                <p className="m-0 text-fg-2">The repository&apos;s files, without its .git folder, links and credential-shaped files.</p>
-              ) : box.upload.refused ? (
-                <p className="m-0 text-warn">{box.upload.refused}</p>
-              ) : (
-                <p className="m-0 text-fg-2">{`${box.upload.files} files, ${boxBytes(box.upload.bytes)}; ${box.upload.excluded} kept out (the .git folder, credential-shaped files, links).`}</p>
+              </ul>
+              {!repoSource && (
+                <Input
+                  label="Only this folder (optional)"
+                  mono
+                  placeholder="services/api"
+                  value={form.subdir}
+                  help="A folder inside the project. Only its files are copied, and the findings cite places relative to it. Leave it empty for the whole project."
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(e) => set({ subdir: e.target.value })}
+                  data-testid="assess-box-subdir"
+                />
               )}
-              {box.plan_memory_mib ? <p className="m-0 text-fg-3">{`Your plan allows ${boxMiB(box.plan_memory_mib)} of memory a box.`}</p> : null}
-              <p className="m-0 text-fg-3">{`At most ${box.minutes} box minutes; today ${box.used_minutes} of ${box.daily_minutes} are used.`}</p>
             </section>
 
-            {runsCode && (
-              <section className="space-y-2" data-testid="assess-box-code-ticks">
-                <label className="flex min-w-0 cursor-pointer items-start gap-2 rounded-2 border border-warn/40 bg-warn/10 px-2.5 py-2">
-                  <input type="checkbox" className="mt-0.5" checked={form.runConfirm} onChange={(e) => set("runConfirm", e.target.checked)} data-testid="assess-box-run-confirm" />
-                  <span className="min-w-0 text-fg-1">
-                    The project&apos;s own code will run in a second box that reaches only the hosts named below. I understand that code which runs can print anything, so what it says is evidence and not a result.
-                  </span>
-                </label>
-                <p className="m-0 text-[11.5px] text-fg-3" data-testid="assess-box-run-reach">
-                  {boxRunReachWords(box)}
+            <BoxRunInputs box={box} steps={checkedSteps} form={form} set={set} />
+
+            <section aria-labelledby="box-sandbox" className="space-y-2" data-testid="assess-box-sandbox">
+              <h3 id="box-sandbox" className="m-0 text-[12px] font-medium text-fg-2">
+                Sandbox
+              </h3>
+              {box.rows.length === 0 ? (
+                <p className="m-0 text-fg-2" data-testid="assess-box-no-rows">
+                  No hosted sandbox is connected on this machine.{" "}
+                  <GatedLink to={BOX_SANDBOXES_PATH} className="text-accent hover:underline" data-testid="assess-box-sandbox-link">
+                    {BOX_SANDBOXES_LINK}
+                  </GatedLink>
                 </p>
-                {form.steps.includes("dast") && (
-                  <label className="flex min-w-0 cursor-pointer items-start gap-2 rounded-2 border border-warn/40 bg-warn/10 px-2.5 py-2">
-                    <input type="checkbox" className="mt-0.5" checked={form.dastAccept} onChange={(e) => set("dastAccept", e.target.checked)} data-testid="assess-box-dast-accept" />
-                    <span className="min-w-0 text-fg-1">I accept an active scan of the app inside that box. It never leaves the box.</span>
-                  </label>
-                )}
+              ) : (
+                <>
+                  <Select
+                    label="Where the box is made"
+                    value={form.sandbox}
+                    onChange={(e) => set({ sandbox: e.target.value })}
+                    help="Only a sandbox that can make a box with no network, upload the copy, run the scanner and report the box's network and isolation back can run this. The others are listed below with the reason."
+                    data-testid="assess-box-sandbox-pick"
+                  >
+                    <option value="">{LET_RULES_CHOOSE}</option>
+                    {box.rows.map((r) => (
+                      <option key={r.id} value={r.id} disabled={!r.eligible}>
+                        {boxRowLine(r)}
+                      </option>
+                    ))}
+                  </Select>
+                  {/* A closed picker shows no more than its options, so a sandbox that cannot run this says why on the page, with the place that fixes it. */}
+                  {rowNotes.length > 0 && (
+                    <div className="space-y-1" data-testid="assess-box-row-notes">
+                      <ul className="m-0 list-none space-y-0.5 p-0 text-[11.5px] text-fg-2">
+                        {rowNotes.map((r) => (
+                          <li key={r.id} data-testid="assess-box-row-note">
+                            {r.note}
+                          </li>
+                        ))}
+                      </ul>
+                      <p className="m-0 text-[11.5px]">
+                        <GatedLink to={BOX_SANDBOXES_PATH} className="text-accent hover:underline" data-testid="assess-box-sandbox-link">
+                          {BOX_SANDBOXES_LINK}
+                        </GatedLink>
+                      </p>
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+
+            {boxReviews(checkedSteps) && <BoxReviewSection box={box} form={form} set={set} offering={offering} onOffer={(id) => void offer(id)} offerWords={offerWords} />}
+
+            {(box.run_box === true || box.fetch_box === true || boxRunsCode(checkedSteps) || repoSource) && (
+              <BoxHostsSection box={box} form={form} set={set} offering={offering} onOffer={() => void offer()} offerWords={offerWords} />
+            )}
+
+            <BoxProfilesSection box={box} offering={offering} onOffer={() => void offer()} offerWords={offerWords} />
+
+            <BoxMinutesLine box={box} />
+
+            {plan?.ok && box.provider && (
+              <section className="space-y-2" data-testid="assess-box-ready">
+                <SubHeading>What leaves this machine</SubHeading>
+                <ul className="m-0 list-disc space-y-0.5 pl-5 text-fg-2" data-testid="assess-box-consent-lines">
+                  {box.consent.map((c) => (
+                    <li key={c}>{boxSentence(c)}</li>
+                  ))}
+                </ul>
+                <label className="flex min-w-0 cursor-pointer items-start gap-2 rounded-2 border border-warn/40 bg-warn/10 px-2.5 py-2" data-testid="assess-box-confirm">
+                  <input type="checkbox" className="mt-0.5" checked={confirmed} onChange={(e) => setConfirmedFor(e.target.checked ? confirmKey : "")} />
+                  <span className="min-w-0 text-fg-1 [overflow-wrap:anywhere]">{`I understand that a copy of this project leaves this machine for ${box.provider}, and I start this run.`}</span>
+                </label>
               </section>
             )}
 
-            <section className="space-y-1" data-testid="assess-box-measures">
+            <section className="space-y-1" data-testid="assess-box-settings">
+              <SubHeading>Settings in force</SubHeading>
+              <ul className="m-0 list-disc space-y-0.5 pl-5 text-fg-2">
+                {boxSettingsLines(box.settings, box.steps).map((l) => (
+                  <li key={l}>{l}</li>
+                ))}
+              </ul>
+              <p className="m-0 flex flex-wrap gap-x-3 text-[11.5px] text-fg-3">
+                <AssessSettingLink settingKey={BOX_ISOLATION_SETTING} />
+                <AssessSettingLink settingKey={BOX_STEPS_SETTING} />
+                <AssessSettingLink settingKey={BOX_MINUTES_SETTING} />
+              </p>
+            </section>
+
+            <section className="space-y-1" data-testid="assess-box-limits">
               <SubHeading>What this measures and what it does not</SubHeading>
               <ul className="m-0 list-disc space-y-0.5 pl-5 text-fg-2">
-                {box.measures.map((m) => (
-                  <li key={m}>{m}</li>
+                {box.limits.map((l) => (
+                  <li key={l}>{l}</li>
                 ))}
               </ul>
             </section>
@@ -452,105 +560,5 @@ export function AssessBoxPlan({
         )}
       </div>
     </Modal>
-  );
-}
-
-// ReviewSection is the model review's part of the plan: the provider and model, where
-// the key stands, what is sent and what it costs, and the tick that the selected
-// files go to the provider. The key's value is never shown or typed here: it lives
-// in a SandHold secret bound to the provider's host, and the review box sees only a
-// placeholder for it.
-function ReviewSection({
-  box,
-  form,
-  set,
-  offering,
-  onOffer,
-  offerWords,
-}: {
-  box: BoxPlan;
-  form: BoxForm;
-  set: <K extends keyof BoxForm>(k: K, v: BoxForm[K]) => void;
-  offering: boolean;
-  onOffer: (provider: string) => void;
-  offerWords: string;
-}) {
-  const listId = useId();
-  const picked = boxReviewProvider(box, form);
-  const offer = boxReviewProfileOffer(box, form);
-  const choices = boxReviewChoices(box);
-  return (
-    <section className="space-y-2 rounded-2 border border-line-1 px-3 py-2.5" data-testid="assess-box-review">
-      <SubHeading>Model review</SubHeading>
-      <p className="m-0 text-fg-2" data-testid="assess-box-review-words">
-        A model you choose reads a bounded selection of the files in a separate Vault box and writes a review. The review is the model&apos;s opinion: it is labelled that way in the report, kept apart from the scanners&apos; findings, and it closes nothing.
-      </p>
-      <div className="grid gap-2 sm:grid-cols-2">
-        <Select label="Provider" value={form.reviewProvider} onChange={(e) => set("reviewProvider", e.target.value)} data-testid="assess-box-review-provider">
-          <option value="">Pick a provider</option>
-          {choices.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.title}
-            </option>
-          ))}
-        </Select>
-        <Input
-          label="Model"
-          mono
-          list={listId}
-          value={form.reviewModel}
-          placeholder={picked?.models[0]?.id ?? "the provider's model id"}
-          autoComplete="off"
-          spellCheck={false}
-          onChange={(e) => set("reviewModel", e.target.value)}
-          data-testid="assess-box-review-model"
-        />
-        <datalist id={listId}>
-          {(picked?.models ?? []).map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label}
-            </option>
-          ))}
-        </datalist>
-      </div>
-      {picked && (
-        <p className={`m-0 text-[11.5px] ${picked.key === "ready" ? "text-fg-3" : "text-warn"}`} data-testid="assess-box-review-key">
-          {boxReviewKeyWords(picked)}
-        </p>
-      )}
-      {offer && (
-        <div className="space-y-1">
-          <p className="m-0 text-[11.5px] text-fg-3" data-testid="assess-box-review-profile">
-            {`The review profile ${offer.profile.name} is not on the node yet. It links ${offer.secret ?? "the key"} and reaches only ${offer.host}. Linking a key is your action: this makes the profile; it does not read the key.`}
-          </p>
-          <Button size="sm" variant="secondary" loading={offering} onClick={() => onOffer(offer.id)} data-testid="assess-box-review-offer">
-            Create the review profile
-          </Button>
-        </div>
-      )}
-      {offerWords && (
-        <p className="m-0 text-fg-2" data-testid="assess-box-review-offer-words">
-          {offerWords}
-        </p>
-      )}
-      {box.review.model && box.review.words && (
-        <p className="m-0 text-fg-2" data-testid="assess-box-review-sends">
-          {box.review.words}
-        </p>
-      )}
-      {box.review.model && box.review.cost_words && (
-        <p className="m-0 text-fg-1" data-testid="assess-box-review-cost">
-          {box.review.cost_words}
-        </p>
-      )}
-      <label className="flex min-w-0 cursor-pointer items-start gap-2 rounded-2 border border-warn/40 bg-warn/10 px-2.5 py-2">
-        <input type="checkbox" className="mt-0.5" checked={form.reviewConfirm} onChange={(e) => set("reviewConfirm", e.target.checked)} data-testid="assess-box-review-confirm" />
-        <span className="min-w-0 text-fg-1">
-          {picked
-            ? `The selected files, with secret-shaped values replaced and files the detectors flag held back, will be sent to ${picked.host} using my key for it. I understand that provider will see them.`
-            : "The selected files will be sent to the provider I pick, using my key for it. I understand that provider will see them."}
-        </span>
-      </label>
-    </section>
   );
 }

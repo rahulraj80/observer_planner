@@ -91,13 +91,6 @@ type Connection struct {
 	// KeyStore says where the key is kept ("the OS keychain" or the file
 	// fallback's directory), for people.
 	KeyStore string `json:"key_store,omitempty"`
-	// OrgToken, when set, says this machine reaches the node as an enrolled
-	// member of an Observer org: no key is kept, each call carries a
-	// short-lived DPoP-bound token from the org's token service (auth.go).
-	OrgToken *OrgToken `json:"org_token,omitempty"`
-	// Plan is the account's first-month offer as the node last told it
-	// (GET /v1/offer, SandHold note 44): nil for an org without one.
-	Plan *Plan `json:"plan,omitempty"`
 	// Starter is the account's starter limits as the node said them at
 	// connect; Offers are already kept within them.
 	Starter *StarterLimits `json:"starter,omitempty"`
@@ -106,11 +99,35 @@ type Connection struct {
 	// one-step sign-up: a key that expires is then renewed without the
 	// person. Not a secret; the key itself is in the keystore.
 	DeviceKey string `json:"device_key,omitempty"`
+	// Plan is where the account stands with the node (GET /v1/offer), as
+	// last read: at connect or the Sandboxes tab's refresh. Nil for an
+	// account without one. Its money fields are never shown (offer.go).
+	Plan *Plan `json:"plan,omitempty"`
+	// OrgIssuer, when set, marks an org connection (SandHold phase 3): no
+	// key is kept; every call carries a short-lived token the org's Agent
+	// Access issuer mints for this member, bound to this machine's key.
+	OrgIssuer string `json:"org_issuer,omitempty"`
+	// ObserverOrgID and ObserverOrgServer are the Observer organization
+	// (its id and its org server) the machine was enrolled with when the
+	// org connection was made. At use the enrolment must still be that one:
+	// a machine that left or switched organization never sends its new
+	// enrolment credential to the former organization's issuer. Whether
+	// the node is the organization's published one is never kept here: it
+	// is read from the signed body in force at each use.
+	ObserverOrgID     string `json:"observer_org_id,omitempty"`
+	ObserverOrgServer string `json:"observer_org_server,omitempty"`
+	// OrgConfig is the Observer config file the org connection was made
+	// with, absolute ("" for the default), so a run loads the same
+	// enrolment.
+	OrgConfig string `json:"org_config,omitempty"`
 }
 
 // Renewable reports a connection whose key this machine renews by itself
 // (it holds a device key for the node).
-func (c *Connection) Renewable() bool { return c != nil && c.DeviceKey != "" && c.OrgToken == nil }
+func (c *Connection) Renewable() bool { return c != nil && c.DeviceKey != "" && !c.ViaOrg() }
+
+// ViaOrg reports an org connection.
+func (c *Connection) ViaOrg() bool { return c != nil && c.OrgIssuer != "" }
 
 // Who is who the key acts as, for people: the person and, when it is an
 // org's, "in" the org. A self-serve person is "Dana (dana@example.test),
@@ -134,18 +151,6 @@ func (c *Connection) Who() (who, in string) {
 	return PlainLine(c.User), PlainLine(in)
 }
 
-// OrgToken is where an org member's tokens for the node come from. No
-// secret: the token service is reached with the machine's org enrolment.
-type OrgToken struct {
-	// Issuer is the org's token service; TokenURL, when set, is where its
-	// token endpoint is dialled (default <issuer>/oauth2/token).
-	Issuer   string `json:"issuer"`
-	TokenURL string `json:"token_url,omitempty"`
-	// Config is the Observer config file the enrolment is read with ("":
-	// the standard location).
-	Config string `json:"config,omitempty"`
-}
-
 // Summary is the connection in one line, for the backend row and status.
 func (c *Connection) Summary(now time.Time) string {
 	if c == nil || c.URL == "" {
@@ -159,8 +164,8 @@ func (c *Connection) Summary(now time.Time) string {
 			b.WriteString(" in " + in)
 		}
 	}
-	if c.OrgToken != nil {
-		b.WriteString(" as a member of your Observer org (short-lived tokens from " + c.OrgToken.Issuer + ")")
+	if c.ViaOrg() {
+		b.WriteString(" through your Observer org (no key kept; short-lived tokens from " + c.OrgIssuer + ")")
 	}
 	if !c.ExpiresAt.IsZero() {
 		switch {
@@ -197,7 +202,7 @@ func (c *Connection) Expired(now time.Time) bool {
 }
 
 // NotConnected is the row's state with no connection.
-const NotConnected = "not connected: press Connect on the dashboard's Terminals > Sandboxes tab, or run `observer sandbox connect` (SandHold's public node) or `observer sandbox connect <node-url>`"
+const NotConnected = "not connected: press Connect on the SandHold card in Terminals > Settings > Sandboxes, or run `observer sandbox connect <node-url>`"
 
 // Settings are what a call to the node would use: the environment wins over
 // the saved sign-in, and a saved key is never sent to another node.

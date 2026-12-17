@@ -286,31 +286,16 @@ func newGuardPromptAllowCmd() *cobra.Command {
 			if scopeCount != 1 {
 				return errors.New("exactly one scope required: --session <id>, --project, or --global")
 			}
-			cfg, err := config.Load(config.LoadOptions{GlobalPath: configPath})
-			if err != nil {
-				return fmt.Errorf("load config: %w", err)
-			}
-			database, err := db.Open(cmd.Context(), db.Options{Path: cfg.Observer.DBPath})
-			if err != nil {
-				return fmt.Errorf("open db: %w", err)
-			}
-			defer database.Close()
-			now := time.Now().UTC()
-			row := store.GuardApprovalRow{
-				TS: now, RuleID: ruleID, Scope: scope,
-				SessionID: anchorSession, ProjectRootHash: anchorHash,
-				GrantedBy: localOperatorIdentity(), Channel: "cli",
-			}
-			if ttl > 0 {
-				row.ExpiresAt = now.Add(ttl)
-			}
-			id, existing, err := store.New(database).GrantGuardApproval(cmd.Context(), row)
+			// The daemon decides (approvals plan D7).
+			ans, err := grantGuardApprovalViaDaemon(cmd.Context(), configPath, ruleID,
+				guardApprovalAnchor{Scope: scope, SessionID: anchorSession, ProjectRootHash: anchorHash}, ttl)
 			if err != nil {
 				return err
 			}
+			id, existing := ans.ID, ans.Existing
 			expiry := "no expiry"
-			if ttl > 0 {
-				expiry = "expires " + row.ExpiresAt.Format(time.RFC3339)
+			if ans.ExpiresAt != "" {
+				expiry = "expires " + ans.ExpiresAt
 			}
 			if existing {
 				// Grant-or-extend (P-232): the same key already had a
